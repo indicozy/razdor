@@ -146,6 +146,9 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
 - `src/update.rs` `post` (desktop: `curl` with the body on stdin) and `src/update/phone.rs` `post`
   (Android: `razdorPost` in `android/MainActivityInject.java`, the body through a cache file; iOS: no
   POST yet, the items stay queued).
+- `src/telemetry/native.rs`: the in-process handler for native crashes (signals, Windows exceptions),
+  armed by `start` with the pending file's path; it formats and writes the report from a signal
+  context (no allocation, no `std::fs`), and skips it after a panic (`note_panicked`).
 - `src/telemetry/crash.rs`: `note_panic` (from `diag.rs`'s panic hook, after the quiet check), `collect`
   (at the first `set_context` of the run: queues the pending report with the consent yes, with the cleaned last 200 lines of
   `razdor.previous.log`), `answer` and `queue_save` (the save item waits for the report's server id).
@@ -235,8 +238,8 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   reports leave `profile` empty. The Android low-memory warnings have no callback yet (the count stays 0).
   The phone's model and the VRAM are None.
   A window's `peak_ram_mb` is the process peak so far (`VmHWM` is not reset per window).
-- Native crashes (signals, the Windows access violation): no pending file is written, so they are not
-  reported.
+- Native crashes (Unix signals, Windows exceptions) are written by `telemetry::native` into the same
+  pending file and sent the same way (see `docs/specs/native-crash-reports-2026-11-28.md`).
 - The phones' `razdorPost` is written but not compiled or run here.
 
 ### Battle records: what is not verified

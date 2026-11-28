@@ -29,6 +29,8 @@ dirs = "7.0.0"
 encoding_rs = "0.8.42"
 gilrs = { version = "0.11.2", optional = true }
 libc = "0.2"
+# The native crash handler frames (`telemetry::native`): unwinding only, no symbols.
+backtrace = "0.3"
 png = "0.17"
 lewton = "0.9"
 macroquad = "0.4"
@@ -70,7 +72,7 @@ rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] 
 # quad-snd's too, with the MMDevice calls that read the default output.
 [target.'cfg(windows)'.dependencies]
 quad-snd = "0.2.8"
-winapi = { version = "0.3.9", features = ["combaseapi", "mmdeviceapi", "objbase", "unknwnbase"] }
+winapi = { version = "0.3.9", features = ["combaseapi", "mmdeviceapi", "objbase", "unknwnbase", "errhandlingapi", "winnt", "fileapi", "handleapi", "libloaderapi", "minwinbase", "sysinfoapi", "winbase", "minwindef"] }
 
 [features]
 default = ["audio", "gamepad", "depth-model"]

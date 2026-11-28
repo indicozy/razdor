@@ -4,8 +4,8 @@
 //! then asked whether the newest save goes with it. The save is sent only on «Отправить», after the
 //! server has given the report its id (the save item waits for it, `worker::step`).
 //!
-//! Native crashes (a signal, a Windows access violation) leave no pending file: they are not
-//! reported yet (open question in `docs/OPEN_QUESTIONS.md`).
+//! Native crashes (Unix signals, Windows exceptions) are written by `native` into the same pending
+//! file and sent the same way; Android's own exit reasons: `android_exit`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use super::sanitize::Paths;
 use super::state::{self, Consent};
 use super::{platform, Hub, Refused};
 
-const PENDING: &str = "crash-pending.json";
+pub(super) const PENDING: &str = "crash-pending.json";
 
 /// The log lines a report carries (the design: about 200).
 pub const LOG_LINES: usize = 200;
@@ -55,6 +55,7 @@ pub fn set_screen(name: &str) {
     if let Ok(mut s) = SCREEN.lock() {
         if s.as_str() != name {
             *s = name.to_string();
+            super::native::set_screen(name);
         }
     }
 }
@@ -90,6 +91,7 @@ pub fn is_sound_failure(text: &str) -> bool {
 /// Called by the panic hook: writes the pending report. Does nothing when the analytics are off, and
 /// for a sound device's failure ([`is_sound_failure`]).
 pub fn note_panic(text: &str) {
+    super::native::note_panicked();
     if !super::active() || is_sound_failure(text) {
         return;
     }

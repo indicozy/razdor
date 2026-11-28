@@ -11,6 +11,7 @@ pub mod battles;
 pub mod crash;
 pub mod events;
 pub mod jitter;
+pub mod native;
 pub mod perf;
 pub mod queue;
 pub mod sanitize;
@@ -346,6 +347,7 @@ pub fn start(dt: Option<&Path>) {
     if HUB.set(opened).is_err() {
         return;
     }
+    native::arm(&dir.join(crash::PENDING));
     let spawned = std::thread::Builder::new().name("telemetry".into()).spawn(|| {
         let Some(hub) = hub() else { return };
         worker::run(hub, &transport::Live, &crate::remote_config::api, &now_secs);

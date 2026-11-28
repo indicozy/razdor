@@ -1,0 +1,612 @@
+//! Native crashes: a signal (Unix: SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT) or a Windows
+//! exception is written as a pending crash report by Razdor's own small handler, in the same file
+//! and format as a Rust panic (`crash::Pending`), so `crash::collect` sends it on the next start.
+//! See `docs/specs/native-crash-reports-2026-11-28.md`.
+//!
+//! The handler runs in a signal context: it does no allocation, takes no lock, uses no `format!`
+//! and no `std::fs`. It formats into a static buffer, writes with `open`/`write`/`close` (Windows:
+//! `CreateFileW`/`WriteFile`/`CloseHandle`), then hands the signal back to the old action. The
+//! frames come from `backtrace::trace_unsynchronized`, which is best effort: a broken stack gives
+//! fewer frames.
+
+#![cfg_attr(not(any(unix, windows)), allow(dead_code))]
+
+use std::cell::UnsafeCell;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
+
+/// The most frames a report carries.
+const FRAMES_MAX: usize = 48;
+/// The size of the static report buffer (a report with 48 frames is about 2 KiB).
+const REPORT_MAX: usize = 8192;
+/// The pending path's size, with its NUL.
+const PATH_MAX: usize = 1024;
+/// The longest screen name kept (the rest is cut).
+pub(crate) const SCREEN_MAX: usize = 63;
+
+/// What the handler saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A Unix signal, by its name (`SIGSEGV`).
+    Signal(&'static str),
+    /// A Windows exception code (`0xC0000005`).
+    Exception(u32),
+}
+
+/// What one report holds, before it is formatted.
+pub struct Report<'a> {
+    pub kind: Kind,
+    /// The fault address (0 when the signal has none).
+    pub fault: usize,
+    /// The address the executable is loaded at (0 when unknown).
+    pub base: usize,
+    pub frames: &'a [usize],
+    /// The screen name, already cleaned by [`clean_screen`].
+    pub screen: &'a [u8],
+    /// Unix seconds.
+    pub at: u64,
+}
+
+/// A static that the handler reads. Written only by [`arm`], before the handler is installed, and
+/// by the handler behind `IN_HANDLER`.
+struct Shared<T>(UnsafeCell<T>);
+
+// SAFETY: see the type's doc: the writes are ordered before the handler's installation, and the
+// handler's own buffer is used by one handler run at a time.
+unsafe impl<T> Sync for Shared<T> {}
+
+static ARMED: AtomicBool = AtomicBool::new(false);
+/// Set by the first handler run; a crash inside the handler goes straight to the old action.
+static IN_HANDLER: AtomicBool = AtomicBool::new(false);
+/// Set by `crash::note_panic`: after a panic the abort must not overwrite the panic's report.
+static PANICKED: AtomicBool = AtomicBool::new(false);
+static MODULE_BASE: AtomicUsize = AtomicUsize::new(0);
+static SCREEN_BUF: [AtomicU8; SCREEN_MAX + 1] = [const { AtomicU8::new(0) }; SCREEN_MAX + 1];
+static SCREEN_LEN: AtomicUsize = AtomicUsize::new(0);
+static REPORT: Shared<[u8; REPORT_MAX]> = Shared(UnsafeCell::new([0; REPORT_MAX]));
+#[cfg(unix)]
+static PATH: Shared<[u8; PATH_MAX]> = Shared(UnsafeCell::new([0; PATH_MAX]));
+#[cfg(windows)]
+static PATH: Shared<[u16; PATH_MAX]> = Shared(UnsafeCell::new([0; PATH_MAX]));
+
+/// Records that a Rust panic was reported: the handler then writes nothing (`crash::note_panic`).
+pub fn note_panicked() {
+    PANICKED.store(true, SeqCst);
+}
+
+/// Copies the screen name for the handler: ASCII, at most [`SCREEN_MAX`] bytes, no `"`, no `\`
+/// and no control characters. Returns the number of bytes written to `out`.
+pub fn clean_screen(name: &str, out: &mut [u8; SCREEN_MAX]) -> usize {
+    let mut n = 0;
+    for b in name.bytes() {
+        if n == SCREEN_MAX {
+            break;
+        }
+        if (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\' {
+            out[n] = b;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Stores the screen the player is on, for the handler (`crash::set_screen` calls it on a change).
+pub fn set_screen(name: &str) {
+    let mut buf = [0u8; SCREEN_MAX];
+    let n = clean_screen(name, &mut buf);
+    for (slot, &b) in SCREEN_BUF.iter().zip(&buf[..n]) {
+        slot.store(b, Relaxed);
+    }
+    SCREEN_LEN.store(n, Release);
+}
+
+/// A byte writer over a fixed buffer: no allocation. Once the buffer is full it stops and marks the
+/// output as not fitting. `esc` writes a JSON string body (`"`, `\` and newlines escaped).
+struct Out<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+    fits: bool,
+}
+
+impl Out<'_> {
+    fn byte(&mut self, b: u8) {
+        if self.len < self.buf.len() {
+            self.buf[self.len] = b;
+            self.len += 1;
+        } else {
+            self.fits = false;
+        }
+    }
+
+    fn bytes(&mut self, s: &[u8]) {
+        for &b in s {
+            self.byte(b);
+        }
+    }
+
+    fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+
+    fn nl(&mut self) {
+        self.bytes(b"\\n");
+    }
+
+    fn esc(&mut self, s: &[u8]) {
+        for &b in s {
+            match b {
+                b'"' => self.bytes(b"\\\""),
+                b'\\' => self.bytes(b"\\\\"),
+                b'\n' => self.nl(),
+                b if b < 0x20 || b == 0x7f => self.byte(b' '),
+                b => self.byte(b),
+            }
+        }
+    }
+
+    /// `digits` hex digits of `v`, most significant first.
+    fn hex(&mut self, v: u64, digits: u32, upper: bool) {
+        for i in (0..digits).rev() {
+            let d = ((v >> (i * 4)) & 0xf) as u8;
+            let c = match d {
+                0..=9 => b'0' + d,
+                _ if upper => b'A' + d - 10,
+                _ => b'a' + d - 10,
+            };
+            self.byte(c);
+        }
+    }
+
+    /// `0x` and 16 hex digits.
+    fn addr(&mut self, v: u64) {
+        self.str("0x");
+        self.hex(v, 16, false);
+    }
+
+    /// The offset with no leading zeros.
+    fn hex_min(&mut self, v: u64) {
+        let digits = (64 - v.leading_zeros()).div_ceil(4).max(1);
+        self.hex(v, digits, false);
+    }
+
+    fn dec(&mut self, mut v: u64) {
+        let mut tmp = [0u8; 20];
+        let mut n = 0;
+        loop {
+            tmp[n] = b'0' + (v % 10) as u8;
+            n += 1;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        while n > 0 {
+            n -= 1;
+            self.byte(tmp[n]);
+        }
+    }
+}
+
+/// Formats one report as the JSON of `crash::Pending`, with the text layout of the spec. Returns
+/// the length written, or 0 when it does not fit in `out` (then nothing is written).
+pub fn format_report(out: &mut [u8], r: &Report) -> usize {
+    let mut w = Out { buf: out, len: 0, fits: true };
+    w.str("{\"at\":");
+    w.dec(r.at);
+    w.str(",\"screen\":\"");
+    w.esc(r.screen);
+    w.str("\",\"panic_text\":\"native crash: ");
+    match r.kind {
+        Kind::Signal(name) => w.str(name),
+        Kind::Exception(code) => {
+            w.str("Windows exception 0x");
+            w.hex(u64::from(code), 8, true);
+        }
+    }
+    w.nl();
+    w.str("fault address: ");
+    w.addr(r.fault as u64);
+    w.nl();
+    w.str("module base: ");
+    w.addr(r.base as u64);
+    w.nl();
+    w.str("frames:");
+    for &ip in r.frames {
+        w.nl();
+        w.addr(ip as u64);
+        if r.base != 0 && ip >= r.base {
+            w.str(" razdor+0x");
+            w.hex_min((ip - r.base) as u64);
+        }
+    }
+    w.str("\"}");
+    if w.fits {
+        w.len
+    } else {
+        0
+    }
+}
+
+/// The frames of the current stack, at most [`FRAMES_MAX`]; returns how many were stored.
+fn capture(frames: &mut [usize; FRAMES_MAX]) -> usize {
+    let mut n = 0;
+    // SAFETY: the callback only stores the instruction pointers into `frames`.
+    unsafe {
+        backtrace::trace_unsynchronized(|frame| {
+            frames[n] = frame.ip() as usize;
+            n += 1;
+            n < FRAMES_MAX
+        });
+    }
+    n
+}
+
+/// The body shared by both platforms' handlers: the first run formats and writes the report;
+/// later runs and runs after a panic write nothing.
+fn report(kind: Kind, fault: usize) {
+    if IN_HANDLER.swap(true, SeqCst) || PANICKED.load(SeqCst) {
+        return;
+    }
+    let mut frames = [0usize; FRAMES_MAX];
+    let n = capture(&mut frames);
+    let mut screen = [0u8; SCREEN_MAX];
+    let len = SCREEN_LEN.load(Acquire).min(SCREEN_MAX);
+    for (dst, src) in screen.iter_mut().zip(SCREEN_BUF.iter()).take(len) {
+        *dst = src.load(Relaxed);
+    }
+    // SAFETY: only the first handler run gets here (IN_HANDLER), so nothing else uses the buffer.
+    let buf = unsafe { &mut *REPORT.0.get() };
+    let written = format_report(
+        buf,
+        &Report {
+            kind,
+            fault,
+            base: MODULE_BASE.load(Relaxed),
+            frames: &frames[..n],
+            screen: &screen[..len],
+            at: now_unix(),
+        },
+    );
+    if written > 0 {
+        write_file(&buf[..written]);
+    }
+}
+
+#[cfg(unix)]
+fn now_unix() -> u64 {
+    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: a plain system call that fills `ts`.
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
+    ts.tv_sec.max(0) as u64
+}
+
+#[cfg(windows)]
+fn now_unix() -> u64 {
+    let mut ft = winapi::shared::minwindef::FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // SAFETY: fills `ft`.
+    unsafe { winapi::um::sysinfoapi::GetSystemTimeAsFileTime(&mut ft) };
+    let ticks = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+    // 100-ns ticks since 1601-01-01; the Unix epoch is 11644473600 s later.
+    (ticks / 10_000_000).saturating_sub(11_644_473_600)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn now_unix() -> u64 {
+    0
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_file(_bytes: &[u8]) {}
+
+#[cfg(unix)]
+fn write_file(bytes: &[u8]) {
+    // SAFETY: `arm` stored the path NUL-terminated and it is not written again.
+    let path = unsafe { (*PATH.0.get()).as_ptr() as *const libc::c_char };
+    // SAFETY: a plain system call with a NUL-terminated path.
+    let fd = unsafe {
+        libc::open(path, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o644 as libc::mode_t)
+    };
+    if fd < 0 {
+        return;
+    }
+    let mut done = 0;
+    while done < bytes.len() {
+        // SAFETY: the pointer and length are inside `bytes`.
+        let n = unsafe { libc::write(fd, bytes[done..].as_ptr().cast(), bytes.len() - done) };
+        if n <= 0 {
+            break;
+        }
+        done += n as usize;
+    }
+    // SAFETY: closes the descriptor opened above.
+    unsafe { libc::close(fd) };
+}
+
+#[cfg(windows)]
+fn write_file(bytes: &[u8]) {
+    use winapi::shared::minwindef::DWORD;
+    use winapi::um::fileapi::{CreateFileW, WriteFile, CREATE_ALWAYS};
+    use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
+    use winapi::um::winbase::FILE_ATTRIBUTE_NORMAL;
+    use winapi::um::winnt::GENERIC_WRITE;
+    // SAFETY: `arm` stored the UTF-16 path NUL-terminated and it is not written again.
+    let path = unsafe { (*PATH.0.get()).as_ptr() };
+    // SAFETY: plain system calls with the path above and a handle they return.
+    unsafe {
+        let h = CreateFileW(
+            path,
+            GENERIC_WRITE,
+            0,
+            std::ptr::null_mut(),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut written: DWORD = 0;
+        WriteFile(h, bytes.as_ptr().cast(), bytes.len() as DWORD, &mut written, std::ptr::null_mut());
+        CloseHandle(h);
+    }
+}
+
+/// Points the report at `pending` and installs the handlers (once per run; `telemetry::start`).
+/// A path that is empty, too long or has a NUL is not armed.
+#[cfg(unix)]
+pub fn arm(pending: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    if ARMED.load(SeqCst) {
+        return;
+    }
+    let bytes = pending.as_os_str().as_bytes();
+    if bytes.is_empty() || bytes.len() >= PATH_MAX || bytes.contains(&0) {
+        return;
+    }
+    // SAFETY: written before any handler is installed (below), so the handler never sees it changing.
+    unsafe {
+        let p = &mut *PATH.0.get();
+        p[..bytes.len()].copy_from_slice(bytes);
+        p[bytes.len()] = 0;
+    }
+    // SAFETY: `dladdr` fills the zeroed info for an address of this module.
+    let base = unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(arm as fn(&Path) as *const libc::c_void, &mut info) != 0 {
+            info.dli_fbase as usize
+        } else {
+            0
+        }
+    };
+    MODULE_BASE.store(base, SeqCst);
+    // The old actions are kept first, so the handler can hand the signal back to them.
+    let mut olds: [libc::sigaction; SIGNALS.len()] = std::array::from_fn(|_| unsafe { std::mem::zeroed() });
+    for (old, &sig) in olds.iter_mut().zip(SIGNALS.iter()) {
+        // SAFETY: a query only (null new action).
+        unsafe { libc::sigaction(sig, std::ptr::null(), old) };
+    }
+    // SAFETY: written before the handlers below are installed.
+    unsafe { *OLD.0.get() = Some(olds) };
+    for &sig in SIGNALS.iter() {
+        // SAFETY: a zeroed sigaction with our handler, SA_SIGINFO and SA_ONSTACK.
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_signal as usize as libc::sighandler_t;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+    ARMED.store(true, SeqCst);
+}
+
+/// Windows: the path is kept as UTF-16, and the unhandled exception filter writes the report.
+#[cfg(windows)]
+pub fn arm(pending: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    if ARMED.load(SeqCst) {
+        return;
+    }
+    let wide: Vec<u16> = pending.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.len() >= PATH_MAX || wide.contains(&0) {
+        return;
+    }
+    // SAFETY: written before the filter is installed (below).
+    unsafe {
+        let p = &mut *PATH.0.get();
+        p[..wide.len()].copy_from_slice(&wide);
+        p[wide.len()] = 0;
+    }
+    // SAFETY: a plain system call; the null name is the executable's own module.
+    let base = unsafe { winapi::um::libloaderapi::GetModuleHandleW(std::ptr::null()) } as usize;
+    MODULE_BASE.store(base, SeqCst);
+    // SAFETY: installs the filter; the previous one is not needed (the process ends after it).
+    unsafe { winapi::um::errhandlingapi::SetUnhandledExceptionFilter(Some(on_exception)) };
+    ARMED.store(true, SeqCst);
+}
+
+/// Other platforms have no handler: nothing is armed.
+#[cfg(not(any(unix, windows)))]
+pub fn arm(_pending: &Path) {}
+
+#[cfg(unix)]
+const SIGNALS: [libc::c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
+
+#[cfg(unix)]
+static OLD: Shared<Option<[libc::sigaction; 5]>> = Shared(UnsafeCell::new(None));
+
+#[cfg(unix)]
+fn signal_name(sig: libc::c_int) -> &'static str {
+    match sig {
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGILL => "SIGILL",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGABRT => "SIGABRT",
+        _ => "SIGNAL",
+    }
+}
+
+/// The signal handler: writes the report (first run only), restores the old action and raises the
+/// signal again, so the old action (or the default, which ends the process) takes it from there.
+#[cfg(unix)]
+extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
+    let fault = if info.is_null() {
+        0
+    } else {
+        // SAFETY: the kernel passes a valid siginfo_t to a SA_SIGINFO handler.
+        unsafe { (*info).si_addr() as usize }
+    };
+    report(Kind::Signal(signal_name(sig)), fault);
+    // SAFETY: restores the action saved by `arm` and raises the signal once more.
+    unsafe {
+        if let Some(olds) = (*OLD.0.get()).as_ref() {
+            if let Some(i) = SIGNALS.iter().position(|&s| s == sig) {
+                libc::sigaction(sig, &olds[i], std::ptr::null_mut());
+            }
+        }
+        libc::raise(sig);
+    }
+}
+
+#[cfg(windows)]
+extern "system" fn on_exception(
+    ep: *mut winapi::um::winnt::EXCEPTION_POINTERS,
+) -> winapi::um::winnt::LONG {
+    const ACCESS_VIOLATION: u32 = 0xC000_0005;
+    if !ep.is_null() {
+        // SAFETY: the system passes the live exception record to the filter.
+        let rec = unsafe { (*ep).ExceptionRecord };
+        if !rec.is_null() {
+            // SAFETY: as above; the record's parameters are read only up to NumberParameters.
+            let (code, fault) = unsafe {
+                let code = (*rec).ExceptionCode;
+                let fault = if code == ACCESS_VIOLATION && (*rec).NumberParameters >= 2 {
+                    (*rec).ExceptionInformation[1]
+                } else {
+                    0
+                };
+                (code, fault)
+            };
+            report(Kind::Exception(code), fault);
+        }
+    }
+    winapi::um::winnt::EXCEPTION_CONTINUE_SEARCH
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[derive(serde::Deserialize)]
+    struct Parsed {
+        at: u64,
+        screen: String,
+        panic_text: String,
+    }
+
+    fn format(kind: Kind, fault: usize, base: usize, frames: &[usize], screen: &[u8]) -> Vec<u8> {
+        let mut buf = vec![0u8; REPORT_MAX];
+        let n = format_report(&mut buf, &Report { kind, fault, base, frames, screen, at: 1_700_000_000 });
+        assert!(n > 0, "the report fits");
+        buf.truncate(n);
+        buf
+    }
+
+    fn parse(bytes: &[u8]) -> Parsed {
+        serde_json::from_slice(bytes).expect("the report is JSON with at, screen and panic_text")
+    }
+
+    #[test]
+    fn the_report_parses_and_starts_with_the_signal_name() {
+        let bytes = format(Kind::Signal("SIGSEGV"), 0x10, 0x5000, &[], b"Menu");
+        let p = parse(&bytes);
+        assert_eq!(p.at, 1_700_000_000);
+        assert_eq!(p.screen, "Menu");
+        assert_eq!(p.panic_text.lines().next(), Some("native crash: SIGSEGV"));
+        assert!(p.panic_text.contains("fault address: 0x0000000000000010"));
+        assert!(p.panic_text.contains("module base: 0x0000000000005000"));
+        assert!(p.panic_text.contains("\nframes:"));
+    }
+
+    #[test]
+    fn a_windows_exception_names_its_code() {
+        let bytes = format(Kind::Exception(0xC000_0005), 0, 0x1000, &[], b"");
+        let p = parse(&bytes);
+        assert_eq!(p.panic_text.lines().next(), Some("native crash: Windows exception 0xC0000005"));
+    }
+
+    #[test]
+    fn a_frame_below_the_base_has_no_offset_and_one_above_has_it() {
+        let base = 0x0000_55d0_c0a0_0000;
+        let frames = [0x0000_0000_0040_1000, base + 0x12_a1f0];
+        let p = parse(&format(Kind::Signal("SIGSEGV"), 0, base, &frames, b""));
+        let lines: Vec<&str> = p.panic_text.lines().collect();
+        let below = lines.iter().position(|l| *l == "0x0000000000401000").expect("the frame below the base");
+        assert!(!lines[below].contains("razdor+"));
+        assert!(lines.contains(&"0x000055d0c0b2a1f0 razdor+0x12a1f0"));
+    }
+
+    #[test]
+    fn a_screen_with_quotes_and_backslashes_is_cleaned() {
+        let mut out = [0u8; SCREEN_MAX];
+        let n = clean_screen("a\"b\\c\nd", &mut out);
+        assert_eq!(&out[..n], b"abcd");
+        let mut long = [0u8; SCREEN_MAX];
+        assert_eq!(clean_screen(&"x".repeat(100), &mut long), SCREEN_MAX);
+        // The formatter escapes what gets through anyway: the report still parses.
+        let p = parse(&format(Kind::Signal("SIGABRT"), 0, 0, &[], b"q\"\\"));
+        assert_eq!(p.screen, "q\"\\");
+    }
+
+    #[test]
+    fn a_report_too_big_for_the_buffer_is_not_written() {
+        let frames = [0x1000usize; FRAMES_MAX];
+        let mut small = [0u8; 64];
+        let n = format_report(&mut small, &Report {
+            kind: Kind::Signal("SIGSEGV"),
+            fault: 0,
+            base: 0,
+            frames: &frames,
+            screen: b"",
+            at: 0,
+        });
+        assert_eq!(n, 0);
+    }
+
+    /// The child: when `RAZDOR_NATIVE_CHILD` names a file, arm there and fault. The parent
+    /// (the normal test run) starts this test again as that child and reads the file it wrote.
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn a_native_segfault_writes_the_report() {
+        if let Some(path) = std::env::var_os("RAZDOR_NATIVE_CHILD") {
+            arm(Path::new(&path));
+            // A real fault, not `raise`: the handler's old action (Rust's own SIGSEGV handler) resets
+            // the disposition, and a re-executed fault then ends the process; a raised signal would
+            // return to this code and let the child live.
+            // SAFETY: a deliberate access violation, to test the handler; it ends the child.
+            unsafe { std::ptr::null_mut::<u8>().write_volatile(1) };
+            return;
+        }
+        let dir: PathBuf = std::env::temp_dir().join(format!("razdor-native-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp folder");
+        let file = dir.join("crash-pending.json");
+        let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                "telemetry::native::tests::a_native_segfault_writes_the_report",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("RAZDOR_NATIVE_CHILD", &file)
+            .status()
+            .expect("the child runs");
+        assert!(!status.success(), "the child died of the signal");
+        let bytes = std::fs::read(&file).expect("the child wrote the report");
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = parse(&bytes);
+        assert!(p.panic_text.starts_with("native crash: SIGSEGV"), "{}", p.panic_text);
+        assert!(p.panic_text.contains("frames:"));
+    }
+}
