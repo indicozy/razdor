@@ -52,6 +52,24 @@ AR_x86_64_pc_windows_gnullvm=llvm-ar \
     cargo build --release --target x86_64-pc-windows-gnullvm
 cp target/x86_64-pc-windows-gnullvm/release/razdor.exe dist/Razdor.exe
 cp target/x86_64-pc-windows-gnullvm/release/razdor-translate.exe dist/Razdor-translate.exe
+# Symbols for the native crash reports (docs/specs/native-crash-reports-2026-11-28.md, Part C):
+# tools/crash/symbolize.py resolves their addresses against these copies. The folder is
+# machine-local, never in git.
+if [ -n "${RAZDOR_SYMBOLS_DIR:-}" ]; then
+    VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+    COMMIT=$(git rev-parse HEAD)
+    dest="$RAZDOR_SYMBOLS_DIR/$VERSION/linux-x86_64"
+    mkdir -p "$dest"
+    cp target/release/razdor "$dest/razdor"
+    echo "$COMMIT" > "$dest/COMMIT"
+    dest="$RAZDOR_SYMBOLS_DIR/$VERSION/windows-x86_64"
+    mkdir -p "$dest"
+    cp target/x86_64-pc-windows-gnullvm/release/razdor.exe "$dest/Razdor.exe"
+    echo "$COMMIT" > "$dest/COMMIT"
+    echo "symbols kept in $RAZDOR_SYMBOLS_DIR/$VERSION/"
+else
+    echo "symbols are not kept (set RAZDOR_SYMBOLS_DIR to keep them for tools/crash/symbolize.py)"
+fi
 # The promo ads (`ads/`, read at run time next to the program, see src/ui/ads.rs); not in the APK.
 rm -rf dist/ads
 cp -R ads dist/ads

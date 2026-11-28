@@ -68,10 +68,34 @@ sh scripts/fetch-menu-art.sh menu-art
 BUILD="--release --no-default-features --features audio,depth-model --bin razdor"
 APK="${CARGO_TARGET_DIR:-target}/android-artifacts/release/apk/razdor.apk"
 
+# Symbols for the native crash reports (docs/specs/native-crash-reports-2026-11-28.md, Part C):
+# cargo-quad-apk strips release .so files at link time unless --nostrip is given, so with
+# RAZDOR_SYMBOLS_DIR set the build keeps them and each ABI's librazdor.so is copied to
+# $RAZDOR_SYMBOLS_DIR/<version>/android-<abi>/ for tools/crash/symbolize.py. The folder is
+# machine-local, never in git.
+if [ -n "${RAZDOR_SYMBOLS_DIR:-}" ]; then
+    BUILD="$BUILD --nostrip"
+    SYMBOL_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+else
+    echo "symbols are not kept (set RAZDOR_SYMBOLS_DIR to keep them for tools/crash/symbolize.py)"
+fi
+keep_symbols() {
+    [ -n "${RAZDOR_SYMBOLS_DIR:-}" ] || return 0
+    for pair in aarch64-linux-android:arm64-v8a armv7-linux-androideabi:armeabi-v7a x86_64-linux-android:x86_64; do
+        triple=${pair%%:*}
+        dest="$RAZDOR_SYMBOLS_DIR/$SYMBOL_VERSION/android-${pair#*:}"
+        mkdir -p "$dest"
+        cp "${CARGO_TARGET_DIR:-target}/$triple/release/razdor" "$dest/librazdor.so"
+        git rev-parse HEAD > "$dest/COMMIT"
+    done
+    echo "symbols kept in $RAZDOR_SYMBOLS_DIR/$SYMBOL_VERSION/"
+}
+
 if [ "${RAZDOR_ANDROID_UNSIGNED:-}" = 1 ]; then
     # Aligned by cargo-quad-apk, not signed: the caller signs it (no secret is read here).
     RUSTFLAGS="$REMAP" cargo quad-apk build $BUILD --nosign
     cp "$APK" dist/razdor-unsigned.apk
+    keep_symbols
     ls -l dist/razdor-unsigned.apk
     sha256sum dist/razdor-unsigned.apk
     exit 0
@@ -91,6 +115,7 @@ else
     cp "$APK" dist/razdor.apk
 fi
 
+keep_symbols
 "$APKSIGNER" verify --print-certs dist/razdor.apk | sed -n '1,3p'
 ls -l dist/razdor.apk
 sha256sum dist/razdor.apk

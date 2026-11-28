@@ -95,8 +95,11 @@ through `src/jni.rs` and `attach_jni_env`). Android 11+ (API 30) only; older one
 ## Part C: symbols
 
 Release builds keep `.symtab` (the release profile has no `strip`), so function names resolve from
-the shipped binary. `scripts/dist.sh` and `scripts/dist-android.sh` copy each built binary (Linux
-`razdor`, `Razdor.exe`, the APK's `librazdor.so` per ABI before packing) to
-`$RAZDOR_SYMBOLS_DIR/<version>/` when that variable is set (the folder is machine-local, never in
-git). `tools/crash/symbolize.py <binary> <report.txt>` turns each `razdor+0x…` into function and
-line with `llvm-addr2line -f -C` (or `addr2line`), adding the PE ImageBase for `.exe` files.
+the shipped binary. `scripts/dist.sh`, `scripts/dist-android.sh` and `scripts/dist-macos.sh` copy each
+built game binary (Linux `razdor`, `Razdor.exe`, the APK's `librazdor.so` per ABI, one thin `razdor`
+per Mac architecture) to `$RAZDOR_SYMBOLS_DIR/<version>/<platform>/` when that variable is set, with
+the commit id in a `COMMIT` file beside it (the folder is machine-local, never in git). The Android
+build passes `--nostrip` in that case: cargo-quad-apk strips release `.so` files at link time
+otherwise. `tools/crash/symbolize.py <binary> <report.txt>` turns each `razdor+0x…` into function and
+line with `llvm-addr2line -f -C` (or `addr2line`), adding the PE ImageBase for `.exe` files, the
+`__TEXT` address for Mach-O and the load base for ELF; see `tools/crash/README.md`.

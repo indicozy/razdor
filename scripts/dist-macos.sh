@@ -34,6 +34,22 @@ lipo -create -output dist/razdor-translate-macos \
     target/aarch64-apple-darwin/release/razdor-translate \
     target/x86_64-apple-darwin/release/razdor-translate
 lipo -info dist/razdor-translate-macos
+# Symbols for the native crash reports (docs/specs/native-crash-reports-2026-11-28.md, Part C):
+# tools/crash/symbolize.py resolves their addresses against the thin copies (one per Mac
+# architecture, the universal file has no single load address). Machine-local, never in git.
+if [ -n "${RAZDOR_SYMBOLS_DIR:-}" ]; then
+    VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+    COMMIT=$(git rev-parse HEAD)
+    for arch in aarch64 x86_64; do
+        dest="$RAZDOR_SYMBOLS_DIR/$VERSION/macos-$arch"
+        mkdir -p "$dest"
+        cp "target/$arch-apple-darwin/release/razdor" "$dest/razdor"
+        echo "$COMMIT" > "$dest/COMMIT"
+    done
+    echo "symbols kept in $RAZDOR_SYMBOLS_DIR/$VERSION/"
+else
+    echo "symbols are not kept (set RAZDOR_SYMBOLS_DIR to keep them for tools/crash/symbolize.py)"
+fi
 # The promo ads (`ads/`, read at run time next to the program, see src/ui/ads.rs).
 rm -rf dist/ads
 cp -R ads dist/ads
