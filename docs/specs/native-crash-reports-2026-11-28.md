@@ -1,0 +1,102 @@
+# Native crash reports (2026-11-28)
+
+The owner's decision (2026-11-28, Telegram): every build reports crashes that are not Rust panics,
+with Razdor's own small handler (no minidumps, no new server flow). Until now only panics were
+reported (`src/telemetry/crash.rs`); a native crash, a Windows exception or Android killing the app
+left nothing.
+
+## What is reported
+
+Every kind goes through the panic path that exists: a `crash-pending.json` in the telemetry folder
+(`Pending { at, screen, panic_text }`), sent on the next start by `crash::collect` with the log tail
+and the "send the save?" question. Wire, server and admin panel stay as they are: the server groups a
+report by the first line of `panic_text` when it has no "panicked at" (`server/src/analytics.rs`
+`panic_key`), so the first line names the kind and never holds a varying address.
+
+`panic_text` layouts (first line fixed per kind, details below it):
+
+```
+native crash: SIGSEGV
+fault address: 0x0000000000000010
+module base: 0x000055d0c0a00000
+frames:
+0x000055d0c0b2a1f0 razdor+0x12a1f0
+0x00007f3a1c0291c0
+...
+```
+
+```
+native crash: Windows exception 0xC0000005
+fault address: 0x...
+module base: 0x...
+frames:
+...
+```
+
+```
+Android exit: low memory
+description: <ApplicationExitInfo.getDescription()>
+importance: 100
+pss: 812345 kB, rss: 901234 kB
+android: 34
+```
+
+## Part A: the in-process handler (all platforms)
+
+New module `src/telemetry/native.rs`, armed by `telemetry::start` once the hub's folder is known
+(`native::arm(&dir.join(PENDING))`), only in the game (start runs only there).
+
+- Unix (Linux, macOS, Android): `sigaction` for SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT with
+  `SA_SIGINFO | SA_ONSTACK`; the old actions are kept. Rust's std already gives the main thread an
+  alternate signal stack (its stack overflow guard); keep the handler's stack use small (static
+  buffers, no big locals).
+- Windows: `SetUnhandledExceptionFilter`; the filter writes the report and returns
+  `EXCEPTION_CONTINUE_SEARCH`.
+- The handler only does async-signal-safe work: no allocation, no locks, no `std::fs`. It formats
+  into a static byte buffer (hex by hand) and writes with `libc::open/write/close` (Windows:
+  `CreateFileW/WriteFile/CloseHandle` with the UTF-16 path made at arm time). The pending path, the
+  module base and the screen are prepared at arm time or kept lock-free:
+  - path: a static buffer filled by `arm`;
+  - module base: Unix `libc::dladdr` on a function of ours (`dli_fbase`), Windows
+    `GetModuleHandleW(null)`; kept in an `AtomicUsize`;
+  - screen: `crash::set_screen` also copies the name (ASCII, at most 63 bytes, `"` `\` and control
+    characters dropped) into a static `[AtomicU8; 64]` + length; the handler reads it from there.
+  - `at`: `libc::clock_gettime(CLOCK_REALTIME)` on Unix, `GetSystemTimeAsFileTime` on Windows (or
+    the time stored at arm when that is simpler).
+- Frames: `backtrace::trace_unsynchronized` (new dependency `backtrace = "0.3"`), at most 48
+  frames, each printed as the absolute address and, when it is at or above the module base,
+  `razdor+0x<offset>`. Best effort: a broken stack gives fewer frames.
+- Guards: a re-entry flag (a crash inside the handler goes straight to the old action); a
+  `PANICKED` flag set by `crash::note_panic`, so the abort after a panic does not overwrite the
+  panic's report.
+- After writing: restore the old action for that signal and return (a fault re-executes and the
+  old action ends the process as before; for SIGABRT re-raise with `libc::raise`). Windows: return
+  `EXCEPTION_CONTINUE_SEARCH`.
+- Sound device failures stay unreported as now (they are panics, not touched here).
+
+## Part B: Android exit reasons
+
+New `src/telemetry/android_exit.rs` (`#[cfg(target_os = "android")]`), called in
+`telemetry::set_context` just before `crash::collect` (on the thread that already makes JNI calls,
+through `src/jni.rs` and `attach_jni_env`). Android 11+ (API 30) only; older ones skip.
+
+- `activity.getSystemService("activity")` → `ActivityManager.getHistoricalProcessExitReasons(null,
+  0, 1)` → the newest `ApplicationExitInfo`: `getReason()`, `getTimestamp()`, `getDescription()`,
+  `getImportance()`, `getPss()`, `getRss()`.
+- Reported reasons: CRASH (4), CRASH_NATIVE (5), ANR (6), INITIALIZATION_FAILURE (7),
+  EXCESSIVE_RESOURCE_USAGE (9), and LOW_MEMORY (3) only when the importance was foreground or
+  visible (≤ 200). Others (the user closed it, the system killed it in the background) are not.
+- Each exit is reported once: the newest timestamp seen is kept in the telemetry folder
+  (`android-exit-seen`, a plain number); the first run after the update only records it.
+- When a pending file exists already (a panic or Part A wrote one), the exit is only marked seen.
+- The report is a pending file in the same format (`at` = timestamp / 1000, screen `unknown`), so
+  `crash::collect` sends it right after.
+
+## Part C: symbols
+
+Release builds keep `.symtab` (the release profile has no `strip`), so function names resolve from
+the shipped binary. `scripts/dist.sh` and `scripts/dist-android.sh` copy each built binary (Linux
+`razdor`, `Razdor.exe`, the APK's `librazdor.so` per ABI before packing) to
+`$RAZDOR_SYMBOLS_DIR/<version>/` when that variable is set (the folder is machine-local, never in
+git). `tools/crash/symbolize.py <binary> <report.txt>` turns each `razdor+0x…` into function and
+line with `llvm-addr2line -f -C` (or `addr2line`), adding the PE ImageBase for `.exe` files.
