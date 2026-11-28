@@ -240,6 +240,9 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   A window's `peak_ram_mb` is the process peak so far (`VmHWM` is not reset per window).
 - Native crashes (Unix signals, Windows exceptions) are written by `telemetry::native` into the same
   pending file and sent the same way (see `docs/specs/native-crash-reports-2026-11-28.md`).
+- Android exit reasons (a crash, ANR, low memory in the foreground, ...) are read by
+  `telemetry::android_exit` (Android 11+) from the system's exit history and written into the same
+  pending file; the newest timestamp seen is kept in `android-exit-seen`.
 - The phones' `razdorPost` is written but not compiled or run here.
 
 ### Battle records: what is not verified

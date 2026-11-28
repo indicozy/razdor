@@ -5,7 +5,8 @@
 //! server has given the report its id (the save item waits for it, `worker::step`).
 //!
 //! Native crashes (Unix signals, Windows exceptions) are written by `native` into the same pending
-//! file and sent the same way; Android's own exit reasons: `android_exit`.
+//! file and sent the same way. On Android, the system's exit reasons (a crash, an ANR, low memory
+//! in the foreground) are written there by `android_exit` (its decision is `exit_action`, here).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,10 +27,10 @@ pub(super) const PENDING: &str = "crash-pending.json";
 pub const LOG_LINES: usize = 200;
 
 #[derive(Serialize, Deserialize)]
-struct Pending {
-    at: u64,
-    screen: String,
-    panic_text: String,
+pub(super) struct Pending {
+    pub(super) at: u64,
+    pub(super) screen: String,
+    pub(super) panic_text: String,
 }
 
 /// The screen the player has open, for a report (`set_screen`, from the app's frame loop).
@@ -101,6 +102,75 @@ pub fn note_panic(text: &str) {
     if let Ok(json) = serde_json::to_vec(&pending) {
         let _ = std::fs::write(dir.join(PENDING), json);
     }
+}
+
+/// One Android exit (`ApplicationExitInfo`) as [`exit_action`] sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExitInfo<'a> {
+    /// Unix milliseconds (`getTimestamp`).
+    pub timestamp: u64,
+    /// `getReason()`.
+    pub reason: i32,
+    /// `getImportance()`: lower is more important (foreground 100, visible 200).
+    pub importance: i32,
+    /// `getDescription()`, None when Android gave none.
+    pub description: Option<&'a str>,
+    /// `getPss()` and `getRss()`, in kB.
+    pub pss: i64,
+    pub rss: i64,
+    /// `Build.VERSION.SDK_INT`.
+    pub sdk: i32,
+}
+
+/// What to do with the newest Android exit (see `android_exit::check`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExitAction {
+    /// The first run after the update: the timestamp is only kept.
+    Record,
+    /// Not newer than the stored timestamp: nothing to do.
+    Unchanged,
+    /// Newer, but not reported (or a pending report already exists): the timestamp is kept.
+    Seen,
+    /// Newer and reported: the timestamp is kept and this is the pending report's `panic_text`.
+    Report(String),
+}
+
+/// The name of an exit reason that is reported, None for the others. Low memory counts only when
+/// the app was in the foreground or visible (`importance` at most 200): the system killing it in
+/// the background is not a fault.
+pub fn exit_name(reason: i32, importance: i32) -> Option<&'static str> {
+    match reason {
+        3 if importance <= 200 => Some("low memory"),
+        4 => Some("crash"),
+        5 => Some("native crash"),
+        6 => Some("ANR"),
+        7 => Some("initialization failure"),
+        9 => Some("excessive resource use"),
+        _ => None,
+    }
+}
+
+/// Decides what the newest Android exit means for this run. `stored` is the newest timestamp kept
+/// from earlier runs (None before the first record). A reported exit's text has the spec's layout:
+/// the first line names the kind.
+pub fn exit_action(stored: Option<u64>, exit: &ExitInfo, pending_exists: bool) -> ExitAction {
+    match stored {
+        None => return ExitAction::Record,
+        Some(seen) if exit.timestamp <= seen => return ExitAction::Unchanged,
+        Some(_) => {}
+    }
+    if pending_exists {
+        return ExitAction::Seen;
+    }
+    let Some(name) = exit_name(exit.reason, exit.importance) else {
+        return ExitAction::Seen;
+    };
+    // A newline in the description would break the layout: it is written on one line.
+    let description = exit.description.map(|d| d.replace(['\n', '\r'], " ")).unwrap_or_else(|| "(none)".into());
+    ExitAction::Report(format!(
+        "Android exit: {name}\ndescription: {description}\nimportance: {}\npss: {} kB, rss: {} kB\nandroid: {}",
+        exit.importance, exit.pss, exit.rss, exit.sdk
+    ))
 }
 
 /// How many folders down [`newest_save`] looks (the saves' kinds: manual, quick, auto, maps).
@@ -338,6 +408,63 @@ mod tests {
         // A normal panic whose backtrace mentions the audio code is still recorded.
         let normal = "called `Option::unwrap()` on a `None` value\nat src/ui/audio.rs:90\nbacktrace: razdor::ui::audio::play";
         assert!(!is_sound_failure(normal));
+    }
+
+    fn exit(reason: i32, importance: i32) -> ExitInfo<'static> {
+        ExitInfo { timestamp: 5_000, reason, importance, description: Some("boom"), pss: 812_345, rss: 901_234, sdk: 34 }
+    }
+
+    #[test]
+    fn the_first_run_only_records_the_newest_exit() {
+        assert_eq!(exit_action(None, &exit(4, 100), false), ExitAction::Record);
+    }
+
+    #[test]
+    fn an_exit_not_newer_than_the_stored_one_is_unchanged() {
+        assert_eq!(exit_action(Some(5_000), &exit(4, 100), false), ExitAction::Unchanged);
+        assert_eq!(exit_action(Some(9_000), &exit(4, 100), false), ExitAction::Unchanged);
+    }
+
+    #[test]
+    fn each_reported_reason_gets_its_name_and_the_text_has_the_spec_layout() {
+        let cases = [(4, "crash"), (5, "native crash"), (6, "ANR"), (7, "initialization failure"), (9, "excessive resource use")];
+        for (reason, name) in cases {
+            let ExitAction::Report(text) = exit_action(Some(1), &exit(reason, 100), false) else {
+                panic!("reason {reason} is reported");
+            };
+            assert_eq!(text.lines().next(), Some(format!("Android exit: {name}").as_str()));
+        }
+        let ExitAction::Report(text) = exit_action(Some(1), &exit(4, 100), false) else { panic!("reported") };
+        assert_eq!(
+            text,
+            "Android exit: crash\ndescription: boom\nimportance: 100\npss: 812345 kB, rss: 901234 kB\nandroid: 34"
+        );
+    }
+
+    #[test]
+    fn low_memory_counts_only_in_the_foreground_or_visible() {
+        assert!(matches!(exit_action(Some(1), &exit(3, 100), false), ExitAction::Report(t) if t.starts_with("Android exit: low memory")));
+        assert!(matches!(exit_action(Some(1), &exit(3, 200), false), ExitAction::Report(_)));
+        assert_eq!(exit_action(Some(1), &exit(3, 201), false), ExitAction::Seen, "a background kill is not reported");
+    }
+
+    #[test]
+    fn other_reasons_and_a_pending_report_are_only_seen() {
+        for reason in [1, 2, 8, 10, 11, 12, 13, 14, 15, 16, 99] {
+            assert_eq!(exit_action(Some(1), &exit(reason, 100), false), ExitAction::Seen, "reason {reason}");
+        }
+        assert_eq!(exit_action(Some(1), &exit(4, 100), true), ExitAction::Seen, "a pending report exists");
+    }
+
+    #[test]
+    fn a_missing_description_is_none_and_a_newline_in_it_stays_on_one_line() {
+        let none = ExitInfo { description: None, ..exit(4, 100) };
+        let ExitAction::Report(text) = exit_action(Some(1), &none, false) else { panic!("reported") };
+        assert!(text.contains("\ndescription: (none)\n"));
+        let two = ExitInfo { description: Some("a\nb"), ..exit(4, 100) };
+        let ExitAction::Report(text) = exit_action(Some(1), &two, false) else { panic!("reported") };
+        assert_eq!(text.lines().count(), 5);
+        assert!(text.contains("description: a b"));
     }
 
     #[test]

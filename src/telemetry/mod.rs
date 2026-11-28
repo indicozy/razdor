@@ -8,6 +8,8 @@
 //! consent items. The ping and the delete request are the `Always` class.
 
 pub mod battles;
+#[cfg(target_os = "android")]
+pub mod android_exit;
 pub mod crash;
 pub mod events;
 pub mod jitter;
@@ -380,6 +382,8 @@ pub fn set_context(game: &str, lang: &str) {
     let dt = DT_DIR.get().and_then(|d| d.as_deref());
     let names = sanitize::Paths::for_this_machine(dt, saves.as_deref(), &[]);
     let newest = saves.as_deref().and_then(crash::newest_save);
+    #[cfg(target_os = "android")]
+    android_exit::check(hub.dir());
     let _ = crash::collect(hub, previous.as_deref(), &names, game, BTreeMap::new(), newest);
 }
 

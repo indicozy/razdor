@@ -327,8 +327,7 @@ fn write_file(bytes: &[u8]) {
     use winapi::shared::minwindef::DWORD;
     use winapi::um::fileapi::{CreateFileW, WriteFile, CREATE_ALWAYS};
     use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
-    use winapi::um::winbase::FILE_ATTRIBUTE_NORMAL;
-    use winapi::um::winnt::GENERIC_WRITE;
+    use winapi::um::winnt::{FILE_ATTRIBUTE_NORMAL, GENERIC_WRITE};
     // SAFETY: `arm` stored the UTF-16 path NUL-terminated and it is not written again.
     let path = unsafe { (*PATH.0.get()).as_ptr() };
     // SAFETY: plain system calls with the path above and a handle they return.
@@ -447,23 +446,30 @@ fn signal_name(sig: libc::c_int) -> &'static str {
     }
 }
 
-/// The signal handler: writes the report (first run only), restores the old action and raises the
-/// signal again, so the old action (or the default, which ends the process) takes it from there.
+/// The signal handler: writes the report (first run only) and restores the old action. Then, for
+/// a fault from the kernel (`si_code > 0`, not SIGABRT), it returns: the faulting instruction runs
+/// again and the old action gets the real siginfo (Rust's stack-overflow message, Android's
+/// debuggerd tombstone). Any other signal (sent by kill, raise or tgkill, or SIGABRT, or with no
+/// siginfo) is raised once more, so the old action (or the default, which ends the process)
+/// takes it from there.
 #[cfg(unix)]
 extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
-    let fault = if info.is_null() {
-        0
+    let (fault, from_kernel) = if info.is_null() {
+        (0, false)
     } else {
         // SAFETY: the kernel passes a valid siginfo_t to a SA_SIGINFO handler.
-        unsafe { (*info).si_addr() as usize }
+        unsafe { ((*info).si_addr() as usize, (*info).si_code > 0) }
     };
     report(Kind::Signal(signal_name(sig)), fault);
-    // SAFETY: restores the action saved by `arm` and raises the signal once more.
+    // SAFETY: restores the action saved by `arm`; raising the signal is only for the other cases.
     unsafe {
         if let Some(olds) = (*OLD.0.get()).as_ref() {
             if let Some(i) = SIGNALS.iter().position(|&s| s == sig) {
                 libc::sigaction(sig, &olds[i], std::ptr::null_mut());
             }
+        }
+        if from_kernel && sig != libc::SIGABRT {
+            return;
         }
         libc::raise(sig);
     }
@@ -474,6 +480,8 @@ extern "system" fn on_exception(
     ep: *mut winapi::um::winnt::EXCEPTION_POINTERS,
 ) -> winapi::um::winnt::LONG {
     const ACCESS_VIOLATION: u32 = 0xC000_0005;
+    // The filter's answer: let the search go on (winapi's `excpt` module is not enabled; diag.rs has the same).
+    const EXCEPTION_CONTINUE_SEARCH: winapi::um::winnt::LONG = 0;
     if !ep.is_null() {
         // SAFETY: the system passes the live exception record to the filter.
         let rec = unsafe { (*ep).ExceptionRecord };
@@ -491,7 +499,7 @@ extern "system" fn on_exception(
             report(Kind::Exception(code), fault);
         }
     }
-    winapi::um::winnt::EXCEPTION_CONTINUE_SEARCH
+    EXCEPTION_CONTINUE_SEARCH
 }
 
 #[cfg(test)]
