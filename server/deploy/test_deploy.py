@@ -163,6 +163,23 @@ class ScriptSyntax(unittest.TestCase):
     def test_stage_upload_parses_as_bash(self):
         self._check("bash", "stage-upload.sh")
 
+    def test_deploy_api_parses_as_bash(self):
+        self._check("bash", "deploy-api.sh")
+
+
+class DeployApiCommands(unittest.TestCase):
+    def test_remote_sudo_commands_are_the_allowed_lines(self):
+        # Every `sudo -n <command>` the owner's deploy script runs on the VPS must be a sudoers line
+        # (with -n, a missing rule fails instead of prompting).
+        text = read("deploy-api.sh")
+        remote = re.findall(r"sudo -n (\S[^\n\"]*?)(?=\s*$|\s*\n)", text, re.M)
+        self.assertEqual(sorted(set(remote)), sorted({
+            "/usr/bin/podman load",
+            "/usr/bin/systemctl restart razdor-api",
+        }))
+        for command in remote:
+            self.assertIn(command, EXPECTED_COMMANDS)
+
     def test_visudo_accepts_the_sudoers_file(self):
         exe = shutil.which("visudo")
         if exe is None:

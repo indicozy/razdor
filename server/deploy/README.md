@@ -16,6 +16,7 @@ Files in this folder:
 | File | What it is |
 |---|---|
 | `build.sh` | Builds the static musl binary and the image (works without musl tools on the workstation) |
+| `deploy-api.sh` | The owner's one-command update of the API from the repo root: checks the pushed checkout, builds under the live tag, keeps a rollback copy, ships, restarts, checks `/api/healthz` (section 7) |
 | `Containerfile` | The image: `FROM scratch`, the binary, UID/GID 10001, about 7 MB |
 | `razdor-api.container` | The quadlet: the container, its data folder, port, env file, limits, restart |
 | `nginx.conf` | The host's nginx site for the domain (TLS, `/api`, rate limits, the dashboard rewrite) |
@@ -200,10 +201,11 @@ Known gaps:
 - Logs: `journalctl -u razdor-api -f` (the container's stderr goes to the journal through the unit).
   `podman logs razdor-api` shows the same.
 - Status: `systemctl status razdor-api`; the container: `podman ps`, `podman stats --no-stream razdor-api`.
-- Update: build the new version (step 1), ship it (step 3), change `Image=` in
-  `/etc/containers/systemd/razdor-api.container` to the new tag, `systemctl daemon-reload`,
-  `systemctl restart razdor-api`. Roll back by putting the old tag back. Keep the previous image until the
-  new one has run a day.
+- Update: run `server/deploy/deploy-api.sh` from the repo root (it needs the commit pushed; it builds under the
+  tag the quadlet already names, keeps the running image as a rollback copy, ships, restarts and checks
+  `/api/healthz`). The steps it does by hand: build (step 1), ship (step 3), `systemctl restart razdor-api`.
+  Roll back with the printed `podman load` line and a restart. Keep the previous image until the new one
+  has run a day.
 - The dashboard: `https://razdor.indicozy.dev/api/admin`. The API's JSON summary:
   `https://razdor.indicozy.dev/api/admin/api/summary.json` with the `x-razdor-admin` header.
 - Retries are safe. A save upload that the server already holds answers with the same row and writes
