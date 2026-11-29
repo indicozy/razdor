@@ -406,6 +406,15 @@ impl Shop {
     }
 }
 
+/// The cells of a building's footprint (world.md §7.1, 0x4b2f57): `size` cells up and to the left
+/// of the bottom-right `anchor`, plus one extra row above when the building is wider than tall.
+/// The package compiler and its reachability check use the same cells.
+pub fn footprint_cells(anchor: Tile, size: (i32, i32)) -> impl Iterator<Item = Tile> {
+    let (ax, ay) = anchor;
+    let rows = size.1 + i32::from(size.0 > size.1);
+    (0..rows).flat_map(move |j| (0..size.0).map(move |i| (ax - i, ay - j)))
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Location {
     /// 1-based building id in the scenario (events refer to it); 0 in the demo.
@@ -537,9 +546,7 @@ impl Location {
     /// Footprint cells (world.md §7): `size` cells up and to the left of the anchor, plus
     /// one extra row above when the building is wider than tall.
     pub fn cells(&self) -> impl Iterator<Item = Tile> + '_ {
-        let (ax, ay) = self.anchor;
-        let rows = self.size.1 + i32::from(self.size.0 > self.size.1);
-        (0..rows).flat_map(move |j| (0..self.size.0).map(move |i| (ax - i, ay - j)))
+        footprint_cells(self.anchor, self.size)
     }
 
     /// Centre of the footprint `(x0 + sx/2, y0 + sy/2)` (world.md §7).

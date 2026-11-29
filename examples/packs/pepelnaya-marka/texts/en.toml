@@ -1,0 +1,1560 @@
+# English texts of chapter 1 «Брод». The keys are those of texts/ru.toml.
+
+[story]
+title = "Pepelnaya Marka"
+description = "The first chapter: burned fields, the river Pepelka and three fords."
+
+[map]
+title = "The Ford"
+description = "Burned fields, the river Pepelka and three fords. Bandits hold one of them."
+won = "The ford holds. The barrows remember who stood at the water."
+
+[item.marsh_charm]
+name = "Bog charm"
+description = "A bone plate with a name burned into it. The marsh folk hang these on their thresholds."
+
+[named]
+varga = "Varga"
+
+[building.mill]
+name = "The burnt mill"
+description = "The wheel stands in the stream. They say there is gold under the mill."
+
+
+[building.reedmere]
+name = "Reedmere"
+description = "A village on a dry island in the bog."
+
+# --- brod bridges ---
+
+[brod.bridge.north]
+name = "The north ford"
+
+[brod.bridge.mill]
+name = "The mill ford"
+
+[brod.bridge.south]
+name = "The south ford"
+
+[army.toll]
+name = "Bandits at the ford"
+
+[army.wraiths]
+name = "Wraiths of the bog"
+
+[army.barrow_mound]
+name = "The barrow"
+
+[army.ward]
+name = "The far watch"
+
+
+
+
+
+
+
+
+
+
+
+[building.tower]
+name = "The watchtower"
+description = "A stone tower above the ford. The Crown's garrison ran when the dead came. Men can be raised here, and the wounded healed for a fee."
+
+# --- chapter 1: the frame, the beats, the diary (docs/ideas/pepelnaya-marka-narrative.md §5) ---
+[arrival]
+title = "The writ"
+text = "The courier does not get off his horse. He throws down a sealed writ and says, not looking at you: 'Keeper of the March. The Crown grants you a province and not one soldier. The tower's garrison ran a week ago. The barrows in the north-east have been humming at night. If the dead cross the Pepelka, nobody will hold the March.' He rides off without waiting for an answer."
+
+[farm]
+title = "The burnt farmstead"
+text = "The farm burned to the ground. A rag doll with one eye lies in the ashes. A few coins were left in the oven, where nobody thought to look. The tracks lead south-west, to the bog: the family got away."
+
+[north_bridge]
+title = "The north bridge"
+text = "The road runs down to the north ford. Three logs lie across the river, and the planks on them are torn out. Someone tried to cross here at night and went back. A cap hangs on the rail, soaked through."
+
+[mill_wheel]
+title = "The mill wheel"
+text = "The mill wheel stands in the stream, charred at the rim. Something glints in the silt under it. For now it is only a glint."
+
+[cairn]
+title = "A sign on the road"
+text = "Stones by the verge are stacked into an arrow pointing to the bog. Someone was in a hurry to get there and did not wait to be understood."
+
+[bog_edge]
+title = "The bog's edge"
+text = "The reeds by the water are strewn with bird bones and small bones. A rag doll sits on a hummock. A pale face shows in the fog for a moment and hides again."
+
+[ruts]
+title = "The ruts"
+text = "The ruts in the road are deep: many carts went this way, loaded with whatever would fit. The tracks lead south, to Ashford. Not one came back."
+
+[milestone]
+title = "The milestone"
+text = "A milestone by the north road bears the Crown's arms, half hacked away. Under them someone has written in charcoal: 'Ashford three days. The road is empty.'"
+
+[grave_marker]
+title = "The marker"
+text = "Three stones by the verge and a ribbon from a child's kerchief. Nobody lies under the stones. Scratched on one of them: 'Ivor did not reach the bog. We went on.'"
+
+[ferry]
+title = "The sunken boat"
+text = "A boat has sunk by the bank, an oar sticking out of the silt. The ferryman is nowhere: the barrows took him, or he walked away. The mill ford is the only crossing left."
+
+[tower_log]
+title = "The guard's log"
+text = "The tower is empty and the hearth is cold ash. On the table lies the guard's log. The last entry, five days old: '...the third night the ground by the barrows is warm. The captain ordered us out.' Below it, in another hand: 'Whoever stayed, chose it for himself.'"
+
+[stones]
+title = "The tower and the stones"
+text = "From the tower you can see the standing stones on the hill above the barrows. Their marks can still be read. People say that once someone walked through them without touching the ground. The barrows hear that there are people in the tower again: fear grows."
+
+[varga_meet]
+title = "The halberdier"
+text = "Behind the blackened walls is a row of fresh graves, with no crosses. Beside them sits a halberdier in a torn cuirass. 'The garrison ran, but someone has to bury the dead,' she says. 'I buried them. The Crown sent you, so you will not last long. Choose.'"
+join = "Walk with me"
+refuse = "Let her go her own way"
+burn = "Burn the ruins: there is gold under them (+40, Fear +2)"
+
+[scout]
+title = "The scout's letter"
+text = "A dead scout in a scout's coat lies face down by the road. In his fist is a scrap of parchment, its line smeared with blood: 'Forty dead and one crowned among them. He looks at the Ford and waits.' There is no signature."
+
+[toll]
+title = "The ford"
+text = "A band with spears stands at the ford. Their leader grins, but his eyes dart about. 'There is one crossing, and it is ours. The dead will come through this ford, and we are going south. And you? You stay and stand here? Then pay, or fight.'"
+pay = "Pay twenty gold"
+fight = "Fight"
+talk = "Let them go: a promise for passage"
+
+[deserter_note]
+title = "The hanged man"
+text = "A man in a soldier's jacket hangs at the crossroads. A note is pinned to his chest, written in charcoal: 'There were six of us. We did not want to fight the dead. Five are left, hiding in the wood by the north ford.' There is no blood. Nobody beat him. He could not bear it."
+
+[refugees]
+title = "The overturned cart"
+text = "The cart lies on its side, a wheel broken, sacks of flour in the mud. A woman holds a child and looks at you without fear. 'We are from the farm by the road. Take us to Reedmere, to the marsh folk. They will take us in if we give our names.'"
+take = "Take them to the bog"
+leave = "Not my road"
+
+[herb]
+title = "The herb-wife"
+text = "An old woman dries herbs on poles by the bog path. 'You cannot kill ghosts with iron,' she says. 'It is fire and faith that drive them off. Smear your wounds with this, before they fester.'"
+buy = "Buy the salve: fifteen gold (a healing potion)"
+leave = "Go on"
+
+[marsh_plea]
+title = "The marsh folk"
+text = "An old woman with a soaked hem holds your stirrup. Wraiths come out of the bog every night, and every night they take one. Her son did not come back from the last. 'Help us, or ride past. But remember who rode past.'"
+help = "Help her"
+ride_on = "Ride past (Trust −1)"
+
+[marsh_thanks]
+title = "The bog's thanks"
+text = "The marsh folk bow and give a name: Tess, the witch's daughter from the far side of the bog. 'She knows the paths through the swamp,' the old woman says. 'She will come when the bog calls her.'"
+
+[dread_1]
+title = "The barrows"
+text = "The ground hums under your feet, as if someone is counting your steps. This is Fear: it grows from fire, blood and noise. When it reaches five, the dead stand up at the ford. Watch it in your diary."
+
+[raid_sent_tower]
+title = "A raid"
+text = "The barrows stir harder. From under the ground in the north-east a band of the dead has come out and is marching on the watchtower. If the tower falls, there will be nobody here to raise men."
+
+[raid_sent_village]
+title = "A raid"
+text = "The barrows stir harder. From under the ground in the north-east a band of the dead has come out and is marching on Reedmere. The village has no walls: if they reach it, the marsh folk will leave or burn."
+
+[raid_tower]
+title = "The tower falls"
+text = "In the night a band of the dead came out of the barrows. The tower gate did not hold, and the garrison ran into the dark. The tower is theirs now."
+
+[raid_village]
+title = "Reedmere burns"
+text = "A band of the dead came through the bog and set the village on fire. The marsh folk stand among the ashes and look at you: you did not protect them."
+
+[raid_beaten]
+title = "The dead lie down"
+text = "The band that marched on the tower or the village fell apart on the road. You searched the bodies: fifteen coins in a bone clasp. Blood wakes the barrows: Fear grows."
+
+[host_warning]
+title = "Fires in the barrows"
+text = "In the night fires lit up in the barrows. By morning they will be at the ford. Gather whoever can still hold a spear, and go to the middle ford."
+
+[host_rises]
+title = "The barrows"
+text = "The earth by the middle ford hums. From under the burnt fields the dead rise: knights in rusted mail and things that crawl on four legs. They are coming for you."
+
+[barrow]
+title = "The barrow"
+text = "A barrow in the north-east: stones set in a ring, and a dark stair showing in the breach. The inscription says not to wake whoever sleeps inside. The barrow can be broken open before the dead get out, or sealed with a rite."
+break = "Break it open: a hard fight"
+seal = "Seal it with a rite: forty gold, Fear −1"
+leave = "Leave it alone"
+
+[barrow_broken]
+title = "The barrow broken"
+text = "The stair collapsed, and the bones under the stones crumbled to dust. A rasp comes from the depths. The host that stands at the ford will be weaker: one of the dead is already gone."
+
+[barrow_sealed]
+title = "The barrow sealed"
+text = "The rite lasts until night. The ring flares with a grey light and goes out. The barrow sleeps, and Fear draws back at least one step."
+
+[refugees_thanks]
+title = "Kin"
+text = "In Reedmere they are met at the door. The old woman nods to you in silence and gives you the fifteen coins found at the bottom of the sack. The marsh folk remember who brings their own home."
+
+[deserters]
+title = "The Crown's deserters"
+text = "In the wood by the north ford, five men in torn uniforms. Their leader comes out with a spear: 'We ran from the Crown. It does not pay us. Hire us for thirty gold, or hand us over to the Crown for a reward.'"
+serve = "Hire them for thirty gold (two join the band)"
+hand = "Hand them to the Crown: Crown +1"
+pass = "Let them go where they like"
+
+[deserters_served]
+title = "Deserters in the band"
+text = "Two deserters throw off their coats and fall into line. The rest slip away into the reeds. They take their pay in advance and count what is left."
+
+[deserters_handed]
+title = "The Crown's reward"
+text = "The deserters are led to the captain. The Crown thanks you in a letter with no signature, and the garrison of the March looks at you with new respect."
+
+[omen]
+title = "The new moon"
+text = "The new moon. Someone laughs in the reeds. In the morning there is something on your threshold: a bad sign, or a gift."
+
+[end_fire]
+title = "Smoke over the March"
+text = "The dead lie down at the ford. Smoke still rises from the burnt mill, and the farmers who stayed look at you the way they look at a fire. The March lives, and your name is written among its arsonists."
+
+[end_mercy]
+title = "The ford holds"
+text = "The dead lie down at the ford. The mill still stands, and the field behind it is green with the first grass. The March will not forget who held it, and will not forgive him if he leaves."
+
+[rider]
+title = "A rider from Ashford"
+text = "A rider in a dusty cloak reins in at the ford. He looks at the river, then at you. 'The March saw you hold the ford. The council in Ashford wants you. Not all of them will bring bread, but all of them will want to know what you did.'"
+
+[quest.hold_ford]
+title = "Hold the ford"
+start = "The dead will come to the middle ford. Gather men while there is time."
+dread_1 = "The barrows hear you. Fear: 1 of 5."
+dread_2 = "The barrows are stirring. Fear: 2 of 5. Raids will come to the tower or the bog."
+dread_3 = "Fear: 3 of 5. The dead gather at the barrows."
+dread_4 = "Fear: 4 of 5. Not long now, and they will stand at the ford."
+warned = "In the night fires lit up in the barrows. By morning they will be at the middle ford. Meet them there."
+
+[quest.tower]
+title = "Take the watchtower"
+text = "The tower on the hill to the north. Its garrison has gone. Take it: men can be raised there, and wounds healed."
+
+[quest.barrow]
+title = "Find out what is stirring in the barrows"
+text = "The barrows are in the north-east. What is there?"
+scout_title = "The barrow"
+scout_text = "A dead man by the road held a letter: 'Forty dead and one crowned.' The barrow on the hill waits."
+
+[quest.varga]
+title = "Varga"
+text = "The halberdier among the ruins. Walk with her?"
+
+[quest.toll]
+title = "The ford"
+text = "A band at the ford wants a toll or a fight."
+
+[quest.deserters]
+title = "Deserters"
+text = "Five runaways in the wood by the north ford. Hire them, or hand them to the Crown."
+
+[quest.refugees]
+title = "Refugees"
+text = "A family from the overturned cart. Take them to Reedmere?"
+taken = "Take the family to Reedmere."
+
+[quest.marsh]
+title = "Ghosts of the bog"
+text = "The old woman from Reedmere asks for help: the ghosts take one each night."
+
+[quest.raid_tower]
+title = "A raid on the tower"
+text = "A band of the dead marches on the watchtower. Meet it there."
+lost = "The tower fell. The band stayed in it."
+
+[quest.raid_village]
+title = "A raid on Reedmere"
+text = "A band of the dead marches on the village in the bog. Drive it back."
+lost = "The village burned."
+
+# --- marka ---
+[marka.map]
+title = "The March"
+description = "The river Pepelka and its three fords. The abbey to the north-west, the salt marsh to the south-west, the Companies' camp to the south-east, the barrows to the north-east."
+won = "The March has chosen its side. The roads lead on."
+
+# --- marka bridges ---
+
+[marka.bridge.north]
+name = "The north ford"
+
+[marka.bridge.ashford]
+name = "The bridge of Ashford"
+
+[marka.bridge.south]
+name = "The south ford"
+
+[marka.building.ashford]
+name = "Ashford"
+description = "A market town at the middle ford. The Crown's garrison still holds the gate, but its captain looks at you without trust."
+
+[marka.building.millspring]
+name = "Millspring"
+description = "A village north of the town. The mill wheel still turns, but the gates are shut."
+
+[marka.building.greyreed]
+name = "Greyreed"
+description = "A village on a dry island in the salt marsh. The marsh folk live here."
+
+[marka.building.abbey]
+name = "The ruined abbey"
+description = "The abbey walls are black with fire. The Order holds the bell tower and wants no one to touch it."
+
+[marka.building.shrine]
+name = "Shrine of Ash"
+description = "An altar by the old road. It smells of wet earth and something sweet."
+
+[marka.building.barrow]
+name = "The barrows"
+description = "Mounds above the standing stones. The ground here is warm and hums."
+
+[marka.building.camp]
+name = "The Companies' camp"
+description = "A palisade, campfires and a banner without a crest. Here they trade in whatever can be sold."
+
+[marka.army.caravan]
+name = "The Crown's caravan"
+
+[marka.army.patrol_w]
+name = "Crown patrol (west)"
+
+[marka.army.patrol_n]
+name = "Crown patrol (north)"
+
+[marka.army.raiders]
+name = "Raiders on the road"
+
+[marka.army.kord_band]
+name = "Kord's company"
+
+[marka.army.wraiths]
+name = "Wraiths of the marsh"
+
+[marka.unit.ash_knight]
+name = "Ash knight"
+description = "A knight raised from a barrow. His armour is burnt through."
+
+[marka.item.ash_seal]
+name = "Seal of Ash"
+description = "A copper seal of the Order with a burnt circle on it. It opens the standing gate, if you remember how."
+
+[marka.item.company_token]
+name = "Company token"
+description = "A token of the Free Companies. Every camp lets its bearer in without a question."
+
+[marka.captain]
+title = "The garrison captain"
+text = "The captain does not rise from his table. “You are the one they sent without men and without money. The Crown needs officers, not exiles. Well?”"
+serve = "I serve the Crown"
+alone = "I answer to no one"
+gold = "Ask for gold for the garrison"
+
+[marka.shrine_offer]
+title = "The shrine"
+text = "A monk of the Order waits by the old road. “The altar is defiled: darkness seeps out of it at night. Cleanse it, and the Order will remember you.” The dead, they say, stand inside."
+accept = "I will cleanse it"
+refuse = "Not my business"
+
+[marka.shrine_inside]
+title = "Inside the shrine"
+text = "The altar is cracked, and on it lies a rusted hoop with foreign runes. Brother Ilm, a novice in a torn habit, prays and does not look at you. “Cleanse it by the rite,” he says, “or take the black power before the dead do?”"
+cleanse = "Cleanse it by the rite (the Order)"
+take = "Take the power of the curse (heresy)"
+
+[marka.ritual_offer]
+title = "The gate"
+text = "The standing stone hums under your hand. Brother Ilm waits at its foot: “The Seal of Ash will open the gate. One road, one night, and the host of the dead loses its way to the ford.”"
+open = "Open the gate with the seal"
+walk = "Not now"
+
+[marka.marsh_offer]
+title = "The marsh folk"
+text = "Tess, a huntress from the far edge of the marsh, stands at the gate of Greyreed. “Wraiths come up out of the water. Find their lair and burn it. Then I will ride with you.”"
+accept = "I will go into the marsh"
+later = "Later"
+
+[marka.tess_join]
+title = "Tess"
+text = "The wraiths broke apart into mist. Tess wipes her knife on the grass. “The debt is paid. I ride with you until I say otherwise.”"
+
+[marka.kord_offer]
+title = "Kord"
+text = "Kord, captain of the Free Companies, sits on a beer barrel. “My company is cheap, but it fights dear. Forty coins and it is yours. Or would you rather hand me to the Crown for a reward?”"
+hire = "Hire the company: forty coins"
+betray = "Hand Kord over to the Crown"
+walk = "Walk away"
+
+[marka.council]
+title = "The March's council"
+text = "Two of the three tasks are done. The March waits to see whom you will swear to. Choose only those who trust you."
+order = "The Order of Ash"
+marsh = "The marsh folk"
+companies = "The Free Companies"
+later = "Not yet"
+
+[marka.raid_warning]
+title = "Raiders"
+text = "A caravan of salt and flour has left Ashford. Someone among the raiders knows its route. Three men with spears have gone after it."
+
+[marka.caravan_lost]
+title = "The caravan is gone"
+text = "The caravan never reached the camp. The empty wagon was found by the road, and the carters were not. Salt and flour cost twice as much in Ashford by morning."
+
+[marka.caravan_safe]
+title = "The caravan arrived"
+text = "The caravan reached the camp of the Free Companies. The Crown paid the guides, and you were given your share."
+
+[marka.mill_fell]
+title = "Millspring has fallen"
+text = "The barrow men walked into the village at dawn. The mill burns, and the bell is silent: the bell-ringer went to the dead. Fear grows in the March."
+
+[marka.marsh_fell]
+title = "Greyreed has fallen"
+text = "The salt flats caught fire at night. Greyreed burned to the ground, and the marsh folk fled into the bog. Tess did not come to the gathering."
+
+[marka.host_stir]
+title = "The barrows open"
+text = "The hills in the north-east stir. Knights in rusted armour rise from the earth, and beasts that crawl on four legs. They walk toward the village, and no one leads them."
+
+[marka.siege]
+title = "The siege"
+text = "The dead stand at the edge of the village. The people have barred their doors, and shadows walk over the roofs. One more night, and there will be no village."
+
+[marka.host_beaten]
+title = "The host lies down"
+text = "The knights lay down at the edge of the village and did not rise again. The villagers come out of their houses and thank you. The Crown has paid for the report."
+
+[marka.ilm_abbey]
+title = "The abbey"
+text = "Brother Ilm walks among the ruins, touching the walls. “There was an archive here,” he whispers. “It may say how to close the gate.”"
+
+[marka.sign_plague]
+title = "Plague"
+text = "The new moon. Birds lie by the wells with their beaks open. People say it is the breath of the barrows."
+
+[marka.sign_deserters]
+title = "Deserters"
+text = "A band of deserters has appeared on the old trade road. They ran from the Crown, and now they follow whoever pays. Merchants go around them."
+
+[marka.sign_merchant]
+title = "The merchant prince"
+text = "A merchant in a silk cloak rode through the March in the night and left a purse on your doorstep: “For keeping the road open.”"
+
+[marka.taint_week]
+title = "The taint"
+text = "The curse in your blood does not sleep. At night you hear bells ringing under the earth, and the Dread grows with them."
+
+[marka.revisit_abbey]
+title = "The Order's banner"
+text = "A black and white banner flies over the abbey. The Order has sent its priest to Ashford, and the garrison has given him the gate. The captain says nothing."
+
+[marka.revisit_salt]
+title = "Greyreed returns"
+text = "The marsh folk came back to their village with fish and salt. The houses are rebuilt and the gate stands open. Greyreed is yours now, and the people ask only one thing: do not sell it."
+
+[marka.revisit_camp]
+title = "The camp has grown"
+text = "The Free Companies have brought more men and weapons into the camp. The palisade is higher, and there are more fires. They wait for your word."
+
+[marka.stones_note]
+title = "The inscription"
+text = "The standing stone is covered in an old script. Brother Ilm reads it aloud: “Whoever walks on the stone does not touch the ground.” The stone says nothing more."
+# --- abbey ---
+[abbey.map]
+title = "The Abbey"
+description = "A ruined abbey on a stony hill. The barrows come from the east, the inquisition from the north."
+won = "The abbey held. The Order has written your name in its book."
+
+[abbey.building.abbey]
+name = "The Abbey of Saint Ansel"
+description = "Cracked walls, the bell taken down. The monks hold the gate for as long as they can."
+
+[abbey.building.watch]
+name = "The Crown's watchtower"
+description = "The Crown's garrison kept the Order out. Now it is quiet here."
+
+[abbey.building.alder]
+name = "Alder"
+description = "A village by the bog. At night you can hear someone singing the dead's songs."
+
+[abbey.army.inquisitors]
+name = "The Order's inquisition"
+
+[abbey.army.dead_wave]
+name = "Barrow host"
+
+[abbey.army.unmarked]
+name = "Old watch"
+
+[item.abbey_scripture]
+name = "Ilm's book"
+description = "The Order's rule, copied out by hand. In the margins, in small script, the names of graves."
+
+[item.abbey_water]
+name = "The Order's holy water"
+description = "Water from the well under the abbey. It helps against the dead, until it runs out."
+
+[abbey.arrival]
+title = "The Order's summons"
+text = "You gave the Order your word at the council in Marka, and the abbey of Saint Ansel is yours now: its walls, its monks and its duty. The Crown forbids you to interfere. The inquisitors have set out from the north. From the east, out of the cold, the barrows come. Hold the abbey until the inquisitors ride through its gate."
+
+[abbey.inquisitors]
+title = "The inquisitors"
+text = "The inquisitors ride through the gate with their visors up. Their eldest names the price: Alder, the village by the bog, where a family touched by the dead is hiding. 'The Order commands that the village be burned with its houses. That is how the land is cleansed. The Order will remember everyone who stood by the walls, and everyone who stood aside.'"
+
+[abbey.blight]
+title = "Cold"
+text = "The grass here is grey and cracks under the hooves. The cold gets into the bones: every step under the barrow wind curses the company. Only the abbey's rite lifts the curse (30 gold). To go on is to ride under a curse."
+
+[abbey.walls]
+title = "A curse on the walls"
+text = "The dead have reached the walls. Where they struck, the stone went black, and the monks fall to their knees in prayer. The abbey's garrison is cursed."
+
+[abbey.siege]
+title = "The barrows advance"
+text = "The barrow host climbs the slope and halts at the abbey's south gate. It waits, and no one leads it but an old order."
+
+wall_falls = "The wall beside the gate cracks and falls: the dead pour into the gap."
+courtyard_warning = "The dead stand in the courtyard. Hold them, or the abbey falls."
+
+[abbey.trial]
+title = "Alder"
+text = "Alder lies by the bog. Everyone is well, and everyone whispers. Ilm looks at the roofs: 'A family the dead touched, and a boy who does not sleep at night. To burn is to burn the houses with the people in them: twenty souls, the children among them. To spare is to take their sin on yourself. Decide.'"
+burn = "Burn the village with its people (Order +2, Crown −1)"
+spare = "Spare them: let them go into the bog (Order −2, Ilm turns heretic)"
+ride = "Ride past: no judgement, no mercy"
+
+[abbey.heresy]
+title = "Ilm's whisper"
+text = "At night Ilm comes alone. 'The Order burns because it is afraid. There is another way: take what comes from the dead and do not burn. Do you want to know how?'"
+accept = "Listen, and accept the gift"
+refuse = "Refuse and leave"
+
+[abbey.rite]
+title = "The rite of cleansing"
+text = "The monks are ready to lift the curse. The rite costs money: candles, holy water, a night of prayer."
+rite = "Undergo the rite (30 gold)"
+decline = "No need, I will manage"
+
+[abbey.inquisition]
+title = "The sentence"
+text = "The inquisitors lower their banners. 'You are defiled, and you came here anyway,' says their eldest. 'Then we finish it here.' They charge."
+
+[abbey.end_inquisitor]
+title = "Fire and order"
+text = "The dead lie at the abbey's walls. Ilm stands over burnt Alder and does not look away. The Order writes: 'Cleansed'. The March will remember the fires."
+
+[abbey.end_heretic]
+title = "Grey light"
+text = "The dead lie at the walls, but Ilm is not looking at them. He is looking at you. The Order will not forgive heresy, but for now it needs you, and Ilm knows it."
+
+[abbey.end_plain]
+title = "The abbey held"
+text = "The barrow host lies at the walls. The monks sing over the dead, and you ride out of the gate without a companion and without promises. The March knows now that you came."
+
+[abbey.pilgrims]
+title = "Pilgrims"
+text = "A column of pilgrims waits at the fork. The Crown will not let them near the abbey: 'Orders are to turn them back.' A woman holds her child close and asks whether the monks still feed everyone at the gate. You can answer her only with the road."
+
+[abbey.cross]
+title = "The roadside cross"
+text = "A cross stands by the road, and the Order's edict is nailed to it: 'Whoever stands aside has chosen the Crown.' The Crown's watch tower is visible to the east, and its garrison keeps an eye on the road."
+
+[abbey.tithe]
+title = "The tithe barn"
+text = "The barn where the Order gathered its tithe has burned to the ground. On the gate someone has chalked 'Alder' and drawn a house with a black roof. Someone is showing the way."
+
+[abbey.messenger]
+title = "A messenger"
+text = "A monk runs to meet you, his feet in the mud. 'The cold is east, over the ridge! The dead gather there every night. If you go, take men and keep your mail on.' He thrusts a torn map at you, the cold marked on it."
+
+[abbey.ilm_home]
+title = "Ilm comes home"
+text = "The monks at the gate know Ilm. One crosses himself, another turns away. 'You came back with the one who walks with the dead?' Ilm is silent, then says quietly: 'I came back because this is my place. I only do not know which place it is.'"
+
+# --- salt ---
+[salt.map]
+title = "The Salt Marsh"
+description = "A marsh of white salt, a causeway through the bog, and the Crown's Salt Gate to the east."
+won = "The Salt Gate is taken. The March remembers who opened the road."
+
+[salt.building.reedmere]
+name = "Reedmere"
+description = "A village on a dry island. Here they know the paths through the bog."
+
+[salt.building.witch]
+name = "The witch's hut"
+description = "Bundles of herbs above the door and bones on a cord. Tess's mother does not ask why you came."
+
+[salt.building.saltgate]
+name = "The Salt Gate"
+description = "The Crown's garrison guards the salt. Everything sold in the March goes through these gates."
+
+[salt.building.watch]
+name = "The watch post"
+description = "Two dozen spears and a dry well at the causeway's north end."
+
+[salt.building.den]
+name = "The bandits' den"
+description = "Old piles and a fire that burns all winter."
+
+[salt.army.smugglers]
+name = "The salt wagon"
+
+[salt.army.patrol_north]
+name = "The Crown's patrol"
+
+[salt.army.bounty]
+name = "Bounty men"
+
+[salt.army.bog_ghosts]
+name = "Ghosts of the bog"
+
+[salt.army.unmarked]
+name = "Old watch"
+
+[item.salt_bow]
+name = "Tess's bow"
+description = "A hunting bow of yew. Tess cut the mark of her trail into it."
+
+[item.salt_salve]
+name = "Bog salve"
+description = "A thick salve of the marsh folk's herbs. It smells of smoke and hops."
+
+[salt.arrival]
+title = "The salt marsh"
+text = "Tess brings the witch's word: the Salt Gate in the east hangs marsh folk for smuggling salt. Salt is the marsh's only coin. Take the gate and the marsh will trust you. The Crown's tax wagon has already left the bog, carrying salt for the garrison. You may stop it, but the Crown will remember."
+
+[salt.reedmere]
+title = "Reedmere"
+text = "The marsh folk meet you with spears and do not shoot. Tess, the witch's daughter, stands at the front. 'The Crown looks for you on the roads. Ride as a bandit, and in our cloaks the gate will take you for a smuggler. Or ride openly, and then we shall see.' The bog gives you its secret salt store: two hundred coins."
+disguise = "Dress as a bandit (to the gate)"
+openly = "Ride openly (the Crown will hunt you)"
+
+[salt.caught]
+title = "The gate"
+text = "At the gate they know you. The smuggler's cloak opened the door but did not hide your bearing. 'A bandit with an officer's bearing. Wait while the men come.'"
+draw = "Draw your blade"
+
+[salt.witch]
+title = "The witch's hut"
+text = "Tess's mother looks at your company, then at what sits in it. 'The curse clings to you like bog mud. I can lift it, for herbs or gold. And if there is an Order's page in your book, I will burn it in front of you.'"
+cure = "Lift the curse"
+blessing = "Ask for a blessing (20 gold)"
+page = "Burn the page from the book"
+
+[salt.bog]
+title = "The bog"
+text = "Mist lies on the water. The ghosts stare with empty eyes, and a cold stays on the skin. The witch at the bog's edge will lift it, if you ask."
+
+[salt.tess]
+title = "Tess"
+text = "Tess lowers her eyes. 'Mother says I know the paths but not the way back. I know a path through the bog that is not on any map. If I ride with you, be honest with the marsh.' She holds out her hand."
+take = "Take Tess into the company"
+leave = "Not yet"
+
+[salt.trail]
+title = "The trail"
+text = "Tess leads the company through the bog by a trail that is not on any map. The water holds while she walks. An hour later you come out at the eastern hills, on the white salt."
+
+[salt.end_marsh]
+title = "Salt and bog"
+text = "The gate is open. Tess is the first into the salt store, and the marsh folk come for their share. The March knows now that the salt belongs to those who dig it."
+
+[salt.end_alone]
+title = "The Salt Gate"
+text = "The gate is taken, and the garrison rides south. The marsh folk watch from afar and do not dare come closer. You are alone in the town that held the Crown. Will you hold it?"
+
+[salt.flats]
+title = "The salt crust"
+text = "The salt crust cracks under your boots. A smuggler hangs from a white stone, a board on his chest: 'Sold salt past the Crown.' The bog pays for salt with lives, and the Crown pays for every handful."
+
+[salt.chapel]
+title = "The flooded chapel"
+text = "Water stands up to the windows of the chapel. The bell lies at the bottom, and on the altar salt lumps burn in place of candles. Someone prayed here until the water came."
+
+[salt.cart]
+title = "The salt cart"
+text = "A cart sinks in the bog up to its hubs. The sacks are soaked, and each carries the Crown's seal. The marsh folk carry salt in secret, the Crown takes its tithe and wants more."
+
+[salt.lights]
+title = "Marsh lights"
+text = "Lights burn over the path: green, steady, like lanterns. Tess does not look at them. 'They call. Whoever follows the call stays in the bog.' The witch says the same, more quietly."
+
+[salt.den_scene]
+title = "The den"
+text = "An old den on piles: a fire burns, the pot is empty, two men sleep by the flames. One opens an eye. 'Salt? We never saw any. Go straight on, and do not look back at the fire.'"
+
+[salt.bones]
+title = "Bones on poles"
+text = "Bones hang on poles by the path, bound in rags. Tess says this is how the bog pays its debts. Beyond, the path leads to Reedmere on its island."
+
+# --- camp ---
+[camp.map]
+title = "The Companies' Camp"
+description = "The camp of the free companies in the lowland of the March. The Crown's road runs past it, and the Crown needs guarding."
+won = "The companies' camp holds. The companies remember who came to them first."
+
+[camp.building.waygate]
+name = "The camp stones"
+description = "A standing stone by the company's fire. Old rune marks can still be read on it."
+
+[camp.building.post]
+name = "The Companies' post"
+description = "A palisade and a dozen hired swords. The companies pay their men from the tolls on the road."
+
+[camp.building.hall]
+name = "The Empty Mug inn"
+description = "Here the companies drink, play dice and decide whom to serve."
+
+[camp.building.oakford]
+name = "Oakford"
+description = "A market town on the road. The Crown's garrison holds the gates, but the walls are low."
+
+[camp.army.red_company]
+name = "The Red Cloaks"
+
+[camp.army.supply]
+name = "The Crown's supply column"
+
+[camp.army.duel_captain]
+name = "The captain's guard"
+
+[camp.army.unmarked]
+name = "Old watch"
+
+[camp.captain]
+name = "Captain of the Crown's guard"
+
+[item.camp_axe]
+name = "The captain's axe"
+description = "A heavy axe of the Crown's guard. Varga said she would take it if she won."
+
+[camp.red]
+title = "The Red Cloaks"
+text = "A second company, in faded red cloaks, pitches its tents at the edge of the camp. Its captain says he serves whoever pays most, and does not believe in the Crown."
+buy = "Buy the company (100 gold)"
+leave = "Not now"
+
+[camp.duel]
+title = "The challenge"
+text = "The captain of the Crown's guard stands in the arena and looks at your halberdier. 'Varga,' he says. 'They say you are a coward who sold the Crown for a crust of bread. Come out, if you are not afraid.'"
+accept = "Let Varga fight the duel"
+refuse = "Keep her out of it"
+
+[camp.duel_won]
+title = "The duel"
+text = "The captain lies in the arena. Varga stands over him with her halberd lowered and wipes her face. She takes his axe and thanks no one."
+
+[camp.duel_lost]
+title = "Varga"
+text = "The arena is empty. Varga is not in the ranks: they carried her away, or she fell and did not rise. The companies are silent, and no one says her name."
+
+[camp.relief]
+title = "The Crown's relief"
+text = "The Crown's guard comes from the north-east. Their banner is still new, and they march on the camp as if on parade."
+
+[camp.trust]
+title = "The companies' captain"
+text = "The companies gather at the fire and raise their mugs. Everyone has heard your name. Gold passes from hand to hand, and no one asks where it came from."
+
+[camp.end_friend]
+title = "The free company"
+text = "The Crown's guard lies before the camp. Kord sits beside you and watches the fire. 'You kept your word, and we keep yours. Let the Crown look for another.'"
+
+[camp.end_hired]
+title = "The mercenary"
+text = "The Crown's guard lies before the camp. Kord takes his pay and rides on to the next employer. You owe him nothing now, and he owes you nothing."
+
+[camp.end_betrayed]
+title = "Betrayal"
+text = "The Crown's guard lies before the camp, but Kord's company has ridden off into the steppe with the spoils. Kord swore he would come back, and the companies remember who refused to share first."
+
+[camp.end_alone]
+title = "The companies' camp"
+text = "The Crown's guard lies before the camp. The companies raise their mugs to those who came. Without Kord and without Varga you are alone with them, and no one knows who you will ride with next."
+[camp.arrival]
+title = "The companies"
+text = "The free companies camp in the lowland, between the Crown and the barrows. Kord, whom you hired at Ashford, lifts his mug to the fire. 'The guard is coming, that's certain. The question is when. If we touch nothing, we have three weeks. If we strike the Crown's column and buy the red company, it comes sooner. The Crown doesn't like to be hurried.' He laughs and bangs the mug on the table."
+
+[camp.loot]
+title = "The spoils"
+text = "Kord divides the loot. 'My men are owed their share,' he says. 'Split it fairly and we are brothers. Keep it all, and I will remember.'"
+split = "Split it evenly: Kord becomes a friend"
+keep = "Keep it: Kord leaves and strikes"
+
+[camp.raid]
+title = "The Crown's column"
+text = "The Crown's supply column comes down the road with sacks of grain and barrels of salt. The guard is covered in dust and does not expect an ambush. You can strike from behind the stones, or let it pass."
+hit = "Strike from behind the stones (battle)"
+pass = "Let the column pass: Crown +1"
+
+[camp.gate]
+title = "The standing stone"
+text = "An old sentry by the stone points at the marks. 'At night it glows if you light fires on all four sides. So they say. Try it? What it opens, you'll learn later.'"
+light = "Light the fires: the gate opens"
+leave = "Leave the stone in the dark"
+
+[camp.quest.hold]
+title = "Hold the camp"
+text = "The Crown will send its guard to the hall, but not before three weeks. Sooner if you strike the Crown's column and buy the red company. A warning comes a day ahead."
+warned = "The Crown's guard has marched from the north-east. It will be at the hall tomorrow. Meet it there."
+here = "The Crown's guard stands at the hall. Break it, and the camp holds."
+
+[camp.quest.supply]
+title = "The Crown's column"
+text = "The column comes down the road to the bend by the south ditch. Strike from the stones, or let it pass?"
+
+[camp.quest.red]
+title = "The red company"
+text = "The second company, at the camp's edge. Buy it for a hundred gold, or leave it alone?"
+
+[camp.quest.duel]
+title = "The duel"
+text = "The captain of the Crown's guard calls Varga into the arena. Will she go?"
+
+[camp.quest.gate]
+title = "The standing stone"
+text = "The stone by the fire. Light it? What it opens, chapter four will tell."
+
+[camp.relief_warn]
+title = "The guard marches"
+text = "The sentry on the signal tower shouts from the hill: blue cloaks are coming from the north-east, along the road to the camp. They will be at the hall by morning. Kord grins. 'Now it gets interesting.' The companies check their weapons."
+
+[camp.ledger]
+title = "The tally board"
+text = "A board by the road, written in chalk. The companies have noted the tolls: 'Crown column, forty a man. Marka caravan, ten. No prisoners from the refugees.' Below, in another hand: 'The Crown pays us double if we keep out of its business. We keep out.'"
+
+[camp.gibbet]
+title = "The gibbet"
+text = "A man in a clerk's coat hangs at the crossroads. A board on his chest reads: 'Counted the taxes of the dead.' A crow has taken his eyes. The companies do not joke here."
+
+[camp.sign]
+title = "The fork"
+text = "The post points north, to the hills and the Crown's signal towers, and south, to the camp. Someone has burned into it: 'The guard comes in the third week. Or sooner, if you provoke it.'"
+
+[camp.herd]
+title = "The company's herd"
+text = "Cows and mules graze by the road with nobody watching. A herd boy of about ten looks at you sideways: 'The Crown took our cows. The companies took them back. Now it's all fair.' He does not ask for a coin."
+
+[camp.carts]
+title = "The Crown's carts"
+text = "Empty Crown carts stand in a row. Wheels off, barrels split. The companies have shared out everything but the wheels, and nobody wants wheels."
+
+[camp.hall]
+title = "The empty mug"
+text = "The tavern is loud. Kord sits by the window playing dice with two bandits. 'You have paid off your debts,' he says without looking up. 'Now pay yourself.' The dice fall: six."
+
+[camp.fence]
+title = "The camp gate"
+text = "The gate is shut. The guard calls a password you do not know and opens anyway: 'Kord says you're one of ours.' Kord's word is worth more than coin here."
+
+[camp.west_road]
+title = "The Crown's road"
+text = "A stone road of the Crown runs west. Half of the milestone has sunk into the ground, and it reads: 'Oakford, thirty miles.'"
+
+[camp.guardsman]
+title = "A dead guardsman"
+text = "A guardsman lies face down in the grass. His purse is empty and the treasury seal has been torn off. No tracks but the companies' tracks. The companies seem to have kept only his face as a memento."
+
+[camp.kord_fire]
+title = "The old fire"
+text = "A cold fire, and on a stone the mark Kord carved: a mug with a sword. His company camped here until it was called to Ashford. Kord says nothing about why he left."
+
+[camp.farm]
+title = "The farm by Oakford"
+text = "A farm by the road. The door is broken, and there is something in the well you would rather not think about. Oakford turns refugees away: its gate is shut and the Crown's guard is on the walls."
+
+[camp.crows]
+title = "Crows over the road"
+text = "Crows circle over the road. In the ditch lies a cart with no driver, and chalked on its side: 'Do not go to Oakford.' Someone did not listen."
+
+[camp.oakford_walls]
+title = "The walls of Oakford"
+text = "Low walls. The guards on the tower count the companies and shout: 'Free men, go away, or we shoot.' No arrows yet. Kord: 'They only shoot when they are told to.'"
+
+[camp.arena]
+title = "The arena"
+text = "A ring trampled into the mud, with stakes and shields. The Crown's guard drills here every day. The captain watches you over the fence, and he looks bored."
+
+[camp.stakes]
+title = "The stakes"
+text = "Stakes by the road, sharpened and charred. The companies set them so that horse could not pass. One horse is still tied to a stake, and nobody has come to take it."
+
+[camp.ditch]
+title = "The ditch"
+text = "A ditch of dead horses. The companies have stuck a stake in it: 'Do not go there, the cold is in it.' A heavy smell hangs over the road, and your hands go numb for no reason."
+
+[camp.track]
+title = "The convoy's track"
+text = "A path along the ditch comes out onto the road. Wheel marks in the mud: the column passed here yesterday and will pass again. It will not be long."
+
+[camp.watchtower]
+title = "The watchtower"
+text = "The Crown's tower is empty, but from it you can see the road to the north-east. Dust rises along it: someone is already moving toward the camp. Still far off."
+
+[camp.stones]
+title = "The stones on the hills"
+text = "The stones stand in an old order, and the wind sings low through them like horns. The companies say it is the guard. The herders say it is the barrows. For now there is only the wind."
+
+[camp.hill]
+title = "Markers on the hill"
+text = "The road climbs between the stones. Markers with ribbons stand along the verge: the companies mark where a man can pass, and where the guard has already passed. There are many ribbons, and the newest have not faded."
+
+[camp.banner]
+title = "The banner"
+text = "A Crown banner is planted on the hilltop. Someone has cut the arms from it. Down on the road, small figures in blue are marching: the guard, and a lot of them."
+
+# --- gates ---
+
+[gates.map]
+title = "The Gates"
+description = "Four standing stones in the March. Each has its guard or its rite: the diary says which gates are open."
+won = "The last gate is shut or taken. The barrows have come closer."
+
+[gates.building.gate_n]
+name = "Raven's Gate"
+description = "Stones on a bare hill. The carvings are melted, as if burned from inside."
+
+[gates.building.gate_e]
+name = "Dawn Gate"
+description = "The eastern stones stand in ash. At night a white fire burns on them."
+
+[gates.building.gate_s]
+name = "Reed Gate"
+description = "Stones at the bog's edge. The warden takes a toll for passing, as at the ford."
+
+[gates.building.gate_w]
+name = "Ash Gate"
+description = "Stones in a thin wood. Oaths were sworn here once."
+
+[gates.building.reedmere]
+name = "Reedmere"
+description = "A village on a dry island. They remember who rode past."
+
+[gates.army.guard_n]
+name = "Ravens' Wraiths"
+
+[gates.army.guard_e]
+name = "Dawn's Dead"
+
+[gates.army.guard_s]
+name = "Reed Bandits"
+
+[gates.army.guard_w]
+name = "Crown Deserters"
+
+[gates.army.barrow_reserve]
+name = "The Barrow Host"
+
+[gates.army.wraith_messenger]
+name = "The Wraith Messenger"
+
+[gates.army.sealed_host]
+name = "The Sleeping Host"
+
+[gates.gt_arrive_order]
+title = "The Order's Order"
+text = "The Order's inquisitors wait by the ford. Brother Ilm says nothing. They will follow you while you hold the March, and the Order will not say why."
+
+[gates.gt_arrive_marsh]
+title = "Tess's Paths"
+text = "Tess waits at the edge of the bog with two hunters. \"You will cross the mire by our paths,\" she says. \"My people are faster than your horses. Keep up.\""
+
+[gates.gt_arrive_companies]
+title = "The Company's Contract"
+text = "Kord meets you by the wagons. \"Thirty coins a week, officer, or my men leave. Gold first, words after.\""
+
+[gates.gt_closed_e]
+title = "The Dawn Gate"
+text = "The stones of Dawn have gone dark. Bones in rusted mail lie between them, and white mist hangs over them. The gate is shut: a rite opens it, or the guard falling."
+rite = "Brother Ilm reads the rite"
+walk = "Step back"
+
+[gates.gt_closed_s]
+title = "The Reed Gate"
+text = "The warden in a wet cloak raises his hand. \"The gate is open to those who pay. A hundred coins, and the stones are yours. Or go and speak to my men.\""
+pay = "Pay a hundred coins"
+varga = "Varga stays at the gate: her halberd holds the leaf"
+walk = "Step back"
+
+[gates.gt_closed_w]
+title = "The Ash Gate"
+text = "The stones in the wood are silent. Ash lies under them, and on the ash are footprints that lead nowhere. The gate does not answer."
+charm = "Show the bog charm"
+tess = "Tess leads by her path"
+walk = "Step back"
+
+[gates.gt_stone_n]
+title = "The Raven's Gate"
+text = "The stones of Raven burn blue. From here you can step to any open gate. Every crossing lays cold on your shoulders: taint +1."
+to_e = "Step to the Dawn Gate"
+to_s = "Step to the Reed Gate"
+to_w = "Step to the Ash Gate"
+stay = "Stay"
+
+[gates.gt_stone_e]
+title = "The Dawn Gate"
+text = "White fire rises between the stones. The gate is open, and the dead know it."
+to_n = "Step to the Raven's Gate"
+to_s = "Step to the Reed Gate"
+to_w = "Step to the Ash Gate"
+stay = "Stay"
+
+[gates.gt_stone_s]
+title = "The Reed Gate"
+text = "The stones at the bog draw water up from your boots. The way is open."
+to_n = "Step to the Raven's Gate"
+to_e = "Step to the Dawn Gate"
+to_w = "Step to the Ash Gate"
+stay = "Stay"
+
+[gates.gt_stone_w]
+title = "The Ash Gate"
+text = "The ash on the stones is still warm. The gate is open."
+to_n = "Step to the Raven's Gate"
+to_e = "Step to the Dawn Gate"
+to_s = "Step to the Reed Gate"
+stay = "Stay"
+
+[gates.gt_opened]
+title = "A gate opens"
+text = "The stones wake, and the carvings on them glow. The gate is open, and the dead are already stirring behind it."
+
+[gates.gt_surge]
+title = "Out of the gate"
+text = "The dead come out of the stones. They march in rank, and no one leads them."
+
+[gates.gt_betrayed]
+title = "The company is not paid"
+text = "Kord turns his men against you. \"The contract is over, officer. Money runs out first.\""
+
+[gates.gt_messenger]
+title = "A ghost by the stones"
+text = "A grey man with no face stands by the road. He knows Brother Ilm's name and names the terms of the Barrow King. \"This is not slavery but a bargain. A pact that will outlive the March.\""
+listen = "Hear him out"
+away = "Send him off"
+
+[gates.gt_last]
+title = "The last gate"
+text = "The fourth gate is open. The stones wait: they can be sealed or taken. Whatever you choose, the barrows will hear of it."
+close = "Seal the gates: let the dead wait"
+claim = "Take the gates: let the stones serve the March"
+
+# --- barrows ---
+
+[barrows.map]
+title = "The Barrows"
+description = "The Barrow King's country: fields, the river Pepelka and its ford, the dead hills, and a palace on a stony hill under the snow."
+won = "The Barrow King is dead, and the March sleeps. Or does not."
+
+# --- barrows bridges ---
+
+[barrows.bridge.barrow]
+name = "The barrow ford"
+
+[barrows.building.throne]
+name = "The Barrow King's Palace"
+description = "A stone palace on a hill. Its windows glow without fire."
+
+[barrows.building.ford_fort]
+name = "The Ford Fort"
+description = "The Crown's garrison holds the southern bank."
+
+[barrows.building.watch_keep]
+name = "The Watch Keep"
+description = "A tower over the bogs. Its lights burn all night."
+
+[barrows.building.chapel]
+name = "The Order's Chapel"
+description = "The bell rings without wind."
+
+[barrows.building.marsh_village]
+name = "Reedmere"
+description = "A village on a dry island. Tess knows where to find it."
+
+[barrows.building.camp]
+name = "The Free Companies' Camp"
+description = "Tents, wagons and barrels. Everything is sold here except forgiveness."
+
+[barrows.army.barrow_king]
+name = "The Barrow King"
+
+[barrows.army.sealed_host]
+name = "The Sleeping Host"
+
+[barrows.bw_arrive]
+title = "The barrows call"
+text = "The whole March marches on the barrows. The Crown and the Order behind you? Then the Iron Peace. The Companies or the marsh folk behind you? Then the Free March. Brother Ilm heard the dead's messenger? Then the Grey Bargain on the throne. Without one of these three, the March falls. The King waits in the north, on the step below his palace. He wants you to come yourself, and he knows what it cost you to come."
+
+[barrows.bw_rises]
+title = "The Barrow King"
+text = "A host rises from the hill in the north. Death knights come in an even rank. The King did not send them to buy the March. He sent them to take it."
+
+[barrows.bw_allies]
+title = "The allies march"
+text = "Your allies show on the road to the barrows. They march north, to the palace, and do not look back. The dead see them too."
+
+[barrows.bw_curse]
+title = "A curse"
+text = "A cold wave runs through the host. Banners go dark, horses shy. The curse settles on the garrisons and on your host, and it seems it will not leave."
+
+[barrows.bw_remedy]
+title = "Cleansing"
+text = "There is a way to wash the taint here. Choose before the curse takes root deeper."
+rite = "The Order's rite (Brother Ilm)"
+herbs = "Bog herbs"
+buy = "Pay the company for a brew (60 coins)"
+none = "Do not cleanse"
+
+[barrows.bw_fate_varga]
+title = "Varga"
+text = "Varga stands on the hill with her halberd. \"I will walk to the palace,\" she says. \"Or I will stay here, if that is what is needed.\""
+walk = "Walk together"
+leave = "Leave her to hold the gate"
+
+[barrows.bw_fate_tess]
+title = "Tess"
+text = "Tess sits on a stone in the mire. \"I know the path through the barrows,\" she says. \"No dead there, only water. But I will not go back.\""
+stay = "Keep her with the company: +40 experience for Tess"
+go = "Let Tess go back to the bog: she leaves, the marsh folk +1"
+
+[barrows.bw_fate_ilm_inq]
+title = "Brother Ilm"
+text = "Ilm unrolls a scroll. \"The Order will not forgive your mistake, but it will not forgive the dead either. I give you my word, not your fate.\""
+rebuke = "Rebuke him: let him remember who he is"
+pray = "Pray together: +40 experience for Ilm"
+
+[barrows.bw_fate_ilm_heresy]
+title = "Brother Ilm"
+text = "Ilm looks at you without fear. \"The grey man waits by the palace. You know what he offers. Decide for yourself, and I will be the witness.\""
+hear = "Hear him out in silence"
+send = "Send him away: taint -1"
+
+[barrows.bw_fate_kord]
+title = "Kord"
+text = "Kord stands by the wagons. \"The company wants its pay, officer. Give what you promised, or we leave and take what you have not paid for.\""
+pay = "Pay fifty coins"
+shake = "Shake his hand"
+
+[barrows.bw_throne]
+title = "The throne"
+text = "The palace is empty, and the throne stands in the middle of the hall. Cold reaches from it to your shoulders. The Barrow King waits behind the door."
+
+[barrows.bw_grey_throne]
+title = "The Grey Bargain"
+text = "A grey ghost waits by the throne. \"Kneel, and the dead will lower their swords. The March will not be yours, but it will not be a grave either.\""
+kneel = "Kneel before the throne"
+stand = "Stand and fight"
+
+[barrows.bw_king_slain]
+title = "The King is dead"
+text = "The Barrow King lies at the foot of the throne. His host crumbles to dust. The March still breathes, and someone must decide what becomes of it."
+next = "Next"
+
+[barrows.bw_sum_roads]
+title = "Empty roads"
+text = "The caravans never reached the March. The price of salt and bread has doubled, and the farmers count which merchants are to blame."
+next = "Next"
+
+[barrows.bw_sum_fire]
+title = "Ash of the villages"
+text = "The villages are burned, and no house stands in the fields. The farmers look at you as they looked at the barrows."
+next = "Next"
+
+[barrows.bw_council]
+title = "The March's council"
+text = "The barrows are silent. Choose what the March will be: the one that holds to the Crown and the Order, or the one that lives by the companies and the bog. If it holds to neither, there is only ash."
+iron = "The Iron Peace: the Crown and the Order"
+free = "The Free March: the companies and the marsh folk"
+fall = "The fall of the March"
+
+# --- campaign ---
+
+[campaign.end_iron]
+title = "The Iron Peace"
+text = "The March becomes a quiet province of the Crown. The Order raises chapels on the barrows, and blue banners hang on the towers. The March is safe, but not free."
+
+[campaign.end_free]
+title = "The Free March"
+text = "The March belongs to the companies and the bog. The roads are open to whoever pays, and nobody asks where the gold came from. The barrows still stir, but no longer at a king's word."
+
+[campaign.end_grey]
+title = "The Grey Bargain"
+text = "You knelt before the throne, and the dead lowered their swords. Your name is whispered in the barrows now. The March did not burn and is not free: it became a home for those who did not die all the way."
+
+[campaign.end_fall]
+title = "Ash at the ford"
+text = "The barrows came to the ford. You died at the water, and the March fell with you. No one will call it the Ash March again: nothing is left of it."
+
+# --- named characters of the later chapters (the chapter that brings each one first) ---
+[marka.named]
+ilm = "Brother Ilm"
+
+[salt.named]
+tess = "Tess"
+
+[camp.named]
+kord = "Kord"
+
+[siegetest.map]
+title = "Siege test"
+description = "A short field battle for the siege script."
+won = "The dead are beaten."
+
+[siegetest.army.dead]
+name = "The dead"
+
+[marka.arrival]
+title = "The Crown's surgeon"
+text = "You ride into Ashford with a sword in your hand and blood on your boots. The Crown's surgeon patches you at the gate and speaks plainly: \"Three powers want the March here. The Crown sits in this town, but has few men. The Order holds the abbey and its shrines. The Free Companies camp to the south-east and sell themselves for gold. The marsh folk want one thing: to be left alive. You need an ally. The council will meet when you have helped at least two.\""
+take = "Drink the draught"
+
+[marka.item.crown_draught]
+name = "Crown's draught"
+description = "A brown potion of the Crown's surgeon. It closes the worst of a wound."
+
+[marka.item.order_balm]
+name = "Order's balm"
+description = "A green balm of the Order's monks. It closes a wound and gives back strength."
+
+[marka.item.marsh_herbs]
+name = "Marsh herbs"
+description = "Bitter herbs of the marsh folk, dried over a smoky fire. They stop bleeding."
+
+[marka.item.company_draught]
+name = "Company draught"
+description = "A strong draught from the Companies' camp, drunk from a tin cup. It mends a wound."
+
+# --- gates: the diary (chapter 4) ---
+[quest.gates]
+title = "The gates"
+start = "Four stones stand in the March, and the dead walk through them. Open the gates: each guard or rite opens one. Open stones carry you from stone to stone, but every crossing leaves cold on your shoulders: Fear and taint +1."
+
+[quest.gate_n]
+title = "Raven's Gate (north)"
+text = "The guard at the stone: the dead and the ghosts. Beat them and the gate opens."
+
+[quest.gate_e]
+title = "Dawn Gate (east)"
+text = "The stone stands in ash. Brother Ilm knows the rite, or beat the guard."
+
+[quest.gate_s]
+title = "Reed Gate (south)"
+text = "The warden takes a hundred coins, or Varga holds the leaf with her halberd, or beat the guard."
+
+[quest.gate_w]
+title = "Ash Gate (west)"
+text = "A bog charm or Tess's path. Or beat the guard."
+
+# --- barrows: the diary (chapter 5) ---
+[quest.barrows]
+title = "The barrows"
+start = "The whole March marches on the barrows. The Crown and the Order behind you: the Iron Peace. The Companies or the marsh folk behind you: the Free March. Brother Ilm heard the dead's messenger: the Grey Bargain on the throne. With none of these, the March falls."
+warn = "Fear: 3 of 5. The barrows stir, and the first host of the dead is on its way."
+
+# --- marka: the diary (chapter 2) ---
+[quest.find_ally]
+title = "Find an ally"
+start = "The March cannot be held by one hand. Help two of the three powers and the council will meet. The Crown and the Order sit at Ashford and the abbey, the companies at their camp, the marsh folk at Grey Willows. Choose whom to trust."
+
+[quest.power_crown]
+title = "The Crown"
+text = "The garrison's captain at Ashford. Serve the Crown or go your own way."
+
+[quest.power_order]
+title = "The Order of Ash"
+text = "The monk at the shrine asks you to cleanse the altar, and to take its guards."
+
+[quest.power_marsh]
+title = "The marsh folk"
+text = "Tess asks you to find the ghosts' lair in the bog and burn it out."
+
+[quest.power_companies]
+title = "The Free Companies"
+text = "Kord sells his company by the camp for gold. The price: forty coins."
+
+# --- barrows: the finale's roads, the herald and the King's words (chapter 5) ---
+[barrows.bw_road_1]
+title = "The refugees' cart"
+text = "A supply cart lies on its side by the road. Its sacks of biscuit are whole, and its people went off toward the hills, leaving a child's shoes at the edge of the rut."
+take = "Take the biscuit: +15 gold"
+leave = "Leave it"
+
+[barrows.bw_road_2]
+title = "The field hospital"
+text = "The tents of the Crown's and the Order's hospital stand side by side. The wounded lie on straw and the monks hold candles. You can catch your breath here, but there is not enough salve or linen. Each night the dead come closer to the tents."
+
+[barrows.bw_road_3]
+title = "A child by the rut"
+text = "A girl sits on a stone counting the stones of the road. She is not afraid of you. 'The man from the barrows said he would count us all,' she says. 'I count faster.'"
+
+[barrows.bw_road_4]
+title = "The breach in the wall"
+text = "The stone wall is broken here: an army once passed through, and now the gap is blocked with bones. The place where you enter the barrows' land."
+
+[barrows.bw_road_5]
+title = "The field of graves"
+text = "Graves come up out of the grass one after another. A cross on each is drawn in blood, and the last grave is still damp."
+
+[barrows.bw_herald]
+title = "The King's herald"
+text = "A withered herald in a rusted cloak stands by the road with a parchment. 'The King offers you peace,' he reads. 'You, and no one else: give him your sword, and the dead will withdraw from your lands. Your answer, living man.'"
+refuse = "Refuse and ride on"
+listen = "Hear the terms: Fear +1, taint +1"
+
+[barrows.bw_road_6]
+title = "A barrow by the road"
+text = "A low mound has been opened by someone. Inside it is empty, except for silk ribbons that were worn at a wedding many centuries ago."
+
+[barrows.bw_road_7]
+title = "A fire of staves"
+text = "A fire of staves and broken shields burns without smoke. An old man sits by it and watches you. 'Whoever goes to the King does not come back the same,' he says. 'Or does not come back at all.'"
+
+[barrows.bw_road_8]
+title = "The watch tower"
+text = "The old tower of the Crown stands on a hill. Its flag is gone, its door is nailed shut, and someone has written on the wall: 'We held this gate. Now the gate holds us.'"
+
+[barrows.bw_road_9]
+title = "The path to the step"
+text = "The path climbs steeply to the palace. Along the verge stand guards in armour that still remembers its service. They do not raise their swords, and they do not leave."
+
+[barrows.bw_king_words]
+title = "The King's words"
+text = "The King rises from the step: tall, in a rusted crown, with a voice that comes up from under the earth. 'You did not burn the village at Varn. You refused, and you lost your banner for it. Let us see what you burn now.'"
+
+# --- marka: the roads' beats (chapter 2) ---
+[marka.poi_barn]
+title = "The burnt barn"
+text = "The Order's barn burned to the beams. Ash, scorched ears of grain, and a tithe-roll nailed to the door: the monks counted the March's grain, and burned it when the count fell short."
+take = "Take the grain that survived: +10 gold, the Order is displeased"
+leave = "Leave it"
+
+[marka.poi_pilgrim]
+title = "The dead pilgrim"
+text = "A pilgrim lies face down in the mud, a prayer book open in his hand at a psalm for the dead. No wounds, no tracks. He stood up and walked to the shrine to die."
+pray = "Read the psalm over him: +20 experience"
+bury = "Leave him as he is"
+
+[marka.poi_milestone]
+title = "The roadside milestone"
+text = "Someone scratched on the salt road's milestone: \"Grey Willows, three days. In the bog beyond the Willows, the ghosts' lair. Whoever goes to the water at night does not come back.\" The stone is old and the words are fresh."
+
+[marka.poi_horse]
+title = "The dying horse"
+text = "A horse lies in a ditch and breathes hard. No harness, no rider. Someone left it when they went off toward the bog."
+end = "End its suffering"
+ride = "Ride on"
+
+[marka.poi_caravan]
+title = "The caravan master"
+text = "The caravan master climbs down from his wagon. \"Raiders on this road since spring. Escort us to the camp and the Crown pays for the guard. Or at least say you ride with us.\""
+promise = "Promise to ride with them: the Crown remembers"
+ride = "Ride your own road"
+
+[marka.poi_toll]
+title = "The abandoned toll post"
+text = "The old barrier is broken. The post carries Kord's mark, a mug and a sword, burned in. Under it someone added: \"Kord takes forty and keeps his word, while he is paid.\""
+[quest.abbey_hold]
+title = "Hold the abbey"
+start = "The inquisitors come from the north, the barrows from the east. Hold the abbey until help comes."
+gather = "The barrow host gathers on the ridge to the east. Soon it will march on the abbey."
+warn = "The dead march on the abbey. Be inside its walls when they come."
+siege = "The barrow host stands at the south gate. Hold the walls."
+
+[quest.abbey_inquisitors]
+title = "Meet the inquisitors"
+text = "The inquisitors ride from the north. Their eldest demands judgement on Alder."
+
+# --- gates: the framing and the roads' beats (chapter 4) ---
+[gates.gt_frame]
+title = "Four stones"
+text = "Four standing stones stand where the dead walked in the old days, and now they walk there again. The old road of the stones is said to lead to the barrows. The Crown sent you four questions instead of an order: these gates must be opened, sealed or taken before the Fear rises higher. Your allies walk with you if you have them. The diary remembers which stone waits for which guard."
+go = "Go to the stones"
+
+[gates.gt_road1]
+title = "Old tracks"
+text = "The tracks of the dead lead north-east, even as a marching column. Not one boot print between them."
+
+[gates.gt_cairn]
+title = "A heap of bones"
+text = "A heap of bones stacked by the road, fresh. Every week one more is added beside it. Someone is counting how many dead are on the road."
+
+[gates.gt_courier]
+title = "The Crown's courier"
+text = "The courier lies by his horse: he was driven to the gates without rest. A letter in his bag: \"The Crown will not give men to the stones. Hold them, and the Crown will remember.\""
+promise = "Promise to hold the stones: the Crown remembers"
+ride = "Ride on"
+
+[gates.gt_road2]
+title = "A fork by the stones"
+text = "The road forks. One branch is grown over with willow and goes to the water, the other follows the ridge. There are no people on either."
+
+[gates.gt_sign]
+title = "A sign on the stone"
+text = "A reed arrow is burned into a boulder, the bog mark. A path behind it runs into the willows."
+
+[gates.gt_voice]
+title = "A voice in the mist"
+text = "A voice comes out of the mist, quiet and familiar. It calls Brother Ilm by name and promises that his words will reach the barrows."
+
+[gates.gt_wind]
+title = "Wind in the stones"
+text = "The wind hums in the standing stones as if someone were counting them aloud. The silence after it is heavy."
+
+[gates.gt_road3]
+title = "The bog path"
+text = "The path under the water holds if you walk on its white stones. Someone laid these stones here on purpose."
+
+[gates.gt_road4]
+title = "Ash on the path"
+text = "Ash lies in a strip across the road, with footprints in it that lead nowhere."
+
+[gates.gt_cairn2]
+title = "Willow crosses"
+text = "Willow crosses stand by the road. They were set up by those who fled the stones and did not come back."
+
+[gates.gt_road5]
+title = "Wormwood by the road"
+text = "The wormwood grows thick, and the rain on its tops has not dried. A party passed here in the night."
+
+[gates.gt_road6]
+title = "An old camp"
+text = "The embers of a fire are still warm under the ash. Someone waited here until the dead had passed by."
+
+[gates.gt_spring]
+title = "The spring by the old road"
+text = "The water runs cold and clear from the stones. You wash and drink, and the weariness leaves your arms. The wounds close, and the company stands up again."
+
+[gates.gt_road7]
+title = "A dry ditch"
+text = "A ditch by the road is dug and filled with willow crosses. The earth in it has not settled, and fresh wreaths of bog grass lie on top."
+
+[marka.poi_bog]
+title = "The sunken boat"
+text = "A boat sunk at the edge of the bog, its net still wet. The water pulls at it, and it seems that someone under the water is counting steps."
+
+[gates.gt_road8]
+title = "A ruined chapel"
+text = "The chapel by the road is ruined, but its bell hangs on a rope. The wind swings it, and it rings by itself."
+
+[gates.gt_road9]
+title = "A deserted wagon"
+text = "A wagon is left across the road: its wheels taken off, its sacks torn open. Someone carried off only the salt."
+
+[barrows.bw_road_10]
+title = "The King's sign"
+text = "A stone at the pass is cut with the King's sign: a crown above a mound. Broken swords lie around it, points to the north."
+
+[barrows.bw_road_11]
+title = "The field path"
+text = "The path runs through a wet field, and on both sides hands stick out of the earth. They move as you pass."
+
+[marka.poi_ford]
+title = "A notice at the ford"
+text = "At the Ashford bridge a Crown notice is nailed up: a tenth of everything that crosses the ford. The signature is washed away by rain."
+
+[barrows.bw_road_12]
+title = "Bones at the pass"
+text = "At the pass in the wall, bones of warriors are stacked four to a row. Among them lies a helm with the March's crest, and no one has touched it."
+
+[gates.gt_stakes]
+title = "Stakes with crows"
+text = "Stakes are driven into the ground by the road, a crow on each. They do not fly off as you come near, and they look toward the stones."
+
+[marka.poi_wagon]
+title = "An abandoned cart"
+text = "A cart stands without a horse, a wheel broken, and in its bed lies an empty sack with the Crown's seal. Someone left it in haste."
+
+[marka.poi_reeds]
+title = "Reeds by the path"
+text = "The reeds are trodden in a line, as if a file of men had walked through them. A bog flag with a burned arrow sticks out of the water, the same mark as on the gates' stones."
+
+[marka.poi_bridge]
+title = "Whispers on the bridge"
+text = "The traders on the Ashford bridge whisper: the barrows roar at night, salt has tripled in price, and the companies at the camp wait for their pay. No one says aloud which of the three powers he would pick."
+[quest.abbey_alder]
+title = "Alder"
+text = "The inquisitors want the village by the bog burned. Ride there and decide for yourself."
+
+[quest.abbey_cold]
+title = "Scout the cold"
+text = "The dead gather in the cold east of the abbey. Look there, if you dare."
+
+[quest.salt_gate]
+title = "Take the Salt Gate"
+start = "The Crown's garrison guards the salt at the eastern gate. The bog will trust whoever takes it."
+delivered = "The wagon reached the gate. The garrison has its salt and is stronger for it."
+
+[quest.salt_wagon]
+title = "Stop the wagon"
+text = "The Crown's tax wagon crosses the causeway. Stop it: Crown −1, +30 gold. Let it pass: the salt goes to the gate."
+
+[quest.salt_reedmere]
+title = "Reedmere"
+text = "The witch sent word through Tess. Find the marsh folk on their dry island."
+
+# ---- the meetings (dialogs/*.toml, hero_meets_army): a greeting, then the choice to ride on or to fight ----
+
+[marka.meet_patrol_w]
+title = "The Crown's patrol"
+text = "Ride on, traveller. This road is under the Crown's guard."
+
+[marka.meet_patrol_n]
+title = "The northern patrol"
+text = "Halt! All right, ride on. The northern road is under the Crown's guard, and keep your eyes open: there has been robbery here of late."
+
+[marka.meet_patrol]
+pass = "Ride on"
+attack = "Attack the patrol"
+
+[marka.meet_caravan]
+title = "The Crown's caravan"
+text = "The caravan's head waves you off the road: “Don't drift off it. If you're bound for the Free Companies, fall in. Safer in company.”"
+pass = "Ride past"
+attack = "Attack the caravan"
+
+[abbey.meet_inquisitors]
+title = "Inquisitors"
+text = "The inquisitor raises a hand: “Blessed be your road, traveller. The Order is not looking for you. Yet.”"
+judging = "The inquisitor looks at you a moment too long: “There is heresy on you. Go on, before we decide otherwise.”"
+pass = "Ride on"
+yield = "Ride on. Let them go back to the Order"
+attack = "Attack the inquisitors"
+
+[salt.meet_patrol_north]
+title = "The Crown's patrol"
+text = "Ride on, bandit. The Crown is hunting others today."
+
+[salt.meet_bounty]
+title = "Bounty hunters"
+text = "A hunter squints at your scarf: “A bandit? Lucky for you, we have other game today. Ride on.”"
+
+[salt.meet_bog_ghosts]
+title = "Bog ghosts"
+text = "The cold comes out of the fog. A voice without a face: “You chose this road, walker of the bog. Go on.”"
+attack = "Scatter the ghosts"
+
+[salt.meet]
+pass = "Ride on"
+attack = "Attack"

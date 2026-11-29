@@ -38,6 +38,8 @@ rustybuzz = "0.20"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 sha2 = "0.10.9"
+# The `.rzpack` package format (`pack`): its manifest, texts and content files.
+toml = { version = "0.9", features = ["serde"] }
 # The clock (`Instant`, `SystemTime`): std's on every native target; on wasm32 the browser's, where std's panics.
 web-time = "1.1"
 # The system language (`ui::language`): the first start picks Russian or English from it. Pinned:
@@ -127,6 +129,13 @@ miniquad = { git = "https://github.com/indicozy/miniquad", rev = "075b3dd51e5571
 [[bin]]
 name = "razdor-translate"
 path = "src/bin/razdor-translate/main.rs"
+test = false
+
+# The content package tool (src/bin/razdor-pack): checks a package folder or `.rzpack` and
+# generates the Latin alias table of the base game's content (`pack::aliases`).
+[[bin]]
+name = "razdor-pack"
+path = "src/bin/razdor-pack/main.rs"
 test = false
 
 # Android (experimental): the APK of `scripts/dist-android.sh`, built by cargo-quad-apk

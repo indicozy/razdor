@@ -9,6 +9,8 @@ pub mod trailer;
 pub mod i18n;
 #[cfg(target_os = "android")]
 pub mod jni;
+// The `.rzpack` package format: its manifest, texts and content files (`pack`).
+pub mod pack;
 pub mod platform;
 pub mod transfer;
 pub mod rules;

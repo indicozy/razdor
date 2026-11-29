@@ -1,0 +1,180 @@
+# Chapter 3а «Аббатство»: the dialogs. Their texts are text keys (texts/<lang>.toml). A choice's
+# actions run when it is picked; the triggers that read the choice (`dialog_choice`) run after.
+
+[[dialog]]
+id = "abbey_arrival"
+title = "abbey.arrival.title"
+text = "abbey.arrival.text"
+speaker = "dt:swordsman"
+
+[[dialog]]
+id = "abbey_inquisitors"
+title = "abbey.inquisitors.title"
+text = "abbey.inquisitors.text"
+speaker = "dt:inquisitor"
+
+[[dialog]]
+id = "abbey_blight"
+title = "abbey.blight.title"
+text = "abbey.blight.text"
+
+[[dialog]]
+id = "abbey_rite"
+title = "abbey.rite.title"
+text = "abbey.rite.text"
+speaker = "dt:priest"
+
+[[dialog.choice]]
+id = "rite"
+text = "abbey.rite.rite"
+if = [ { gold = 30, op = ">=" } ]
+then = [ { give_gold = -30 }, { remove_spells = "player" }, { set = "taint", value = 0 }, { add = "order", value = 1, min = -5, max = 5 } ]
+
+[[dialog.choice]]
+id = "decline"
+text = "abbey.rite.decline"
+
+[[dialog]]
+id = "abbey_walls"
+title = "abbey.walls.title"
+text = "abbey.walls.text"
+
+[[dialog]]
+id = "abbey_siege"
+title = "abbey.siege.title"
+text = "abbey.siege.text"
+speaker = "dt:death_knight"
+
+[[dialog]]
+id = "abbey_trial"
+title = "abbey.trial.title"
+text = "abbey.trial.text"
+speaker = "dt:inquisitor"
+
+[[dialog.choice]]
+id = "burn"
+text = "abbey.trial.burn"
+
+[[dialog.choice]]
+id = "spare"
+text = "abbey.trial.spare"
+
+[[dialog.choice]]
+id = "ride"
+text = "abbey.trial.ride"
+
+[[dialog]]
+id = "abbey_heresy"
+title = "abbey.heresy.title"
+text = "abbey.heresy.text"
+speaker = "dt:heretic"
+
+[[dialog.choice]]
+id = "accept"
+text = "abbey.heresy.accept"
+then = [ { cast_on_army = "dt:spell/evil_sorcery", permanent = true } ]
+
+[[dialog.choice]]
+id = "refuse"
+text = "abbey.heresy.refuse"
+
+[[dialog]]
+id = "abbey_inquisition"
+title = "abbey.inquisition.title"
+text = "abbey.inquisition.text"
+speaker = "dt:inquisitor"
+
+[[dialog]]
+id = "abbey_end_inquisitor"
+title = "abbey.end_inquisitor.title"
+text = "abbey.end_inquisitor.text"
+
+[[dialog]]
+id = "abbey_end_heretic"
+title = "abbey.end_heretic.title"
+text = "abbey.end_heretic.text"
+
+[[dialog]]
+id = "abbey_end_plain"
+title = "abbey.end_plain.title"
+text = "abbey.end_plain.text"
+
+# The road north: the beats between the start and the gate (triggers/abbey.toml, a beat every 8 cells).
+[[dialog]]
+id = "abbey_pilgrims"
+title = "abbey.pilgrims.title"
+text = "abbey.pilgrims.text"
+speaker = "dt:pilgrim"
+
+[[dialog]]
+id = "abbey_cross"
+title = "abbey.cross.title"
+text = "abbey.cross.text"
+
+[[dialog]]
+id = "abbey_tithe"
+title = "abbey.tithe.title"
+text = "abbey.tithe.text"
+
+[[dialog]]
+id = "abbey_messenger"
+title = "abbey.messenger.title"
+text = "abbey.messenger.text"
+speaker = "dt:monk"
+
+# Ilm walks home with the hero (the Order's route): the monks at the gate know him.
+[[dialog]]
+id = "abbey_ilm_home"
+title = "abbey.ilm_home.title"
+text = "abbey.ilm_home.text"
+speaker = "dt:pilgrim"
+
+# ---- the meeting: the Order's inquisitors greet the hero on the road (triggers/abbey.toml, hero_meets_army).
+# A tainted hero in the Order's disfavour is judged instead (`abbey_inquisition`): they never greet him then,
+# and the fight is theirs. The attack choice costs the Order's favour.
+
+[[dialog]]
+id = "meet_inquisitors"
+title = "abbey.meet_inquisitors.title"
+text = "abbey.meet_inquisitors.text"
+speaker = "dt:inquisitor"
+
+[[dialog.choice]]
+id = "pass"
+text = "abbey.meet_inquisitors.pass"
+if = [ { var = "inq_at_gate", value = false } ]
+
+# At the gate they step aside: the hero walks on to the abbey, and the inquisitors ride back north.
+[[dialog.choice]]
+id = "yield"
+text = "abbey.meet_inquisitors.yield"
+if = [ { var = "inq_at_gate", value = true } ]
+then = [ { army_goal = "inquisitors", go_to = [50, 4] } ]
+
+[[dialog.choice]]
+id = "attack"
+text = "abbey.meet_inquisitors.attack"
+then = [ { add = "order", value = -1, min = -5, max = 5 }, { start_battle = "inquisitors", rules = "dt" } ]
+
+[[dialog]]
+id = "meet_inquisitors_judging"
+title = "abbey.meet_inquisitors.title"
+text = "abbey.meet_inquisitors.judging"
+speaker = "dt:inquisitor"
+
+[[dialog.choice]]
+id = "pass"
+text = "abbey.meet_inquisitors.pass"
+if = [ { var = "inq_at_gate", value = false } ]
+
+# At the gate they step aside: the hero walks on to the abbey, and the inquisitors ride back north.
+[[dialog.choice]]
+id = "yield"
+text = "abbey.meet_inquisitors.yield"
+if = [ { var = "inq_at_gate", value = true } ]
+then = [ { army_goal = "inquisitors", go_to = [50, 4] } ]
+
+[[dialog.choice]]
+id = "attack"
+text = "abbey.meet_inquisitors.attack"
+then = [ { add = "order", value = -1, min = -5, max = 5 }, { start_battle = "inquisitors", rules = "dt" } ]
