@@ -26,9 +26,11 @@ Scratch: RAZDOR_GV_SITE_SCRATCH, default /mnt/ai_models/razdor-scratch/site-gv (
 import argparse
 import glob
 import html.parser
+import importlib.util
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -150,6 +152,12 @@ def assemble(site, wiki_dist, config_path, hand_made=None):
     shutil.copyfile(config_path, os.path.join(site, "config.json"))
     if not os.path.isfile(os.path.join(site, "index.html")):
         raise SiteError("the assembled site has no index.html (is origin/gh-pages fetched?)")
+    # The old site's pages get the "moved" notice, as on GitHub Pages (tools/site/moved_banner.py, by path).
+    spec = importlib.util.spec_from_file_location(
+        "moved_banner", os.path.join(REPO_ROOT, "tools", "site", "moved_banner.py"))
+    moved_banner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(moved_banner)
+    moved_banner.run(pathlib.Path(site))
     return site
 
 
