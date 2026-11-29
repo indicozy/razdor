@@ -1,7 +1,8 @@
 //! The owner's copy of the Pages site (`https://razdor.indicozy.dev/` and `/wiki/`). The Pages workflow packs the
 //! root copy (`tools/site/root_copy.py`) as `site.tar.gz` into the pre-release `site-latest` of indicozy/razdor;
 //! `razdor-mirror` fetches it (digest checked), unpacks it here and swaps it in (`mod.rs`, `Sync::sync_site`).
-//! This module is the part that touches the archive: it refuses anything but plain files and folders.
+//! This module is the part that touches the archive: it refuses anything but plain files and folders, and an
+//! archive that is not the Astro site (its `site-kind.txt` must say `astro`: the old HTML site goes to GitHub Pages only).
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -90,12 +91,17 @@ pub fn unpack_limited<R: Read>(reader: R, dest: &Path, max_bytes: u64, max_files
     Ok(())
 }
 
-/// The unpacked copy must be a site: its front page and the wiki's front page are there.
+/// The unpacked copy must be the Astro site: its front page and the wiki's front page are there, and its
+/// `site-kind.txt` says `astro` (the Pages workflow writes it from site/public; the old HTML site has none).
 pub fn check(dir: &Path) -> Result<(), String> {
     for must in ["index.html", "wiki/index.html"] {
         if !dir.join(must).is_file() {
             return Err(format!("the archive has no {must}: not a site copy"));
         }
+    }
+    let kind = fs::read_to_string(dir.join("site-kind.txt")).unwrap_or_default();
+    if kind.trim() != "astro" {
+        return Err("the archive is not the Astro site (no site-kind.txt = astro): the old HTML site goes to GitHub Pages only".into());
     }
     Ok(())
 }
@@ -173,10 +179,38 @@ mod tests {
             .file("index.html", b"home")
             .file("wiki/index.html", b"wiki")
             .file("wiki/en/x.html", b"en")
+            .file("site-kind.txt", b"astro\n")
             .gz();
         unpack_bytes(&gz, &dir.join("out")).unwrap();
         assert_eq!(fs::read(dir.join("out/wiki/en/x.html")).unwrap(), b"en");
         check(&dir.join("out")).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_html_site_without_the_marker_is_refused() {
+        let dir = temp("html-site");
+        let gz = Archive::new()
+            .file("index.html", b"<html>hand made</html>")
+            .file("style.css", b"a{}")
+            .file("wiki/index.html", b"wiki")
+            .gz();
+        unpack_bytes(&gz, &dir.join("out")).unwrap();
+        let err = check(&dir.join("out")).unwrap_err();
+        assert!(err.contains("not the Astro site"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_marker_that_is_not_astro_is_refused() {
+        let dir = temp("wrong-marker");
+        let gz = Archive::new()
+            .file("index.html", b"home")
+            .file("wiki/index.html", b"wiki")
+            .file("site-kind.txt", b"html\n")
+            .gz();
+        unpack_bytes(&gz, &dir.join("out")).unwrap();
+        assert!(check(&dir.join("out")).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
