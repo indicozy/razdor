@@ -1,0 +1,116 @@
+{
+ "_about": "Pictures and sounds the site uses, packed by tools/site/art_pack.py (kinds: sprite, shot, file, and the kinds lit, dt-title, pcm, button88). Names must match the /art/ references in site/src.",
+ "entries": [
+  {
+   "name": "a-big.webp",
+   "shot": "map-start.png",
+   "crop": [
+    560,
+    180,
+    1040,
+    610
+   ]
+  },
+  {
+   "name": "b-town.webp",
+   "shot": "town.png",
+   "crop": [
+    276,
+    22,
+    1048,
+    756
+   ]
+  },
+  {
+   "name": "b-battle.webp",
+   "shot": "battle.png",
+   "crop": [
+    276,
+    22,
+    1048,
+    756
+   ]
+  },
+  {
+   "name": "b-battle-alt.webp",
+   "shot": "battle-alt-1.png",
+   "crop": [
+    276,
+    22,
+    1048,
+    756
+   ]
+  },
+  {
+   "name": "d-hub.webp",
+   "shot": "map-alt-1.png",
+   "crop": [
+    360,
+    120,
+    900,
+    560
+   ]
+  },
+  {
+   "name": "thorny-capsule.webp",
+   "file": "ads/thorny-times/capsule.png"
+  },
+  {
+   "name": "shot-game.webp",
+   "shot": "battle.png",
+   "width": 1200
+  },
+  {
+   "name": "shot-devices.webp",
+   "shot": "phone-battle.png",
+   "width": 540
+  },
+  {
+   "name": "shot-extras.webp",
+   "shot": "map-capital.png",
+   "width": 1200
+  },
+  {
+   "name": "shot-langs.webp",
+   "shot": "title.png",
+   "width": 1200
+  },
+  {
+   "name": "marble.webp",
+   "kind": "lit",
+   "lit": "Graphics/Windows/Win-marble.lit"
+  },
+  {
+   "name": "swords.webp",
+   "kind": "lit",
+   "lit": "Graphics/Windows/wb1.lit",
+   "key_below": 20,
+   "width": 48,
+   "height": 48,
+   "lossless": true
+  },
+  {
+   "name": "title-burning.webp",
+   "kind": "dt-title",
+   "title": "Graphics/Windows/Title_RUS.ugs",
+   "flame": "Graphics/Windows/TitleFlame_RUS.lit"
+  },
+  {
+   "name": "title-still.webp",
+   "kind": "dt-title",
+   "title": "Graphics/Windows/Title_RUS.ugs",
+   "flame": "Graphics/Windows/TitleFlame_RUS.lit",
+   "still": true
+  },
+  {
+   "name": "menu-theme.ogg",
+   "kind": "pcm",
+   "sound": "Sounds/menu.raw"
+  },
+  {
+   "name": "thorny-88x31.png",
+   "kind": "button88",
+   "file": "ads/thorny-times/capsule.png"
+  }
+ ]
+}

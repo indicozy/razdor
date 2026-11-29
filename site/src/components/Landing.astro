@@ -1,0 +1,289 @@
+---
+import { latest, versions, versionId } from "../lib/changelog";
+import { catalog, counts, pictureUrl, titlesById, type CatalogEntry } from "../lib/catalog";
+import { strings, href, hubLine, type Lang } from "../i18n";
+import { fill } from "../lib/i18n";
+import ShotDialog from "./ShotDialog.astro";
+import { assetSizes, downloadTotal, formatSize } from "../lib/release";
+
+interface Props {
+  lang: Lang;
+}
+const { lang } = Astro.props;
+const S = strings(lang);
+const L = S.landing;
+const R = S.retro;
+const B = import.meta.env.BASE_URL;
+const rel = latest();
+const version = rel?.version ?? "";
+// The size line shows the Windows file for the default system; the layout's script swaps it per visitor.
+const sizes = await assetSizes();
+const sysNames = { windows: "Windows", mac: "macOS", linux: "Linux", android: "Android", ios: "iOS" } as const;
+const sysFiles = { windows: "Razdor.exe", mac: "razdor-macos", linux: "razdor", android: "razdor.apk", ios: "razdor.ipa" } as const;
+// The caption above the download button: the version and the size of the visitor's file.
+const captionFor = (k: keyof typeof sysNames) => {
+  const size = sizes?.get(sysFiles[k]);
+  return size ? fill(L.dlCaption, { version, size: formatSize(size, lang) }) : fill(L.dlCaptionNoSize, { version });
+};
+const captionBySystem = Object.fromEntries((Object.keys(sysNames) as (keyof typeof sysNames)[]).map((k) => [k, captionFor(k)]));
+// The Hub: the counts line from the community catalog at build time and three entries as picture tiles.
+// Entries a player would recognise come first: a known author, a real title and a picture; mods, then
+// campaigns, then maps. Placeholder authors and file-name titles («Name-Title-01») go last.
+const cat = await catalog();
+const hub = hubLine(lang, cat ? counts(cat) : null) ?? L.hubFallback;
+// Ids and titles only, for the play-stats tables of the counter (filled by scripts/stats.ts).
+const mapNames = titlesById(cat);
+const known = (e: CatalogEntry) =>
+  !!e.author?.trim() &&
+  !/^(неизвестен|неизвестно|unknown|-|\?)$/i.test(e.author.trim()) &&
+  !/-\d+$/.test((e.title?.ru || e.title?.en || "").trim());
+const ranked: CatalogEntry[] = cat
+  ? [
+      ...(["mod", "campaign", "map"] as const).flatMap((k) =>
+        cat.entries.filter((e) => e.kind === k && known(e) && pictureUrl(e)),
+      ),
+      ...cat.entries.filter(known),
+      ...cat.entries,
+    ]
+  : [];
+const picks = [...new Set(ranked)].slice(0, 3);
+const pickText = (t?: { ru: string; en: string }) => (lang === "en" && t?.en ? t.en : t?.ru ?? "");
+const kindText = (k: string) => (k === "mod" ? L.hubKindMod : L.hubKindMap);
+// A title missing in both languages gets the kind's generic word, never the catalog id or a bare hash.
+const entryTitle = (e: (typeof picks)[number]) => {
+  const t = pickText(e.title);
+  return t && t !== e.id && !/^[0-9a-f]{12,}$/i.test(t) ? t : kindText(e.kind);
+};
+// The news: the latest five releases, newest first. The notes are in Russian: the English page gives the version and date only.
+// The dates use the 2005 site's form: 2026.11.26 on the release line, 26.11.2026 in the news.
+const dotted = (iso: string) => iso.replace(/-/g, ".");
+const postDate = (iso: string) => {
+  const [y, m, d] = iso.split("-");
+  return `${d}.${m}.${y}`;
+};
+const news = versions().slice(0, 3).map((r) => ({
+  id: versionId(r.version),
+  version: r.version,
+  date: postDate(r.date),
+  lines: lang === "ru" ? [...r.fixed, ...r.changed, ...r.added].slice(0, 2) : [],
+}));
+// The downloads counter: the total of all releases, or no counter when the API cannot be read.
+const total = await downloadTotal();
+const totalLine = total === null ? null : fill(L.totalDownloads, { total: total.toLocaleString(lang === "ru" ? "ru-RU" : "en-US") });
+// The four pictures of the 2x2 grid; the full size opens in the dialog.
+const shots = ["a-big", "b-battle", "b-town", "d-hub"] as const;
+const features = [
+  { href: href(lang, "wiki/mods/"), ...L.feat[0] },
+  { href: href(lang, "wiki/tutorials/cloud-saves/"), ...L.feat[1] },
+  { href: href(lang, "wiki/phones/"), ...L.feat[2] },
+  { href: href(lang, "wiki/differences/"), ...L.feat[3] },
+  { href: href(lang, "wiki/start/language-fonts/"), ...L.feat[4] },
+];
+const relDate = rel ? dotted(rel.date) : "";
+// The sidebar: the download line per system.
+const lineFor = (k: keyof typeof sysNames) => {
+  const size = sizes?.get(sysFiles[k]);
+  return [version, size ? formatSize(size, lang) : ""].filter(Boolean).join(", ");
+};
+const lineBySystem = Object.fromEntries((Object.keys(sysNames) as (keyof typeof sysNames)[]).map((k) => [k, lineFor(k)]));
+---
+<div class="home">
+  <div class="home-main">
+  <p class="release-line">
+    <a class="release-link" href={href(lang, "changes/")}><span class="bullet" aria-hidden="true"></span>{fill(L.release, { version })}</a>
+    <span class="release-date">{relDate}</span>
+  </p>
+
+  <section class="sec" id="intro" aria-labelledby="intro-title">
+    <h2 id="intro-title">{L.introTitle}</h2>
+    <p class="dropcap">{L.intro[0]}</p>
+    <p>{L.intro[1]}</p>
+    <p>{L.intro[2]}</p>
+  </section>
+
+  <section class="sec" id="shots" aria-labelledby="shots-title">
+    <h2 id="shots-title">{R.shots}</h2>
+    <p>{L.shotsLine}</p>
+    <ul class="shot-grid">
+      {shots.map((f) => (
+        <li>
+          <a class="shot frame" href={`${B}art/${f}.webp`} target="_blank" rel="noopener">
+            <img src={`${B}art/${f}.webp`} alt={R.shotCaps[f]} width="640" height="400" loading="lazy" decoding="async" />
+          </a>
+        </li>
+      ))}
+    </ul>
+    <p class="more"><a class="link" href={href(lang, "screenshots/")}>{R.shotsAll}</a></p>
+  </section>
+
+  <section class="sec" id="trailer" aria-labelledby="trailer-title">
+    <h2 id="trailer-title">{R.trailerTitle}</h2>
+    <!-- Click to load: nothing from YouTube loads until the visitor presses play (privacy); without JS the link opens YouTube. -->
+    <a class="yt frame" href="https://www.youtube.com/watch?v=kHvM7Yv-2_4" target="_blank" rel="noopener" data-yt="kHvM7Yv-2_4" aria-label={R.trailerPlay}>
+      <img src={`${B}art/a-big.webp`} alt="" width="640" height="400" loading="lazy" decoding="async" />
+      <span class="yt-play" aria-hidden="true">&#9658;</span>
+      <span class="yt-cap">{R.trailerPlay}</span>
+    </a>
+  </section>
+
+  <section class="sec" id="about" aria-labelledby="about-title">
+    <h2 id="about-title">{L.aboutTitle}</h2>
+    <p>{L.about[0]}</p>
+    <p>{L.about[1]}</p>
+  </section>
+
+  <div class="offers">
+    <div class="offer">
+      <p class="offer-cap" data-dl-meta={JSON.stringify(captionBySystem)}>{captionFor("windows")}</p>
+      <a class="ornate ornate-fire" href={href(lang, "download/")} data-dl>{L.dlButton}</a>
+    </div>
+    <div class="offer">
+      <p class="offer-cap">{L.steamCaption}</p>
+      <a class="ornate ornate-blue" href="https://store.steampowered.com/app/2182610/" target="_blank" rel="noopener">{L.steamButton}</a>
+    </div>
+  </div>
+
+  <section class="sec" id="requirements" aria-labelledby="req-title">
+    <h2 id="req-title">{L.reqTitle}</h2>
+    <ul class="bullets">
+      <li>{L.reqWindows}</li>
+      <li>{L.reqLinux}</li>
+      <li>{L.reqMac}</li>
+      <li>{L.reqAndroid}</li>
+      <li>{L.reqIos}</li>
+      <li>{L.reqVideo}</li>
+    </ul>
+    <p>{L.reqCopy}</p>
+  </section>
+
+  <section class="sec" id="features" aria-labelledby="features-title">
+    <h2 id="features-title">{L.featTitle}</h2>
+    <ul class="bullets">
+      {features.map((f) => (
+        <li><a class="feat-link" href={f.href}>{f.t}</a>: {f.d}</li>
+      ))}
+    </ul>
+  </section>
+
+  <section class="sec" id="news" aria-labelledby="news-title">
+    <h2 id="news-title">{R.news}</h2>
+    {news.map((n) => (
+      <article class="post">
+        <p class="post-head"><b class="post-date">{n.date}</b> {fill(L.release, { version: n.version })}</p>
+        {n.lines.length > 0 && (
+          <ul class="post-lines">
+            {n.lines.map((line) => <li>{line}</li>)}
+          </ul>
+        )}
+        <a class="link small" href={href(lang, "changes/") + `#${n.id}`}>{R.newsMore}</a>
+      </article>
+    ))}
+    <p class="more"><a class="link" href={href(lang, "changes/")}>{L.newsAll}</a></p>
+  </section>
+
+  <section class="sec" id="extras" aria-labelledby="extras-title">
+    <h2 id="extras-title">{L.extrasTitle}</h2>
+    <ul class="bullets">
+      <li><button type="button" class="link-btn" data-music-toggle aria-pressed="false">{L.extraMusic}</button></li>
+      <li><a class="link" href="#trailer">{L.extraTrailer}</a></li>
+      <li><a class="link" href={href(lang, "screenshots/")}>{L.extraWallpapers}</a></li>
+      <li><a class="link" href={href(lang, "wiki/")}>{L.extraWiki}</a></li>
+      <li><a class="link" href="https://github.com/indicozy/razdor">{L.extraGithub}</a></li>
+    </ul>
+  </section>
+  </div>
+
+  <aside class="home-side" aria-label={R.links}>
+    <section class="win" id="download" aria-labelledby="side-dl-title">
+      <h2 id="side-dl-title">{R.dlTitle}</h2>
+      <div class="win-body">
+        <a class="btn" href={href(lang, "download/")} data-dl>{S.common.download}</a>
+        <p class="small" data-dl-meta={JSON.stringify(lineBySystem)}>{lineFor("windows")}</p>
+        <p class="small"><a class="link" href={href(lang, "download/")}>{R.allSystems}</a></p>
+      </div>
+    </section>
+
+    <section class="win" id="stats" aria-labelledby="stats-title">
+      <h2 id="stats-title">{R.statsTitle}</h2>
+      <div class="win-body">
+        {totalLine && <p class="total">{totalLine}</p>}
+        {mapNames && (
+          <div class="play-stats" id="play-stats" data-lang={lang} data-wins={R.statsWins} data-original={R.statsOriginal} hidden>
+            <table data-board="top-maps" hidden>
+              <caption>{R.statsTop}</caption>
+              <thead><tr><th>{R.statsMap}</th><th class="n">{R.statsCount}</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <table data-board="hard-maps" hidden>
+              <caption>{R.statsHard}</caption>
+              <thead><tr><th>{R.statsMap}</th><th class="n">{R.statsRate}</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <table data-board="games" hidden>
+              <caption>{R.statsGames}</caption>
+              <thead><tr><th>{R.statsGame}</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        )}
+        <script is:inline type="application/json" id="map-names" set:html={JSON.stringify(mapNames).replace(/</g, "\\u003c")}></script>
+      </div>
+    </section>
+
+    <section class="win" id="maps" aria-labelledby="maps-title">
+      <h2 id="maps-title">{L.mapsTitle}</h2>
+      <div class="win-body">
+        <p class="small">{hub}</p>
+        {picks.length > 0 && (
+          <ul class="hub-tiles">
+            {picks.map((e) => {
+              const thumb = pictureUrl(e);
+              return (
+                <li class="hub-tile">
+                  {thumb ? <img class="pic-img" src={thumb} alt="" width="480" height="270" loading="lazy" decoding="async" /> : null}
+                  <span class="hub-title">{entryTitle(e)}</span>
+                  <span class="small">{kindText(e.kind)}, {L.hubAuthor}: {e.author}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p class="small"><a class="link" href={href(lang, "community/")}>{R.mapsAll}</a></p>
+      </div>
+    </section>
+
+    <section class="win" id="links" aria-labelledby="links-title">
+      <h2 id="links-title">{R.links}</h2>
+      <div class="win-body">
+        <ul class="bullets">
+          <li><a class="link" href="https://discord.gg/wmMksmWFDM">{R.linkDiscord}</a></li>
+          <li><a class="link" href="https://github.com/indicozy/razdor">{R.linkGithub}</a></li>
+          <li><a class="link" href={href(lang, "wiki/")}>{R.linkWiki}</a></li>
+          <li><a class="link" href="https://store.steampowered.com/app/2182610/" target="_blank" rel="noopener">{R.linkThorny}</a></li>
+        </ul>
+      </div>
+    </section>
+  </aside>
+</div>
+
+<ShotDialog lang={lang} />
+
+<script>
+  import "../scripts/stats.ts";
+</script>
+
+<script>
+  // The trailer: the YouTube player replaces the poster only after a click (youtube-nocookie, autoplay).
+  document.querySelectorAll<HTMLAnchorElement>("a.yt[data-yt]").forEach((a) => {
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      const f = document.createElement("iframe");
+      f.src = `https://www.youtube-nocookie.com/embed/${a.dataset.yt}?autoplay=1&rel=0`;
+      f.title = a.getAttribute("aria-label") || "Trailer";
+      f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+      f.allowFullscreen = true;
+      f.className = "yt-frame";
+      a.replaceWith(f);
+    });
+  });
+</script>
