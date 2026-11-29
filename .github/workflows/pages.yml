@@ -1,11 +1,12 @@
-# Deploys GitHub Pages (https://indicozy.github.io/razdor/): the Razdor website (site/, Astro) at the root and
-# the player wiki (wiki/, Starlight) under wiki/. Nothing comes from the gh-pages branch any more: the site's
-# pictures are not in git. They are the asset site-art.zip of the pre-release site-art, made by
-# tools/site/art_pack.py from the owner's install; this workflow downloads it at build time. If it is missing
-# the site builds without pictures (every picture degrades gracefully).
-# Pages' source is "GitHub Actions". The owner's server gets the same site at the root of
-# https://razdor.indicozy.dev/ (job root-copy): it is packed as site.tar.gz, the one asset of the pre-release
-# site-latest (docs/specs/own-mirror-2026-11-24.md). The app reads config.json from the Pages root: it must stay.
+# Two websites, one rule (the owner's decision, 2026-11-30). Checked by tools/site/site_target.py in this workflow
+# and, on the owner's server, by razdor-mirror's site check (server/src/mirror/site.rs):
+# - the Astro site (site/, built with site/public/site-kind.txt = "astro") goes ONLY to the owner's VPS at
+#   https://razdor.indicozy.dev/ (job root-copy): packed as site.tar.gz, the one asset of the pre-release site-latest
+#   (docs/specs/own-mirror-2026-11-24.md);
+# - the old hand-made HTML site (branch gh-pages) goes ONLY to GitHub Pages at https://indicozy.github.io/razdor/
+#   (job build), with the player wiki (wiki/, Starlight) under wiki/.
+# Never the other way round: the Pages job never builds Astro, the VPS copy never gets the HTML site.
+# Pages' source is "GitHub Actions". The app reads config.json from the Pages root: it must stay.
 name: Pages
 
 on:
@@ -33,18 +34,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # GitHub Pages: the old hand-made HTML site (branch gh-pages) with the wiki under wiki/. No Astro here.
   build:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/checkout@v5
+        with:
+          ref: gh-pages
+          path: oldsite
+
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            site/package-lock.json
-            wiki/package-lock.json
+          cache-dependency-path: wiki/package-lock.json
 
       - name: Build the wiki
         working-directory: wiki
@@ -52,34 +57,18 @@ jobs:
           RAZDOR_WIKI_BASE: /razdor/wiki
         run: npm ci && npm run build
 
-      # The site's pictures (not in git). A missing pack means a site without pictures, not a failed deploy.
-      - name: Download the site's pictures
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Assemble the Pages site (the old HTML site from gh-pages, the wiki under wiki/)
         run: |
-          mkdir -p art-pack
-          if gh release download site-art -p site-art.zip -R "$GITHUB_REPOSITORY" -D art-pack --clobber; then
-            unzip -q -o art-pack/site-art.zip -d site/public
-          else
-            echo "::warning::the site-art release is missing: the site is built without pictures"
-          fi
-
-      - name: Build the site
-        working-directory: site
-        env:
-          RAZDOR_SITE_BASE: /razdor/
-        run: npm ci && npm run build
-
-      - name: Assemble the Pages site
-        run: |
+          rsync -a --delete --exclude .git --exclude .github oldsite/ out/
           mkdir -p out/wiki
-          cp -r site/dist/. out/
           cp -r wiki/dist/. out/wiki/
           # The remote config the app reads (https://indicozy.github.io/razdor/config.json). Source:
           # data/remote/config.json; the owner's server copies it from here (docs/specs/own-mirror-2026-11-24.md).
           cp data/remote/config.json out/config.json
           touch out/.nojekyll
           python3 -I tools/site/canonical.py out
+          # Refuses the Astro site here (site-kind.txt, _astro, an Astro generator tag): it goes to the VPS only.
+          python3 -I tools/site/site_target.py pages out
 
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -141,6 +130,10 @@ jobs:
 
       - name: Make the root copy
         run: python3 -I tools/site/root_copy.py assembled root-site
+
+      # Only the Astro site goes to the VPS (site-kind.txt = "astro" from site/public); the HTML site never does.
+      - name: Check that the root copy is the Astro site
+        run: python3 -I tools/site/site_target.py vps root-site
 
       - name: Pack it
         run: tar -C root-site -czf site.tar.gz .

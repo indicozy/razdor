@@ -72,6 +72,15 @@ class CopyTest(unittest.TestCase):
                 (out / "wiki" / "en" / "index.html").read_text(encoding="utf-8"),
             )
 
+    def test_the_site_kind_marker_goes_through_the_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = self.make_site(base)
+            (src / "site-kind.txt").write_text("astro\n", encoding="utf-8")
+            out = base / "root"
+            root_copy.make_root_copy(src, out)
+            self.assertEqual((out / "site-kind.txt").read_text(encoding="utf-8"), "astro\n")
+
     def test_a_copy_without_the_wiki_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
