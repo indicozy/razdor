@@ -877,3 +877,9 @@ battle that names a script must find it, and it must define `setup` and `check_e
 `--trace` the sim prints each field battle's rounds and winner; `--seed <n>` sets the seed of the
 story (the run seed: `story_seed(id, map, n)`, and so of the field battles). The example `siege-test` map is the test: `razdor-pack sim
 examples/packs/pepelnaya-marka --map siege-test --trace --seed 1`.
+
+## Imported maps (`ext.dtm`)
+
+A map imported from a `.DTm` scenario carries the facts the format cannot hold yet in an `[ext.dtm]` table at the top of `maps/<id>/map.toml` (and `[hero.ext.dtm]` in the hero): the header's raw fields (an optional `start_time` — the exact u32 minutes — only when the start is not at midnight — plus `generator_seed`, `unknown_0x34`, `victory_event`, `defeat_event`, `unknown_0xd4`, `unknown_0xda`, `named_character_slots`, `scenario_kind`, `carry_over`, `unknown_0x117`, `scenario_picture_index`, `unknown_0x121`), the scenario's strings (`campaign_name`, `next_map`), and — in the hero's table — `heroes`, one full preset per offered class in the `classes` order. An `ext` key other than `dtm` is a warning (the format has only `dtm`), and `ext.dtm` itself is a warning (the package comes from an import and is not editable yet), never an error; the importer writes it, not a hand edit. `compile` applies the table back onto the header and hero presets by field name, and an unknown key, a missing value or a wrong type or range is a compile error.
+
+An import also writes a `gaps.md` at the package's top: one section per kind of gap the import left (`raw` — kept raw; `dropped` — not converted yet; `event` — one line per event, never its text; `victory` — the victory is a reach at the hero's cell, not the original's; `license` — the map author's rights are not known to the importer), with the path and a one-line note each. `gaps.md` is read and checked like any other top-level file; it is what distinguishes an import from a hand-written package.

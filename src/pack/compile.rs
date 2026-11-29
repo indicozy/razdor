@@ -472,6 +472,142 @@ fn troop_slots(list: &[TroopSpec], ids: &BTreeMap<&str, u32>) -> Result<[Troop; 
     Ok(slots)
 }
 
+/// One `ext.dtm` integer, in the given range. Unknown keys and bad types are errors.
+fn ext_int(file: &str, key: &str, value: &toml::Value, lo: i64, hi: i64) -> Result<i64, Report> {
+    let n = value.as_integer().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not an integer")))?;
+    if !(lo..=hi).contains(&n) {
+        return Err(one_error(format!("{file}: ext.dtm field `{key}` is out of range ({lo}..={hi})")));
+    }
+    Ok(n)
+}
+
+fn ext_u8(file: &str, key: &str, value: &toml::Value) -> Result<u8, Report> {
+    Ok(ext_int(file, key, value, 0, 255)? as u8)
+}
+
+fn ext_u16(file: &str, key: &str, value: &toml::Value) -> Result<u16, Report> {
+    Ok(ext_int(file, key, value, 0, 65535)? as u16)
+}
+
+fn ext_u32(file: &str, key: &str, value: &toml::Value) -> Result<u32, Report> {
+    Ok(ext_int(file, key, value, 0, 4_294_967_295)? as u32)
+}
+
+fn ext_string(file: &str, key: &str, value: &toml::Value) -> Result<String, Report> {
+    value.as_str().map(String::from).ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not a string")))
+}
+
+fn ext_bytes<const N: usize>(file: &str, key: &str, value: &toml::Value) -> Result<[u8; N], Report> {
+    let arr = value.as_array().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not an array of {N} integers")))?;
+    if arr.len() != N {
+        return Err(one_error(format!("{file}: ext.dtm field `{key}` holds {} values: {N} expected", arr.len())));
+    }
+    let mut out = [0u8; N];
+    for (i, v) in arr.iter().enumerate() {
+        out[i] = ext_int(file, key, v, 0, 255)? as u8;
+    }
+    Ok(out)
+}
+
+/// One hero preset of the `hero.ext.dtm` `heroes` array: the whole `HeroPreset`.
+fn ext_hero_preset(file: &str, key: &str, value: &toml::Value) -> Result<HeroPreset, Report> {
+    let table = value.as_table().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not a table")))?;
+    let mut preset = HeroPreset::default();
+    let mut seen: Vec<&str> = Vec::new();
+    for (k, v) in table {
+        seen.push(k.as_str());
+        match k.as_str() {
+            "unknown_0" => preset.unknown_0 = ext_u32(file, &format!("{key}.unknown_0"), v)?,
+            "unknown_4" => preset.unknown_4 = ext_u32(file, &format!("{key}.unknown_4"), v)?,
+            "gold" => preset.gold = ext_u32(file, &format!("{key}.gold"), v)?,
+            "mana" => preset.mana = ext_u32(file, &format!("{key}.mana"), v)?,
+            "start_building" => preset.start_building = ext_u8(file, &format!("{key}.start_building"), v)?,
+            "unknown_17" => preset.unknown_17 = ext_bytes::<2>(file, &format!("{key}.unknown_17"), v)?,
+            "troops" => {
+                let arr = v.as_array().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}.troops` is not an array")))?;
+                if arr.len() > 6 {
+                    return Err(one_error(format!("{file}: ext.dtm field `{key}.troops` holds {} slots: 6 at most", arr.len())));
+                }
+                for (i, slot) in arr.iter().enumerate() {
+                    let slot = slot.as_table().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}.troops[{i}]` is not a table")))?;
+                    let mut troop = Troop::default();
+                    for (tk, tv) in slot {
+                        match tk.as_str() {
+                            "unit" => troop.unit = ext_u8(file, &format!("{key}.troops[{i}].unit"), tv)?,
+                            "level" => troop.level = ext_u8(file, &format!("{key}.troops[{i}].level"), tv)?,
+                            "count" => troop.count = ext_u8(file, &format!("{key}.troops[{i}].count"), tv)?,
+                            _ => return Err(one_error(format!("{file}: ext.dtm field `{key}.troops[{i}]` has an unknown field `{tk}`"))),
+                        }
+                    }
+                    preset.troops[i] = troop;
+                }
+            }
+            "x" => preset.x = ext_u16(file, &format!("{key}.x"), v)?,
+            "y" => preset.y = ext_u16(file, &format!("{key}.y"), v)?,
+            "artifacts" => preset.artifacts = ext_bytes::<3>(file, &format!("{key}.artifacts"), v)?,
+            "spells" => preset.spells = ext_bytes::<6>(file, &format!("{key}.spells"), v)?,
+            _ => return Err(one_error(format!("{file}: unknown ext.dtm field `{key}.{k}`"))),
+        }
+    }
+    for required in ["unknown_0", "unknown_4", "gold", "mana", "start_building", "unknown_17", "troops", "x", "y", "artifacts", "spells"] {
+        if !seen.contains(&required) {
+            return Err(one_error(format!("{file}: ext.dtm field `{key}` is missing `{required}`")));
+        }
+    }
+    Ok(preset)
+}
+
+/// The `ext.dtm` facts the importer wrote: the header's raw fields, the scenario's strings, and the
+/// hero presets the format does not hold yet. An unknown key or a wrong type is a compile error.
+fn apply_ext(file: &str, m: &MapFile, header: &mut Header, campaign_name: &mut String, next_map: &mut String) -> Result<(), Report> {
+    if let Some(ext) = &m.ext {
+        if let Some(dtm) = ext.get("dtm") {
+            let dtm = dtm.as_table().ok_or_else(|| one_error(format!("{file}: ext.dtm is not a table")))?;
+            for (key, value) in dtm {
+                match key.as_str() {
+                    "generator_seed" => header.generator_seed = ext_u32(file, key, value)?,
+                    "unknown_0x34" => header.unknown_0x34 = ext_u32(file, key, value)?,
+                    "victory_event" => header.victory_event = ext_u16(file, key, value)?,
+                    "defeat_event" => header.defeat_event = ext_u16(file, key, value)?,
+                    "unknown_0xd4" => header.unknown_0xd4 = ext_bytes::<4>(file, key, value)?,
+                    "unknown_0xda" => header.unknown_0xda = ext_bytes::<4>(file, key, value)?,
+                    "named_character_slots" => header.named_character_slots = ext_bytes::<32>(file, key, value)?,
+                    "scenario_kind" => header.scenario_kind = ext_u8(file, key, value)?,
+                    "carry_over" => header.carry_over = ext_bytes::<7>(file, key, value)?,
+                    "unknown_0x117" => header.unknown_0x117 = ext_bytes::<5>(file, key, value)?,
+                    "scenario_picture_index" => header.scenario_picture_index = ext_u8(file, key, value)?,
+                    "unknown_0x121" => header.unknown_0x121 = ext_bytes::<14>(file, key, value)?,
+                    "start_time" => header.start_time = ext_u32(file, key, value)?,
+                    "campaign_name" => *campaign_name = ext_string(file, key, value)?,
+                    "next_map" => *next_map = ext_string(file, key, value)?,
+                    other => return Err(one_error(format!("{file}: unknown ext.dtm field `{other}`"))),
+                }
+            }
+        }
+    }
+    if let Some(hero_ext) = &m.hero.ext {
+        if let Some(dtm) = hero_ext.get("dtm") {
+            let dtm = dtm.as_table().ok_or_else(|| one_error(format!("{file}: hero ext.dtm is not a table")))?;
+            for (key, value) in dtm {
+                match key.as_str() {
+                    "heroes" => {
+                        let arr = value.as_array().ok_or_else(|| one_error(format!("{file}: hero ext.dtm field `heroes` is not an array")))?;
+                        if arr.len() != m.hero.classes.len() {
+                            return Err(one_error(format!("{file}: hero ext.dtm `heroes` holds {} presets: {} offered classes", arr.len(), m.hero.classes.len())));
+                        }
+                        for (i, class) in m.hero.classes.iter().enumerate() {
+                            let k = CLASSES.iter().position(|c| c == class).ok_or_else(|| one_error(format!("{file}: hero class `{class}` is unknown")))?;
+                            header.heroes[k] = ext_hero_preset(file, &format!("heroes[{i}]"), &arr[i])?;
+                        }
+                    }
+                    other => return Err(one_error(format!("{file}: unknown hero ext.dtm field `{other}`"))),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The scenario of one map of the package.
 fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &str, map_id: &str, m: &MapFile) -> Result<Scenario, Report> {
     let mut r = Report::default();
@@ -650,9 +786,12 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         None => String::new(),
     };
     let title = text(&m.title)?;
+    let mut campaign_name = String::new();
+    let mut next_map = String::new();
+    apply_ext(file, m, &mut header, &mut campaign_name, &mut next_map)?;
     let event = Event {
         kind,
-        start_time,
+        start_time: header.start_time,
         once: 1,
         conditions,
         results: EventResults { picture: 201, ..EventResults::default() },
@@ -683,8 +822,8 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
             Some(d) => text(d)?,
             None => String::new(),
         },
-        campaign_name: String::new(),
-        next_map: String::new(),
+        campaign_name,
+        next_map,
         named_characters: named,
         scenario_picture: None,
     })

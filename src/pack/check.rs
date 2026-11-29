@@ -17,7 +17,7 @@ use super::refs::{valid_id, valid_package_id, DtKind, Ref};
 /// Directories a package may have at its top.
 const TOP_DIRS: [&str; 8] = ["texts", "units", "items", "maps", "dialogs", "triggers", "art", "scripts"];
 /// Files a package may have at its top.
-const TOP_FILES: [&str; 3] = ["package.toml", "README.md", "LICENSE"];
+const TOP_FILES: [&str; 4] = ["package.toml", "README.md", "LICENSE", "gaps.md"];
 
 /// The TrueType fonts Razdor ships (`data/fonts`): a text's character none of them draws needs a
 /// system font to show (`check_text_chars`).
@@ -49,6 +49,7 @@ pub fn check(pkg: &Package) -> Report {
     // Not ported yet (rzpack-import step 1): the playtest tests' checks (`tests/<name>.toml`).
     check_limits(pkg, &mut r);
     map_check::check_maps(pkg, &mut r);
+    check_ext(pkg, &mut r);
     check_scripts(pkg, &mut r);
     r
 }
@@ -128,6 +129,34 @@ fn check_limits(pkg: &Package, r: &mut Report) {
             format!("the package has {} items: {ITEM_LIMIT} at most", pkg.items.len()),
             "an event and a hero hold an item id in one byte, so a package's items are ids 200 to 255",
         );
+    }
+}
+
+/// Raw facts that the format does not hold yet (`ext.dtm`): a warning, never an error, and a
+/// note that the package comes from the importer.
+fn check_ext(pkg: &Package, r: &mut Report) {
+    for (id, entry) in &pkg.maps {
+        let Some(m) = &entry.spec else { continue };
+        for (what, ext) in [("map", &m.ext), ("hero", &m.hero.ext)] {
+            let Some(ext) = ext else { continue };
+            for key in ext.keys() {
+                if key == "dtm" {
+                    r.warning_hint(
+                        &entry.file,
+                        None,
+                        format!("map `{id}`, {what}: ext.dtm is used: the package comes from an import and it is not editable yet"),
+                        "the importer wrote this table; hand-editing it changes facts the format cannot hold yet",
+                    );
+                } else {
+                    r.warning_hint(
+                        &entry.file,
+                        None,
+                        format!("map `{id}`, {what}: the ext key `{key}` is not `dtm`: the format has only `dtm`"),
+                        "remove the key or rename it to dtm",
+                    );
+                }
+            }
+        }
     }
 }
 

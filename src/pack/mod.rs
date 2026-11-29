@@ -8,6 +8,7 @@ pub mod compile;
 pub mod content;
 pub mod diag;
 pub mod files;
+pub mod import_dtm;
 pub mod load;
 pub mod manifest;
 pub mod map;
@@ -20,6 +21,7 @@ pub mod texts;
 pub mod uses;
 pub mod triggers;
 pub mod vocab;
+pub mod write;
 
 pub use check::check;
 pub use diag::{Diagnostic, Report, Severity};

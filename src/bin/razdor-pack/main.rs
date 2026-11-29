@@ -34,6 +34,11 @@ const HELP: &str = "razdor-pack: content packages (.rzpack) for Razdor 2.0
                              write the dt: alias table of the install (RAZDOR_DT_DIR, or
                              the one Razdor finds) with Razdor's English names
                              (default data/pack/dt-aliases.toml)
+  razdor-pack import-dtm <file.DTm> <out-dir> [--id <map-id>]
+                             convert a .DTm scenario to a package folder (the header, the
+                             hero and the terrain, plus the raw facts in ext.dtm and the gaps
+                             in gaps.md); refuses an existing non-empty out-dir
+                             (default id: the file's stem, lowercased)
   --help                     this text
 
 Not built yet: render (pictures of a package).";
@@ -60,6 +65,7 @@ fn run(args: &[String]) -> Result<u8, String> {
         Some("check") => check(&args[1..]),
         Some("play") => play(&args[1..]),
         Some("gen-aliases") => gen_aliases(&args[1..]),
+        Some("import-dtm") => import_dtm(&args[1..]),
         Some("pack") => pack_cmd(&args[1..]),
         Some("info") => info_cmd(&args[1..]),
         Some("schema") => schema_cmd(&args[1..]),
@@ -142,6 +148,67 @@ fn play(args: &[String]) -> Result<u8, String> {
     }
     let status = cmd.status().map_err(|e| format!("cannot start razdor: {e}"))?;
     Ok(if status.success() { 0 } else { 1 })
+}
+
+/// `import-dtm <file.DTm> <out-dir> [--id <map-id>]`: a `.DTm` scenario → a package folder.
+fn import_dtm(args: &[String]) -> Result<u8, String> {
+    let mut id: Option<String> = None;
+    let mut positional: Vec<&str> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--id" => id = Some(it.next().ok_or("--id needs an id")?.clone()),
+            flag if flag.starts_with('-') => return Err(format!("unknown option `{flag}` for import-dtm")),
+            p => positional.push(p),
+        }
+    }
+    let [file, out_dir] = positional.as_slice() else {
+        return Err("import-dtm takes a .DTm file and an output folder".into());
+    };
+    let file = PathBuf::from(file);
+    let out_dir = PathBuf::from(out_dir);
+    let scenario = razdor::dt::dtm::Scenario::load(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let map_id = match id {
+        Some(id) => id,
+        None => {
+            let stem = file.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default();
+            let mut id = String::new();
+            for ch in stem.to_lowercase().chars() {
+                id.push(if ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' { ch } else { '-' });
+            }
+            if id.is_empty() {
+                return Err("the file's stem has no characters usable as a map id (use --id)".into());
+            }
+            id
+        }
+    };
+    // Refuse an existing non-empty output folder.
+    if out_dir.exists() {
+        if !out_dir.is_dir() {
+            return Err(format!("{} exists and is not a folder", out_dir.display()));
+        }
+        let mut entries = std::fs::read_dir(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+        if entries.next().is_some() {
+            return Err(format!("{} exists and is not empty", out_dir.display()));
+        }
+    }
+    let imported = razdor::pack::import_dtm::import(&scenario, &map_id, file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.display().to_string()).as_str())?;
+    for (path, bytes) in imported.files.iter() {
+        let out = out_dir.join(path);
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&out, bytes).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    }
+    // Gap counts by kind, and the gaps.md path.
+    let mut by_kind: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+    for g in &imported.gaps {
+        *by_kind.entry(g.kind).or_insert(0) += 1;
+    }
+    let kinds = by_kind.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ");
+    println!("imported {} -> {map_id}: {} gap(s) ({kinds})", file.display(), imported.gaps.len());
+    println!("gaps.md: {}", out_dir.join("gaps.md").display());
+    Ok(0)
 }
 
 /// `pack <folder> [-o out]`: the package checked and zipped (`pack::archive`).

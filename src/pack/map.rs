@@ -35,6 +35,9 @@ pub struct MapFile {
     #[serde(default)]
     pub point: Vec<Spanned<PointSpec>>,
     pub victory: Spanned<Victory>,
+    /// Raw facts that the format cannot hold yet (an `ext.dtm` table written by the importer).
+    #[serde(default)]
+    pub ext: Option<toml::Table>,
 }
 
 /// The hero's start: a cell, the classes the hero window offers, gold, mana and troops.
@@ -50,6 +53,9 @@ pub struct HeroSpec {
     pub mana: u32,
     #[serde(default)]
     pub troops: Vec<TroopSpec>,
+    /// Raw facts that the format cannot hold yet (an `ext.dtm` table written by the importer).
+    #[serde(default)]
+    pub ext: Option<toml::Table>,
 }
 
 /// A troop slot: a unit reference, its level as the game shows it (1 = first level) and count.
