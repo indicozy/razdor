@@ -13,7 +13,7 @@
 
 use crate::dt::dtm::{GameDate, Scenario, Surface};
 use crate::pack::aliases::{names as unit_names, resolve as unit_resolve};
-use crate::pack::compile::OBJECT_KINDS;
+use crate::pack::compile::{BUILDING_NAMES, DEFAULT_FOOTPRINTS, OBJECT_KINDS};
 use crate::pack::refs::DtKind;
 use crate::pack::terrain::{self};
 use crate::pack::Files;
@@ -101,11 +101,14 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
     let title = s.title.clone();
     let description = s.description.clone();
 
+    // The buildings: typed fields and the raw facts in `building.ext.dtm`.
+    let (buildings_toml, buildings_texts, mut building_gaps) = buildings(s)?;
+
     // The files.
     let mut files = Files::default();
     files.insert("package.toml", manifest(map_id, source_name));
-    files.insert("texts/ru.toml", texts(map_id, &title, &description));
-    files.insert(&format!("maps/{map_id}/map.toml"), map_toml(s, map_id, hero_cell, &classes, &troops, preset, (&start_date, start_time)));
+    files.insert("texts/ru.toml", texts(map_id, &title, &description, &buildings_texts));
+    files.insert(&format!("maps/{map_id}/map.toml"), map_toml(s, map_id, hero_cell, &classes, &troops, preset, (&start_date, start_time), &buildings_toml));
     let png = terrain::encode(&terrain::Terrain { width: w, height: h, cells: s.terrain.clone() }, &terrain::Palette::default());
     files.insert(&format!("maps/{map_id}/terrain.png"), png);
 
@@ -142,9 +145,7 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
             gaps.push(gap("dropped", format!("objects[{i}]"), format!("cell ({}, {}), class {}: no object kind carries it", o.x, o.y, o.class)));
         }
     }
-    if !s.buildings.is_empty() {
-        gaps.push(gap("dropped", "buildings", format!("{} buildings are not converted yet (slice 2)", s.buildings.len())));
-    }
+    gaps.append(&mut building_gaps);
     if !s.armies.is_empty() {
         gaps.push(gap("dropped", "armies", format!("{} armies are not converted yet (slice 2)", s.armies.len())));
     }
@@ -180,6 +181,240 @@ fn unit_alias(unit: u8) -> Option<&'static str> {
     unit_names(DtKind::Unit).find(|name| unit_resolve(DtKind::Unit, name) == Some(unit as u32))
 }
 
+
+/// The buildings: typed `[[building]]` blocks and the `building.<id>.*` texts.
+///
+/// Typed fields carry everything compile can produce from typed fields; the rest goes raw in a
+/// `building.ext.dtm` table, one only when it differs from what compile would produce. Every
+/// building keeps its scenario order (compile does not sort them). An unknown kind (no type
+/// carries it) is dropped with a gap.
+fn buildings(s: &Scenario) -> Result<(String, String, Vec<Gap>), String> {
+    let mut toml_out = String::new();
+    let mut texts_out = String::new();
+    let mut gaps = Vec::new();
+    let mut counters: std::collections::HashMap<&'static str, u32> = std::collections::HashMap::new();
+    for (i, b) in s.buildings.iter().enumerate() {
+        if b.kind >= 16 {
+            gaps.push(gap("dropped", format!("buildings[{i}]"), format!("cell ({}, {}), kind {}: no building type carries it", b.x, b.y, b.kind)));
+            continue;
+        }
+        let type_name = BUILDING_NAMES[b.kind as usize];
+        let counter = counters.entry(type_name).or_insert(0);
+        *counter += 1;
+        let id = format!("{type_name}-{}", counter);
+        // Faction 1..=4 (the engine's codes: player, ally, neighbour, enemy).
+        let faction = match b.faction {
+            1 => "player",
+            2 => "ally",
+            3 => "neighbour",
+            4 => "enemy",
+            _ => return Err(format!("building `{id}` (cell {}, {}): faction {} is unknown: use 1..=4 (player, ally, neighbour, enemy)", b.x, b.y, b.faction)),
+        };
+        // Typed garrison: non-empty slots, in order.
+        let mut garrison: Vec<(u8, u8, u8)> = Vec::new();
+        for t in b.garrison.iter().filter(|t| !t.is_empty()) {
+            let alias = unit_alias(t.unit).ok_or_else(|| format!("building `{id}`: garrison unit {0} has no alias in the dt: table: a unit id is not in it", t.unit))?;
+            let _ = alias;
+            garrison.push((t.unit, t.level, t.count));
+        }
+        // Typed recruit: non-empty slots, in order.
+        let mut recruit: Vec<(u8, u8, u8)> = Vec::new();
+        for slot in b.barracks.iter().filter(|slot| slot.unit != 0 || slot.start_count != 0 || slot.max_count != 0) {
+            let alias = unit_alias(slot.unit).ok_or_else(|| format!("building `{id}`: recruit unit {0} has no alias in the dt: table: a unit id is not in it", slot.unit))?;
+            let _ = alias;
+            recruit.push((slot.unit, slot.start_count, slot.max_count));
+        }
+        // Raw full arrays when the slots are not contiguous from slot 0: the typed lists
+        // keep only the non-empty slots, losing positions, so the whole array travels raw.
+        let slot_indices = |filled: Vec<usize>| -> bool { filled.iter().enumerate().all(|(i, &s)| s == i) };
+        let garrison_filled: Vec<usize> = b.garrison.iter().enumerate().filter(|(_, t)| !t.is_empty()).map(|(i, _)| i).collect();
+        let garrison_raw = if !garrison_filled.is_empty() && !slot_indices(garrison_filled) {
+            let arr = b.garrison.iter().map(|t| format!("{{ unit = {}, level = {}, count = {} }}", t.unit, t.level, t.count)).collect::<Vec<_>>().join(", ");
+            Some(format!("[{arr}]"))
+        } else {
+            None
+        };
+        let recruit_filled: Vec<usize> = b.barracks.iter().enumerate().filter(|(_, slot)| slot.unit != 0 || slot.start_count != 0 || slot.max_count != 0).map(|(i, _)| i).collect();
+        let barracks_raw = if !recruit_filled.is_empty() && !slot_indices(recruit_filled) {
+            let arr = b.barracks.iter().map(|slot| format!("{{ unit = {}, start_count = {}, max_count = {} }}", slot.unit, slot.start_count, slot.max_count)).collect::<Vec<_>>().join(", ");
+            Some(format!("[{arr}]"))
+        } else {
+            None
+        };
+        // Raw facts the typed fields cannot produce: one table per building, only when raw.
+        let default_footprint = DEFAULT_FOOTPRINTS[b.kind as usize];
+        let mut raw_entries: Vec<(String, String)> = Vec::new();
+        let mut raw_names: Vec<&str> = Vec::new();
+        let mut push_raw = |name: &'static str, value: String| {
+            raw_entries.push((name.to_string(), value));
+            raw_names.push(name);
+        };
+        if let Some(value) = garrison_raw {
+            push_raw("garrison", value);
+        }
+        if let Some(value) = barracks_raw {
+            push_raw("barracks", value);
+        }
+        if b.picture_variant != 0 {
+            push_raw("picture_variant", write::int(b.picture_variant as i64));
+        }
+        if b.picture_type != b.kind {
+            push_raw("picture_type", write::int(b.picture_type as i64));
+        }
+        if b.unknown_7 != 0 {
+            push_raw("unknown_7", write::int(b.unknown_7 as i64));
+        }
+        if b.event_slots.iter().any(|&v| v != 0) {
+            push_raw("event_slots", write::int_array(&b.event_slots.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if b.artifact_slots.iter().any(|&v| v != 0) {
+            push_raw("artifact_slots", write::int_array(&b.artifact_slots.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if b.unknown_286 != 0 {
+            push_raw("unknown_286", write::int(b.unknown_286 as i64));
+        }
+        if b.event_count != 0 {
+            push_raw("event_count", write::int(b.event_count as i64));
+        }
+        if b.unknown_291 != 0 {
+            push_raw("unknown_291", write::int(b.unknown_291 as i64));
+        }
+        let owner_army_default = if b.faction == 1 { 0 } else { 0xFF };
+        if b.owner_army != owner_army_default {
+            push_raw("owner_army", write::int(b.owner_army as i64));
+        }
+        if b.linked_building != 0 {
+            push_raw("linked_building", write::int(b.linked_building as i64));
+        }
+        let has_barracks_default = u8::from(!recruit.is_empty());
+        if b.has_barracks != has_barracks_default {
+            push_raw("has_barracks", write::int(b.has_barracks as i64));
+        }
+        if b.random_artifacts_for_sale != 0 {
+            push_raw("random_artifacts_for_sale", write::int(b.random_artifacts_for_sale as i64));
+        }
+        if b.stale_artifacts.iter().any(|&v| v != 0) {
+            push_raw("stale_artifacts", write::int_array(&b.stale_artifacts.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if b.unknown_302.iter().any(|&v| v != 0) {
+            push_raw("unknown_302", write::int_array(&b.unknown_302.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if b.spells_for_sale.iter().any(|&v| v != 0) {
+            push_raw("spells_for_sale", write::int_array(&b.spells_for_sale.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if b.garrison_extra_defence != 0 {
+            push_raw("garrison_extra_defence", write::int(b.garrison_extra_defence as i64));
+        }
+        if b.price_min != 0 {
+            push_raw("price_min", write::int(b.price_min as i64));
+        }
+        if b.price_max != 0 {
+            push_raw("price_max", write::int(b.price_max as i64));
+        }
+        let relations_default = s.header.relations[b.faction as usize - 1];
+        if b.relations != relations_default {
+            push_raw("relations", write::int_array(&b.relations.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if b.unknown_342.iter().any(|&v| v != 0) {
+            push_raw("unknown_342", write::int_array(&b.unknown_342.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if b.mana_per_day != 0 {
+            push_raw("mana_per_day", write::int(b.mana_per_day as i64));
+        }
+        if b.mana_max != 0 {
+            push_raw("mana_max", write::int(b.mana_max as i64));
+        }
+        if b.unknown_352 != 0 {
+            push_raw("unknown_352", write::int(b.unknown_352 as i64));
+        }
+        if b.start_for.iter().any(|&v| v != 0) {
+            push_raw("start_for", write::int_array(&b.start_for.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if b.recruit_all_types != 0 {
+            push_raw("recruit_all_types", write::int(b.recruit_all_types as i64));
+        }
+        if b.garrison_ai_only != 0 {
+            push_raw("garrison_ai_only", write::int(b.garrison_ai_only as i64));
+        }
+        if !b.owner_name.is_empty() {
+            push_raw("owner_name", write::string(&b.owner_name));
+        }
+
+        // Typed block.
+        let mut t = String::new();
+        t.push_str("[[building]]
+");
+        t.push_str(&write::line("id", &write::string(&id)));
+        t.push('\n');
+        t.push_str(&write::line("type", &write::string(type_name)));
+        t.push('\n');
+        let name_key = format!("building.{id}.name");
+        let desc_key = format!("building.{id}.description");
+        t.push_str(&write::line("name", &write::string(&name_key)));
+        t.push('\n');
+        if !b.description.is_empty() {
+            t.push_str(&write::line("description", &write::string(&desc_key)));
+            t.push('\n');
+        }
+        t.push_str(&write::line("cell", &format!("[{}, {}]", b.x, b.y)));
+        t.push('\n');
+        if (b.size_x as u32, b.size_y as u32) != default_footprint {
+            t.push_str(&write::line("size", &format!("[{}, {}]", b.size_x, b.size_y)));
+            t.push('\n');
+        }
+        t.push_str(&write::line("faction", &write::string(faction)));
+        t.push('\n');
+        t.push_str(&write::line("income", &write::int(b.gold_per_day as i64)));
+        t.push('\n');
+        let gold_max_default = b.gold_per_day.saturating_mul(4);
+        if b.gold_max != gold_max_default {
+            t.push_str(&write::line("gold_max", &write::int(b.gold_max as i64)));
+            t.push('\n');
+        }
+        if !garrison.is_empty() {
+            let mut clean: Vec<String> = Vec::new();
+            for (unit, level, count) in &garrison {
+                let alias = unit_alias(*unit).expect("alias checked above");
+                clean.push(format!("{{ unit = {}, level = {}, count = {} }}", write::string(&format!("dt:{alias}")), *level as i64 + 1, *count));
+            }
+            t.push_str(&write::line("garrison", &format!("[{}]", clean.join(", "))));
+            t.push('\n');
+        }
+        if !recruit.is_empty() {
+            let mut clean: Vec<String> = Vec::new();
+            for (unit, start, max) in &recruit {
+                let alias = unit_alias(*unit).expect("alias checked above");
+                clean.push(format!("{{ unit = {}, start = {}, max = {} }}", write::string(&format!("dt:{alias}")), *start, *max));
+            }
+            t.push_str(&write::line("recruit", &format!("[{}]", clean.join(", "))));
+            t.push('\n');
+        }
+        if !raw_entries.is_empty() {
+            t.push('\n');
+            t.push_str(&write::nested_table_header("building.ext.dtm"));
+            t.push('\n');
+            for (name, value) in &raw_entries {
+                t.push_str(&write::line(name, value));
+                t.push('\n');
+            }
+            gaps.push(gap("raw", format!("buildings[{i}]"), format!("kept raw, not editable yet: {}", raw_names.join(", "))));
+        }
+        toml_out.push('\n');
+        toml_out.push_str(&t);
+
+        // Texts.
+        texts_out.push_str(&write::nested_table_header(&format!("building.{id}")));
+        texts_out.push('\n');
+        texts_out.push_str(&write::line("name", &write::string(&b.name)));
+        texts_out.push('\n');
+        if !b.description.is_empty() {
+            texts_out.push_str(&write::line("description", &write::string(&b.description)));
+            texts_out.push('\n');
+        }
+    }
+    Ok((toml_out, texts_out, gaps))
+}
+
 /// `package.toml`: fixed key order, `<map_id>.title` as the manifest's title.
 fn manifest(map_id: &str, source_name: &str) -> String {
     let mut t = String::new();
@@ -198,8 +433,9 @@ fn manifest(map_id: &str, source_name: &str) -> String {
     t
 }
 
-/// `texts/ru.toml`: the map's title and description, as dotted keys under one table.
-fn texts(map_id: &str, title: &str, description: &str) -> String {
+/// `texts/ru.toml`: the map's title and description under one table, the buildings'
+/// names and descriptions in `[building.<id>]` tables.
+fn texts(map_id: &str, title: &str, description: &str, buildings_texts: &str) -> String {
     let mut t = String::new();
     t.push_str(&write::nested_table_header(map_id));
     t.push('\n');
@@ -207,11 +443,13 @@ fn texts(map_id: &str, title: &str, description: &str) -> String {
     t.push('\n');
     t.push_str(&write::line("description", &write::string(description)));
     t.push('\n');
+    t.push_str(buildings_texts);
     t
 }
 
 /// `maps/<id>/map.toml`: fixed key order, the hero's typed fields and the raw ext.
-fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], troops: &[(u8, u8, u8)], hero_preset: &crate::dt::dtm::HeroPreset, start: (&str, Option<u32>)) -> String {
+#[allow(clippy::too_many_arguments)]
+fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], troops: &[(u8, u8, u8)], hero_preset: &crate::dt::dtm::HeroPreset, start: (&str, Option<u32>), buildings_toml: &str) -> String {
     let (start_date, start_time) = start;
     let mut t = String::new();
     t.push_str(&write::line("title", &write::string(&format!("{map_id}.title"))));
@@ -332,6 +570,9 @@ fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], t
         t.push('\n');
     }
 
+    // The buildings: typed blocks in scenario order, each with a raw ext table only when raw.
+    t.push_str(buildings_toml);
+
     // The victory: a reach at the hero's cell, not converted yet.
     t.push('\n');
     t.push_str(&write::table_header("victory"));
@@ -425,6 +666,7 @@ mod tests {
     use crate::dt::dtm_dump::diff;
 
     /// A 50×50 scenario: varied terrain, three offered presets, every raw header field non-zero.
+    #[allow(clippy::field_reassign_with_default)]
     fn demo_scenario() -> Scenario {
         let mut terrain = vec![0u8; 50 * 50];
         for y in 0..50 {
@@ -509,11 +751,112 @@ mod tests {
             crate::dt::dtm::Point { x: 11, y: 4, id: 5, model: 9, serial: 13, event_slots: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11], priorities: [2, 3, 4, 5], active_duration: 17, radius: 0, event_count: 3, active: 0, unknown_41: fill_unknown_41(20) },
             crate::dt::dtm::Point { x: 28, y: 3, id: 3, model: 8, serial: 7, event_slots: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12], priorities: [3, 4, 5, 6], active_duration: 9, radius: 24, event_count: 1, active: 1, unknown_41: fill_unknown_41(40) },
         ];
+        // Five buildings: a town (garrison and recruits), a castle (income and a non-default
+        // gold_max), a village (a non-default size), a bridge on deep water, and a tavern
+        // carrying every raw field non-zero. Typed fields are written; the rest is raw.
+        let mut town = crate::dt::dtm::Building::default();
+        town.x = 48;
+        town.y = 48;
+        town.kind = 1; // town
+        town.picture_type = 1;
+        town.size_x = 9;
+        town.size_y = 9;
+        town.faction = 1;
+        town.gold_per_day = 0;
+        town.gold_max = 0;
+        town.has_barracks = 1;
+        town.owner_army = 0;
+        town.garrison[0] = crate::dt::dtm::Troop { unit: 12, level: 2, count: 4 };
+        town.garrison[3] = crate::dt::dtm::Troop { unit: 14, level: 1, count: 2 };
+        town.barracks[1] = crate::dt::dtm::RecruitSlot { unit: 4, start_count: 4, max_count: 8 };
+        town.barracks[5] = crate::dt::dtm::RecruitSlot { unit: 13, start_count: 2, max_count: 6 };
+        town.name = "Старый Торг".into();
+        town.description = "Город где торговали.".into();
+        town.relations = [3, 1, 0, -3];
+
+        let mut castle = crate::dt::dtm::Building::default();
+        castle.x = 44;
+        castle.y = 14;
+        castle.kind = 3; // castle
+        castle.picture_type = 3;
+        castle.size_x = 4;
+        castle.size_y = 4;
+        castle.faction = 1;
+        castle.gold_per_day = 40;
+        castle.gold_max = 200;
+        castle.owner_army = 0;
+        castle.garrison[0] = crate::dt::dtm::Troop { unit: 15, level: 1, count: 6 };
+        castle.relations = [3, 1, 0, -3];
+        castle.name = "Каменный замок".into();
+
+        let mut village = crate::dt::dtm::Building::default();
+        village.x = 44;
+        village.y = 26;
+        village.kind = 2; // village
+        village.picture_type = 2;
+        village.size_x = 2;
+        village.size_y = 3;
+        village.faction = 2;
+        village.gold_per_day = 5;
+        village.gold_max = 20;
+        village.owner_army = 0xFF;
+        village.relations = [1, 2, 1, -2];
+        village.name = "Деревня".into();
+
+        let mut bridge = crate::dt::dtm::Building::default();
+        bridge.x = 29;
+        bridge.y = 17;
+        bridge.kind = 13; // stone_bridge
+        bridge.picture_type = 13;
+        bridge.size_x = 1;
+        bridge.size_y = 1;
+        bridge.faction = 1;
+        bridge.owner_army = 0;
+        bridge.relations = [3, 1, 0, -3];
+        bridge.name = "Каменный мост".into();
+
+        let mut tavern = crate::dt::dtm::Building::default();
+        tavern.x = 47;
+        tavern.y = 7;
+        tavern.kind = 5; // tavern
+        tavern.picture_type = 4;
+        tavern.size_x = 2;
+        tavern.size_y = 2;
+        tavern.picture_variant = 3;
+        tavern.unknown_7 = 2;
+        tavern.event_slots[0] = 5;
+        tavern.artifact_slots[0] = 42;
+        tavern.unknown_286 = 9;
+        tavern.event_count = 1;
+        tavern.unknown_291 = 3;
+        tavern.owner_army = 2;
+        tavern.linked_building = 2;
+        tavern.has_barracks = 1;
+        tavern.random_artifacts_for_sale = 2;
+        tavern.stale_artifacts[0] = 7;
+        tavern.unknown_302[0] = 1;
+        tavern.spells_for_sale[0] = 9;
+        tavern.garrison_extra_defence = 4;
+        tavern.price_min = 10;
+        tavern.price_max = 20;
+        tavern.faction = 4;
+        tavern.relations = [2, 2, 2, 2];
+        tavern.unknown_342[0] = 5;
+        tavern.mana_per_day = 5;
+        tavern.mana_max = 12;
+        tavern.unknown_352 = 6;
+        tavern.start_for[0] = 1;
+        tavern.recruit_all_types = 1;
+        tavern.garrison_ai_only = 1;
+        tavern.owner_name = "Владелец".into();
+        tavern.name = "Таверна".into();
+        tavern.description = "Таверна у дороги.".into();
+
         let mut scenario = Scenario {
             header,
             terrain,
             objects,
-            buildings: Vec::new(),
+            buildings: vec![town, castle, village, bridge, tavern],
             armies: Vec::new(),
             points,
             events: vec![crate::dt::dtm::Event { kind: 1, archetype: 1, ..Default::default() }],
@@ -558,7 +901,7 @@ mod tests {
         // The victory is a reach at the hero's cell (step 8): compile adds one extra point at
         // that cell, after the scenario's own points — skip exactly that one.
         let victory_point = format!("points[{}]", scenario.points.len());
-        let skip = ["buildings", "armies", "events", "named_characters", "scenario_picture", "header.victory_event", "header.defeat_event", victory_point.as_str()];
+        let skip = ["armies", "events", "named_characters", "scenario_picture", "header.victory_event", "header.defeat_event", victory_point.as_str()];
         let diff = diff(&scenario, &c.scenario, &skip);
         assert!(diff.is_empty(), "the round trip differs: {diff:?}");
     }
@@ -618,7 +961,38 @@ mod tests {
         assert_eq!(map.matches("[[object]]").count(), 6, "{map}");
     }
 
+    #[test]
+    fn an_unknown_building_kind_is_dropped_with_a_gap() {
+        let mut scenario = demo_scenario();
+        scenario.buildings.push(crate::dt::dtm::Building { x: 44, y: 44, kind: 16, picture_type: 16, ..Default::default() });
+        let imported = super::import(&scenario, "demo", "demo.DTm").expect("import");
+        let drops: Vec<&Gap> = imported.gaps.iter().filter(|g| g.kind == "dropped" && g.path == "buildings[5]").collect();
+        assert_eq!(drops.len(), 1, "{:?}", imports_gaps_kinds(&imported));
+        assert!(drops[0].note.contains("(44, 44)") && drops[0].note.contains("kind 16"), "{}", drops[0].note);
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        assert_eq!(map.matches("[[building]]").count(), 5, "{map}");
+        assert!(!map.contains("kind = 16"), "{map}");
+        // The package still compiles and passes the check (the dropped building is gone).
+        let pkg = crate::pack::load::Package::parse(imported.files.clone()).0;
+        let report = check::check(&pkg);
+        assert!(!report.has_errors(), "{}", report.to_text());
+    }
+
     fn imports_gaps_kinds(imported: &Imported) -> Vec<&'static str> { imported.gaps.iter().map(|g| g.kind).collect() }
+
+    #[test]
+    fn a_contiguous_building_writes_no_raw_garrison_or_barracks() {
+        let imported = super::import(&demo_scenario(), "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        let buildings = v["building"].as_array().expect("buildings");
+        let castle = &buildings[1];
+        if let Some(dtm) = castle.get("ext").and_then(|e| e.get("dtm")) {
+            assert!(dtm.get("garrison").is_none() && dtm.get("barracks").is_none(), "{dtm}");
+        }
+        let town_dtm = buildings[0].get("ext").and_then(|e| e.get("dtm")).expect("town keeps its raw ext");
+        assert!(town_dtm.get("garrison").is_some() && town_dtm.get("barracks").is_some(), "{town_dtm}");
+    }
 
     #[test]
     fn gaps_markdown_groups_by_kind_with_counts() {

@@ -880,6 +880,30 @@ examples/packs/pepelnaya-marka --map siege-test --trace --seed 1`.
 
 ## Imported maps (`ext.dtm`)
 
-A map imported from a `.DTm` scenario carries the facts the format cannot hold yet in an `[ext.dtm]` table at the top of `maps/<id>/map.toml` (and `[hero.ext.dtm]` in the hero): the header's raw fields (an optional `start_time` — the exact u32 minutes — only when the start is not at midnight — plus `generator_seed`, `unknown_0x34`, `victory_event`, `defeat_event`, `unknown_0xd4`, `unknown_0xda`, `named_character_slots`, `scenario_kind`, `carry_over`, `unknown_0x117`, `scenario_picture_index`, `unknown_0x121`), the scenario's strings (`campaign_name`, `next_map`), and — in the hero's table — `heroes`, one full preset per offered class in the `classes` order. An `ext` key other than `dtm` is a warning (the format has only `dtm`), and `ext.dtm` itself is a warning (the package comes from an import and is not editable yet), never an error; the importer writes it, not a hand edit. `compile` applies the table back onto the header and hero presets by field name, and an unknown key, a missing value or a wrong type or range is a compile error.
+A map imported from a `.DTm` scenario carries the facts the format cannot hold yet in an `[ext.dtm]` table at the top of `maps/<id>/map.toml` (and `[hero.ext.dtm]` in the hero): the header's raw fields (an optional `start_time` — the exact u32 minutes — only when the start is not at midnight — plus `generator_seed`, `unknown_0x34`, `victory_event`, `defeat_event`, `unknown_0xd4`, `unknown_0xda`, `named_character_slots`, `scenario_kind`, `carry_over`, `unknown_0x117`, `scenario_picture_index`, `unknown_0x121`), the scenario's strings (`campaign_name`, `next_map`), and — in the hero's table — `heroes`, one full preset per offered class in the `classes` order. An `ext` key other than `dtm` is a warning (the format has only `dtm`), and `ext.dtm` itself is a warning (the package comes from an import and is not editable yet), never an error; the importer writes it, not a hand edit. `compile` applies the table back onto the header, hero presets and buildings by field name, and an unknown key, a missing value or a wrong type or range is a compile error.
 
-An import also writes a `gaps.md` at the package's top: one section per kind of gap the import left (`raw` — kept raw; `dropped` — not converted yet; `event` — one line per event, never its text; `victory` — the victory is a reach at the hero's cell, not the original's; `license` — the map author's rights are not known to the importer), with the path and a one-line note each. `gaps.md` is read and checked like any other top-level file; it is what distinguishes an import from a hand-written package.
+An import also writes a 
+
+A building imported from a `.DTm` scenario carries the facts the format cannot hold yet in an
+`[ext.dtm]` table **inside the `[[building]]`** (all of the building's typed keys — `id`, `type`,
+`name`, `description`, `cell`, `size`, `faction`, `income`, `gold_max`, `garrison`, `recruit` — are
+written typed; the ext table holds only the fields compile cannot produce from them): `picture_variant`,
+`picture_type`, `event_slots`, `artifact_slots`, `unknown_7`, `event_count`, `unknown_291`,
+`owner_army`, `linked_building`, `has_barracks` (when not implied by an empty `recruit`),
+`random_artifacts_for_sale`, `stale_artifacts`, `unknown_302`, `spells_for_sale`,
+`garrison_extra_defence`, `price_min`, `price_max`, `relations` (when not equal to the header's
+default for the building's faction), `unknown_342`, `mana_per_day`, `mana_max`, `unknown_352`,
+`start_for`, `recruit_all_types`, `garrison_ai_only`, `owner_name`, and — when the slots are not
+contiguous from slot 0 — a raw `garrison` or `barracks` array of all six slots (the typed
+`garrison`/`recruit` lists keep only the non-empty slots and would lose the positions). Every key is written only when
+its value differs from the value compile would produce from the typed keys — so an import of a
+building that compiles exactly writes no `ext.dtm` at all. `compile` applies it back onto the
+building after the typed fields, by field name; an unknown key or a wrong type or range is a
+compile error, and a building whose `ext` has fields is a check warning like the header's. An
+imported building id is a `<type>-<n>` (`town-1`, `stone_bridge-2`, …) in scenario order — the
+scenario's own numbering is kept as text keys `building.<id>.name` / `building.<id>.description`,
+so a building's typed id and the text key never disagree with the scenario's position. Buildings are
+kept in scenario order (compile does not sort them); a building whose kind has no format type
+(kind 16 and above) is dropped with a gap.
+
+`gaps.md` at the package's top: one section per kind of gap the import left (`raw` — kept raw; `dropped` — not converted yet; `event` — one line per event, never its text; `victory` — the victory is a reach at the hero's cell, not the original's; `license` — the map author's rights are not known to the importer), with the path and a one-line note each. `gaps.md` is read and checked like any other top-level file; it is what distinguishes an import from a hand-written package.

@@ -147,6 +147,11 @@ fn check_ext(pkg: &Package, r: &mut Report) {
                 warn_ext_dtm(&entry.file, id, "point", ext, r);
             }
         }
+        for b in &m.building {
+            if let Some(ext) = &b.get_ref().ext {
+                warn_ext_dtm(&entry.file, id, "building", ext, r);
+            }
+        }
     }
 }
 

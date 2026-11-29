@@ -121,6 +121,9 @@ pub struct BuildingSpec {
     /// Units the building can recruit: the stock at the start and the most it holds.
     #[serde(default)]
     pub recruit: Vec<RecruitSpec>,
+    /// Raw facts that the format cannot hold yet (an `ext.dtm` table written by the importer).
+    #[serde(default)]
+    pub ext: Option<toml::Table>,
 }
 
 /// A recruit slot of a building.

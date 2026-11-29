@@ -643,6 +643,111 @@ fn apply_point_ext(file: &str, p: &mut Point, ext: &toml::Table, key: &str) -> R
     Ok(())
 }
 
+
+/// One signed i8 array (`[-3, 1, 0, 2]`) of a fixed size.
+fn ext_i8_array<const N: usize>(file: &str, key: &str, value: &toml::Value) -> Result<[i8; N], Report> {
+    let arr = value.as_array().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not an array of {N} integers")))?;
+    if arr.len() != N {
+        return Err(one_error(format!("{file}: ext.dtm field `{key}` holds {} values: {N} expected", arr.len())));
+    }
+    let mut out = [0i8; N];
+    for (i, v) in arr.iter().enumerate() {
+        out[i] = ext_int(file, key, v, -128, 127)? as i8;
+    }
+    Ok(out)
+}
+
+/// A building's raw facts (`building.ext.dtm`): applied after the typed fields, by field name.
+/// Every field the typed spec cannot produce is raw; an unknown key is a compile error.
+fn apply_building_ext(file: &str, b: &mut Building, ext: &toml::Table, key: &str) -> Result<(), Report> {
+    let Some(dtm) = ext.get("dtm") else {
+        return Ok(());
+    };
+    let dtm = dtm.as_table().ok_or_else(|| one_error(format!("{file}: {key}: ext.dtm is not a table")))?;
+    for (k, v) in dtm {
+        let label = format!("{key}.{k}");
+        match k.as_str() {
+            "picture_variant" => b.picture_variant = ext_u8(file, &label, v)?,
+            "picture_type" => b.picture_type = ext_u8(file, &label, v)?,
+            "unknown_7" => b.unknown_7 = ext_u8(file, &label, v)?,
+            "event_slots" => b.event_slots = ext_u16_array::<64>(file, &label, v)?,
+            "artifact_slots" => b.artifact_slots = ext_u16_array::<64>(file, &label, v)?,
+            "unknown_286" => b.unknown_286 = ext_u16(file, &label, v)?,
+            "event_count" => b.event_count = ext_u8(file, &label, v)?,
+            "unknown_291" => b.unknown_291 = ext_u8(file, &label, v)?,
+            "owner_army" => b.owner_army = ext_u8(file, &label, v)?,
+            "linked_building" => b.linked_building = ext_u8(file, &label, v)?,
+            "has_barracks" => b.has_barracks = ext_u8(file, &label, v)?,
+            "random_artifacts_for_sale" => b.random_artifacts_for_sale = ext_u8(file, &label, v)?,
+            "stale_artifacts" => b.stale_artifacts = ext_bytes::<6>(file, &label, v)?,
+            "unknown_302" => b.unknown_302 = ext_bytes::<6>(file, &label, v)?,
+            "spells_for_sale" => b.spells_for_sale = ext_bytes::<6>(file, &label, v)?,
+            "garrison_extra_defence" => b.garrison_extra_defence = ext_u8(file, &label, v)?,
+            "price_min" => b.price_min = ext_u16(file, &label, v)?,
+            "price_max" => b.price_max = ext_u16(file, &label, v)?,
+            "relations" => b.relations = ext_i8_array::<4>(file, &label, v)?,
+            "unknown_342" => b.unknown_342 = ext_bytes::<8>(file, &label, v)?,
+            "mana_per_day" => b.mana_per_day = ext_u8(file, &label, v)?,
+            "mana_max" => b.mana_max = ext_u8(file, &label, v)?,
+            "unknown_352" => b.unknown_352 = ext_u8(file, &label, v)?,
+            "start_for" => b.start_for = ext_bytes::<3>(file, &label, v)?,
+            "recruit_all_types" => b.recruit_all_types = ext_u8(file, &label, v)?,
+            "garrison_ai_only" => b.garrison_ai_only = ext_u8(file, &label, v)?,
+            "owner_name" => b.owner_name = ext_string(file, &label, v)?,
+            "garrison" => {
+                b.garrison = ext_troop_slots(file, &label, v)?;
+            }
+            "barracks" => {
+                b.barracks = ext_recruit_slots(file, &label, v)?;
+            }
+            other => return Err(one_error(format!("{file}: {key}: unknown ext.dtm field `{other}`"))),
+        }
+    }
+    Ok(())
+}
+
+/// A raw `garrison` array: exactly 6 slots, each an inline table of the troop's fields.
+fn ext_troop_slots(file: &str, key: &str, value: &toml::Value) -> Result<[Troop; TROOP_SLOTS], Report> {
+    let arr = value.as_array().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not an array")))?;
+    if arr.len() != TROOP_SLOTS {
+        return Err(one_error(format!("{file}: ext.dtm field `{key}` holds {} slots: {TROOP_SLOTS} expected", arr.len())));
+    }
+    let mut out = [Troop::default(); TROOP_SLOTS];
+    for (i, slot) in arr.iter().enumerate() {
+        let slot = slot.as_table().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}[{i}]` is not a table")))?;
+        for (k, v) in slot {
+            match k.as_str() {
+                "unit" => out[i].unit = ext_u8(file, &format!("{key}[{i}].unit"), v)?,
+                "level" => out[i].level = ext_u8(file, &format!("{key}[{i}].level"), v)?,
+                "count" => out[i].count = ext_u8(file, &format!("{key}[{i}].count"), v)?,
+                other => return Err(one_error(format!("{file}: ext.dtm field `{key}[{i}]` has an unknown field `{other}`"))),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A raw `barracks` array: exactly 6 slots, each an inline table of the recruit slot's fields.
+fn ext_recruit_slots(file: &str, key: &str, value: &toml::Value) -> Result<[RecruitSlot; TROOP_SLOTS], Report> {
+    let arr = value.as_array().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not an array")))?;
+    if arr.len() != TROOP_SLOTS {
+        return Err(one_error(format!("{file}: ext.dtm field `{key}` holds {} slots: {TROOP_SLOTS} expected", arr.len())));
+    }
+    let mut out = [RecruitSlot::default(); TROOP_SLOTS];
+    for (i, slot) in arr.iter().enumerate() {
+        let slot = slot.as_table().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}[{i}]` is not a table")))?;
+        for (k, v) in slot {
+            match k.as_str() {
+                "unit" => out[i].unit = ext_u8(file, &format!("{key}[{i}].unit"), v)?,
+                "start_count" => out[i].start_count = ext_u8(file, &format!("{key}[{i}].start_count"), v)?,
+                "max_count" => out[i].max_count = ext_u8(file, &format!("{key}[{i}].max_count"), v)?,
+                other => return Err(one_error(format!("{file}: ext.dtm field `{key}[{i}]` has an unknown field `{other}`"))),
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The scenario of one map of the package.
 fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &str, map_id: &str, m: &MapFile) -> Result<Scenario, Report> {
     let mut r = Report::default();
@@ -688,7 +793,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
     objects.sort_by_key(|o| (o.y, o.x));
 
     let mut buildings: Vec<Building> = Vec::new();
-    for b in &m.building {
+    for (i, b) in m.building.iter().enumerate() {
         let b: &BuildingSpec = b.get_ref();
         let faction = faction_code(&b.faction).ok_or_else(|| one_error(format!("{file}: building `{}`: faction `{}`", b.id, b.faction)))?;
         let kind = building_code(&b.kind).ok_or_else(|| one_error(format!("{file}: building `{}`: type `{}`", b.id, b.kind)))?;
@@ -723,6 +828,11 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
             },
             ..Building::default()
         });
+        let mut building = buildings.pop().expect("building just pushed");
+        if let Some(ext) = &b.ext {
+            apply_building_ext(file, &mut building, ext, &format!("building[{i}]"))?;
+        }
+        buildings.push(building);
     }
 
     let mut armies: Vec<Army> = Vec::new();
