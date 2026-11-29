@@ -509,6 +509,18 @@ fn ext_bytes<const N: usize>(file: &str, key: &str, value: &toml::Value) -> Resu
     Ok(out)
 }
 
+fn ext_u16_array<const N: usize>(file: &str, key: &str, value: &toml::Value) -> Result<[u16; N], Report> {
+    let arr = value.as_array().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not an array of {N} integers")))?;
+    if arr.len() != N {
+        return Err(one_error(format!("{file}: ext.dtm field `{key}` holds {} values: {N} expected", arr.len())));
+    }
+    let mut out = [0u16; N];
+    for (i, v) in arr.iter().enumerate() {
+        out[i] = ext_int(file, key, v, 0, 65535)? as u16;
+    }
+    Ok(out)
+}
+
 /// One hero preset of the `hero.ext.dtm` `heroes` array: the whole `HeroPreset`.
 fn ext_hero_preset(file: &str, key: &str, value: &toml::Value) -> Result<HeroPreset, Report> {
     let table = value.as_table().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not a table")))?;
@@ -603,6 +615,29 @@ fn apply_ext(file: &str, m: &MapFile, header: &mut Header, campaign_name: &mut S
                     other => return Err(one_error(format!("{file}: unknown hero ext.dtm field `{other}`"))),
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// A point's raw facts (`point.ext.dtm`): applied after the typed fields, by field name.
+/// Every field except the raw ones is in the typed spec; unknown key = compile error.
+fn apply_point_ext(file: &str, p: &mut Point, ext: &toml::Table, key: &str) -> Result<(), Report> {
+    let Some(dtm) = ext.get("dtm") else {
+        return Ok(());
+    };
+    let dtm = dtm.as_table().ok_or_else(|| one_error(format!("{file}: {key}: ext.dtm is not a table")))?;
+    for (k, v) in dtm {
+        match k.as_str() {
+            "id" => p.id = ext_u8(file, key, v)?,
+            "model" => p.model = ext_u8(file, key, v)?,
+            "serial" => p.serial = ext_u16(file, key, v)?,
+            "event_slots" => p.event_slots = ext_u16_array::<10>(file, key, v)?,
+            "priorities" => p.priorities = ext_u16_array::<4>(file, key, v)?,
+            "active_duration" => p.active_duration = ext_u16(file, key, v)?,
+            "event_count" => p.event_count = ext_u8(file, key, v)?,
+            "unknown_41" => p.unknown_41 = ext_bytes::<58>(file, key, v)?,
+            other => return Err(one_error(format!("{file}: {key}: unknown ext.dtm field `{other}`"))),
         }
     }
     Ok(())
@@ -735,7 +770,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
     let mut points: Vec<Point> = Vec::new();
     for (i, p) in m.point.iter().enumerate() {
         let p = p.get_ref();
-        points.push(Point {
+        let mut point = Point {
             x: p.cell[0] as u16,
             y: p.cell[1] as u16,
             id: (i + 1) as u8,
@@ -743,7 +778,11 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
             radius: p.radius,
             active: u8::from(p.active),
             ..Point::default()
-        });
+        };
+        if let Some(ext) = &p.ext {
+            apply_point_ext(file, &mut point, ext, &format!("point[{i}]"))?;
+        }
+        points.push(point);
     }
 
     // The victory: one event, scanned globally (its conditions), or local at a point (reach).

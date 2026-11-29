@@ -6,11 +6,14 @@
 //!
 //! What this slice converts: the terrain picture, the start date, the relations, the hero
 //! (typed fields from the first offered preset, the rest raw in `ext.dtm`), the title and
-//! description (text keys), and the victory (`reach` at the hero's cell, not converted yet).
-//! Everything else is raw (`ext.dtm`) or dropped (`gaps.md`).
+//! description (text keys), the objects (typed `kind` and `cell`, `sprite` only when it
+//! differs from the kind's default; an unknown class is dropped), the points (typed `cell`,
+//! `radius` and `active`, the rest raw in `point.ext.dtm`), and the victory (`reach` at the
+//! hero's cell, not converted yet). Everything else is raw (`ext.dtm`) or dropped (`gaps.md`).
 
 use crate::dt::dtm::{GameDate, Scenario, Surface};
 use crate::pack::aliases::{names as unit_names, resolve as unit_resolve};
+use crate::pack::compile::OBJECT_KINDS;
 use crate::pack::refs::DtKind;
 use crate::pack::terrain::{self};
 use crate::pack::Files;
@@ -134,8 +137,10 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
     }
 
     // The dropped sections.
-    if !s.objects.is_empty() {
-        gaps.push(gap("dropped", "objects", format!("{} objects are not converted yet (slice 2)", s.objects.len())));
+    for (i, o) in s.objects.iter().enumerate() {
+        if object_kind(o.class).is_none() {
+            gaps.push(gap("dropped", format!("objects[{i}]"), format!("cell ({}, {}), class {}: no object kind carries it", o.x, o.y, o.class)));
+        }
     }
     if !s.buildings.is_empty() {
         gaps.push(gap("dropped", "buildings", format!("{} buildings are not converted yet (slice 2)", s.buildings.len())));
@@ -143,8 +148,10 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
     if !s.armies.is_empty() {
         gaps.push(gap("dropped", "armies", format!("{} armies are not converted yet (slice 2)", s.armies.len())));
     }
-    if !s.points.is_empty() {
-        gaps.push(gap("dropped", "points", format!("{} points are not converted yet (slice 2)", s.points.len())));
+
+    // One raw gap per point, listing the fields kept raw.
+    for (i, _p) in s.points.iter().enumerate() {
+        gaps.push(gap("raw", format!("points[{i}]"), "kept raw, not editable yet: id, model, serial, event_slots, priorities, active_duration, event_count, unknown_41"));
     }
     if s.scenario_picture.is_some() {
         gaps.push(gap("dropped", "scenario_picture", "the scenario picture is not converted yet (the package carries pictures only after the asset overlay, D5)"));
@@ -161,6 +168,11 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
     files.insert("gaps.md", gaps_markdown(&gaps));
 
     Ok(Imported { files, gaps })
+}
+
+/// The object kind of a `class`: the kind's name, its class and default sprite, or `None`.
+fn object_kind(class: u8) -> Option<(&'static str, u8, u8)> {
+    OBJECT_KINDS.iter().find(|k| k.1 == class).map(|k| (k.0, k.1, k.2))
 }
 
 /// The dt: alias of `unit` (the unit's Latin name), or `None` when the table has no entry.
@@ -273,6 +285,52 @@ fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], t
     let heroes_text = heroes.iter().map(|p| preset_value(p)).collect::<Vec<_>>().join(", ");
     t.push_str(&write::line("heroes", &format!("[{heroes_text}]")));
     t.push('\n');
+
+    // The objects: the kind, the cell, and the sprite only when it differs from the kind's.
+    for o in &s.objects {
+        let Some((kind, _, default_sprite)) = object_kind(o.class) else { continue };
+        t.push('\n');
+        t.push_str("[[object]]\n");
+        t.push_str(&write::line("kind", &write::string(kind)));
+        t.push('\n');
+        t.push_str(&write::line("cell", &format!("[{}, {}]", o.x, o.y)));
+        t.push('\n');
+        if o.sprite != default_sprite {
+            t.push_str(&write::line("sprite", &write::int(o.sprite as i64)));
+            t.push('\n');
+        }
+    }
+
+    // The points: the typed fields, and the raw facts in `point.ext.dtm`.
+    for p in &s.points {
+        t.push('\n');
+        t.push_str("[[point]]\n");
+        t.push_str(&write::line("cell", &format!("[{}, {}]", p.x, p.y)));
+        t.push('\n');
+        t.push_str(&write::line("radius", &write::int(p.radius as i64)));
+        t.push('\n');
+        t.push_str(&write::line("active", if p.active != 0 { "true" } else { "false" }));
+        t.push('\n');
+        t.push('\n');
+        t.push_str(&write::nested_table_header("point.ext.dtm"));
+        t.push('\n');
+        t.push_str(&write::line("id", &write::int(p.id as i64)));
+        t.push('\n');
+        t.push_str(&write::line("model", &write::int(p.model as i64)));
+        t.push('\n');
+        t.push_str(&write::line("serial", &write::int(p.serial as i64)));
+        t.push('\n');
+        t.push_str(&write::line("event_slots", &write::int_array(&p.event_slots.iter().map(|&v| v as i64).collect::<Vec<_>>())));
+        t.push('\n');
+        t.push_str(&write::line("priorities", &write::int_array(&p.priorities.iter().map(|&v| v as i64).collect::<Vec<_>>())));
+        t.push('\n');
+        t.push_str(&write::line("active_duration", &write::int(p.active_duration as i64)));
+        t.push('\n');
+        t.push_str(&write::line("event_count", &write::int(p.event_count as i64)));
+        t.push('\n');
+        t.push_str(&write::line("unknown_41", &write::int_array(&p.unknown_41.iter().map(|&v| v as i64).collect::<Vec<_>>())));
+        t.push('\n');
+    }
 
     // The victory: a reach at the hero's cell, not converted yet.
     t.push('\n');
@@ -434,13 +492,30 @@ mod tests {
             scenario_picture_index: 3,
             unknown_0x121,
         };
+        // Objects, sorted by (y, x) as the engine sorts them: hills, mountains, thicket, trees,
+        // stones, dead_trees; the mountains and the trees carry a non-default sprite.
+        let objects = vec![
+            crate::dt::dtm::MapObject { x: 3, y: 3, sprite: 10, class: 1 },
+            crate::dt::dtm::MapObject { x: 10, y: 3, sprite: 12, class: 5 },
+            crate::dt::dtm::MapObject { x: 30, y: 3, sprite: 0, class: 11 },
+            crate::dt::dtm::MapObject { x: 3, y: 4, sprite: 3, class: 9 },
+            crate::dt::dtm::MapObject { x: 8, y: 5, sprite: 10, class: 8 },
+            crate::dt::dtm::MapObject { x: 20, y: 8, sprite: 108, class: 10 },
+        ];
+        // Three points with every raw field set non-zero.
+        let fill_unknown_41 = |base: u8| -> [u8; 58] { std::array::from_fn(|i| (base.wrapping_add(i as u8)).max(1)) };
+        let points = vec![
+            crate::dt::dtm::Point { x: 12, y: 3, id: 7, model: 8, serial: 42, event_slots: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], priorities: [1, 2, 3, 4], active_duration: 30, radius: 3, event_count: 2, active: 1, unknown_41: fill_unknown_41(1) },
+            crate::dt::dtm::Point { x: 11, y: 4, id: 5, model: 9, serial: 13, event_slots: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11], priorities: [2, 3, 4, 5], active_duration: 17, radius: 0, event_count: 3, active: 0, unknown_41: fill_unknown_41(20) },
+            crate::dt::dtm::Point { x: 28, y: 3, id: 3, model: 8, serial: 7, event_slots: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12], priorities: [3, 4, 5, 6], active_duration: 9, radius: 24, event_count: 1, active: 1, unknown_41: fill_unknown_41(40) },
+        ];
         let mut scenario = Scenario {
             header,
             terrain,
-            objects: Vec::new(),
+            objects,
             buildings: Vec::new(),
             armies: Vec::new(),
-            points: Vec::new(),
+            points,
             events: vec![crate::dt::dtm::Event { kind: 1, archetype: 1, ..Default::default() }],
             title: "The demo map".into(),
             description: "A demo scenario.".into(),
@@ -480,7 +555,10 @@ mod tests {
         let report = check::check(&pkg);
         assert!(!report.has_errors(), "{}", report.to_text());
         let c = compile_demo(&pkg).unwrap_or_else(|r| panic!("{}", r.to_text()));
-        let skip = ["objects", "buildings", "armies", "points", "events", "named_characters", "scenario_picture", "header.victory_event", "header.defeat_event"];
+        // The victory is a reach at the hero's cell (step 8): compile adds one extra point at
+        // that cell, after the scenario's own points — skip exactly that one.
+        let victory_point = format!("points[{}]", scenario.points.len());
+        let skip = ["buildings", "armies", "events", "named_characters", "scenario_picture", "header.victory_event", "header.defeat_event", victory_point.as_str()];
         let diff = diff(&scenario, &c.scenario, &skip);
         assert!(diff.is_empty(), "the round trip differs: {diff:?}");
     }
@@ -527,6 +605,20 @@ mod tests {
         assert!(!map.contains("start_time"), "{map}");
         assert!(!imported.gaps.iter().any(|g| g.path == "header.start_time"));
     }
+
+    #[test]
+    fn an_unknown_object_class_is_dropped_with_a_gap() {
+        let mut scenario = demo_scenario();
+        scenario.objects.push(crate::dt::dtm::MapObject { x: 44, y: 44, sprite: 1, class: 99 });
+        let imported = super::import(&scenario, "demo", "demo.DTm").expect("import");
+        let drops: Vec<&Gap> = imported.gaps.iter().filter(|g| g.kind == "dropped" && g.path == "objects[6]").collect();
+        assert_eq!(drops.len(), 1, "{:?}", imports_gaps_kinds(&imported));
+        assert!(drops[0].note.contains("(44, 44)") && drops[0].note.contains("class 99"), "{}", drops[0].note);
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        assert_eq!(map.matches("[[object]]").count(), 6, "{map}");
+    }
+
+    fn imports_gaps_kinds(imported: &Imported) -> Vec<&'static str> { imported.gaps.iter().map(|g| g.kind).collect() }
 
     #[test]
     fn gaps_markdown_groups_by_kind_with_counts() {

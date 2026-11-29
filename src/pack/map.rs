@@ -186,6 +186,9 @@ pub struct PointSpec {
     pub radius: u8,
     #[serde(default)]
     pub active: bool,
+    /// Raw facts that the format cannot hold yet (an `ext.dtm` table written by the importer).
+    #[serde(default)]
+    pub ext: Option<toml::Table>,
 }
 
 /// How the map is won. Defeat is the original's: the hero falls (his army is lost).

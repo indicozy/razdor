@@ -138,24 +138,35 @@ fn check_ext(pkg: &Package, r: &mut Report) {
     for (id, entry) in &pkg.maps {
         let Some(m) = &entry.spec else { continue };
         for (what, ext) in [("map", &m.ext), ("hero", &m.hero.ext)] {
-            let Some(ext) = ext else { continue };
-            for key in ext.keys() {
-                if key == "dtm" {
-                    r.warning_hint(
-                        &entry.file,
-                        None,
-                        format!("map `{id}`, {what}: ext.dtm is used: the package comes from an import and it is not editable yet"),
-                        "the importer wrote this table; hand-editing it changes facts the format cannot hold yet",
-                    );
-                } else {
-                    r.warning_hint(
-                        &entry.file,
-                        None,
-                        format!("map `{id}`, {what}: the ext key `{key}` is not `dtm`: the format has only `dtm`"),
-                        "remove the key or rename it to dtm",
-                    );
-                }
+            if let Some(ext) = ext {
+                warn_ext_dtm(&entry.file, id, what, ext, r);
             }
+        }
+        for p in &m.point {
+            if let Some(ext) = &p.get_ref().ext {
+                warn_ext_dtm(&entry.file, id, "point", ext, r);
+            }
+        }
+    }
+}
+
+/// One ext table's warning: an `ext.dtm` key says the package comes from the importer.
+fn warn_ext_dtm(file: &str, id: &str, what: &str, ext: &toml::Table, r: &mut Report) {
+    for key in ext.keys() {
+        if key == "dtm" {
+            r.warning_hint(
+                file,
+                None,
+                format!("map `{id}`, {what}: ext.dtm is used: the package comes from an import and it is not editable yet"),
+                "the importer wrote this table; hand-editing it changes facts the format cannot hold yet",
+            );
+        } else {
+            r.warning_hint(
+                file,
+                None,
+                format!("map `{id}`, {what}: the ext key `{key}` is not `dtm`: the format has only `dtm`"),
+                "remove the key or rename it to dtm",
+            );
         }
     }
 }
