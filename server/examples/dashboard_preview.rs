@@ -83,6 +83,9 @@ fn main() {
         first_day: day(first),
         first_version: if first < 21 { "1.5.1".into() } else { version.into() },
         is_new,
+        status: "not_solved".into(),
+        marked_day: None,
+        since_marked: 0,
     };
     let crashes = vec![
         crash("battle/ai.rs:412", "index out of bounds: the len is 3 but the index is 7", 41, 38, 35, "1.5.3", true),
@@ -94,6 +97,16 @@ fn main() {
         crash("ui/tooltip.rs:57", "range end index 12 out of range for slice of length 10", 4, 30, 25, "1.5.2", false),
         crash("net/cloud.rs:120", "timed out reading response body", 2, 22, 5, "1.5.0", false),
     ];
+    // Two admin marks: one group fixed since its mark (listed last, dimmed), one that came back.
+    let mut crashes = crashes;
+    let mut fixed = crashes.remove(7);
+    fixed.status = "resolved".into();
+    fixed.marked_day = Some(day(30));
+    crashes.push(fixed);
+    let back = &mut crashes[1];
+    back.status = "resolved".into();
+    back.marked_day = Some(day(25));
+    back.since_marked = 6;
 
     let fps = |gpu: &str, phone: &str, sessions: i64, median: f64, p99: f64| FpsRow {
         gpu: gpu.into(),

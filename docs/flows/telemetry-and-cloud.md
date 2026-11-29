@@ -39,7 +39,7 @@ strips `/api`, so the routes are `/v1/...` on the service) and listens on 127.0.
 | `GET /v1/bench`, `POST /v1/bench` | performance test reports (last 50) | account key |
 | `GET /v1/public/stats` | the site's counter: top maps of the last 7 days, the hardest maps (≥ 20 starts), top games; aggregates only, computed at most once an hour, CORS open | none |
 | `GET /healthz` | `ok` | none |
-| `GET /admin`, `POST /admin/login`, `POST /admin/unban` | the dashboard (password, cookie session): overview cards with week-over-week changes, health badges, charts with release marks (`?days=7\|30\|90`), sortable maps and FPS tables, crash groups with a "new" tag and crashes per 100 players; works on phones and in dark mode | password |
+| `GET /admin`, `POST /admin/login`, `POST /admin/unban`, `POST /admin/crash/status` | the dashboard (password, cookie session): overview cards with week-over-week changes, health badges, charts with release marks (`?days=7\|30\|90`), sortable maps and FPS tables, crash groups with a "new" tag and crashes per 100 players; works on phones and in dark mode. A crash group can be marked resolved or not solved: resolved groups are listed last, and their crashes received up to the mark are left out of the top counts and crashes per 100 players (a report that arrives after the mark counts again) | password |
 | `GET /admin/api/summary.json` | the dashboard's numbers as JSON (`?days=` as above) | admin token or session |
 
 Framed bodies (`razdor_wire::frame`): a `u32` length, a JSON header, the raw bytes.

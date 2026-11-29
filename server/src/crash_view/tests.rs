@@ -99,7 +99,7 @@ fn sample_item(platform: &str, phone: Option<&str>) -> CrashItem {
 #[test]
 fn render_escapes_player_text_and_marks_unknown_devices() {
     let item = sample_item("<script>p()</script>", Some("<b>Phone</b>"));
-    let html = render(LOC, MSG, &[Detail { item, report: None }], 1);
+    let html = render(LOC, MSG, &[Detail { item, report: None }], 1, None);
     assert!(!html.contains("<script>p()"));
     assert!(!html.contains("<b>Phone"));
     assert!(html.contains("&lt;b&gt;Phone&lt;/b&gt;"));
@@ -124,13 +124,25 @@ fn render_shows_settings_and_only_the_log_tail() {
         "has_save": false
     }))
     .expect("parses");
-    let html = render(LOC, MSG, &[Detail { item: sample_item("linux", None), report: Some(report) }], 1);
+    let html = render(LOC, MSG, &[Detail { item: sample_item("linux", None), report: Some(report) }], 1, None);
     assert!(html.contains("&lt;i&gt;high&lt;/i&gt;"));
     assert!(html.contains("&lt;tag&gt;"));
     assert!(html.contains("line 100"));
     assert!(html.contains("line 41\n"));
     assert!(!html.contains("line 40\n"));
     assert!(html.contains("Log tail (60 of 100 lines)"));
+}
+
+#[test]
+fn status_line_and_form_follow_the_mark() {
+    let open = render(LOC, MSG, &[], 0, None);
+    assert!(open.contains("Status: not solved"));
+    assert!(open.contains("action=\"/admin/crash/status\""));
+    assert!(open.contains("<input type=\"hidden\" name=\"back\" value=\"group\">"));
+    assert!(open.contains("<button>Mark resolved</button>"));
+    let marked = render(LOC, MSG, &[], 0, Some(100 * DAY + 5));
+    assert!(marked.contains(&format!("Status: resolved (marked {})", ymd(100))));
+    assert!(marked.contains("<button>Mark not solved</button>"));
 }
 
 #[test]
