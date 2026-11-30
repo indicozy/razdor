@@ -696,7 +696,8 @@ fn battle_list_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 /// `GET /v1/battles` (admin token): every battle, in `(received_at, id)` order, paged by keyset.
 /// Query: `after` (the previous page's `next`, `<received_at>:<id>`) or `since` (a battle id: the battles
 /// received after it; unknown id 404; not with `after`), `limit` (default 1000, 1..=5000),
-/// `game` (exact), `manual=1` (no autobattle tag), `pending=1` (no verdict, not quarantined).
+/// `game` (exact), `manual=1` (no autobattle tag), `pending=1` (no verdict, not quarantined),
+/// `verdict=<ok|suspicious|unverified>` (exact; another value is 400).
 pub async fn battles_list(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -715,6 +716,11 @@ pub async fn battles_list(
     };
     if q.contains_key("since") && q.contains_key("after") {
         return Err(ApiError::BadRequest("since and after cannot be used together".into()));
+    }
+    if let Some(kind) = q.get("verdict") {
+        if !matches!(kind.as_str(), "ok" | "suspicious" | "unverified") {
+            return Err(ApiError::BadRequest("verdict must be ok, suspicious or unverified".into()));
+        }
     }
     // The keyset start: `after` as given, or `since` (a battle id) looked up to its received_at.
     let cursor: Option<(i64, String)> = if let Some(since) = q.get("since") {
@@ -754,6 +760,11 @@ pub async fn battles_list(
     }
     if q.get("pending").map(String::as_str) == Some("1") {
         conds.push("verdict IS NULL AND quarantined = 0".into());
+    }
+    if let Some(kind) = q.get("verdict") {
+        // Checked above: ok, suspicious or unverified. Bound, never spliced into the SQL.
+        binds.push(SqlValue::Text(kind.clone()));
+        conds.push(format!("verdict = ?{}", binds.len()));
     }
     let where_sql = if conds.is_empty() { String::new() } else { format!("WHERE {}", conds.join(" AND ")) };
     binds.push(SqlValue::Integer(limit));

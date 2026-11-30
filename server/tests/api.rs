@@ -485,7 +485,9 @@ async fn the_battle_list_pages_filters_and_refuses_bad_input() {
     let next = page1["next"].as_str().expect("a cursor after a full page").to_string();
     let row = &page1["rows"][0];
     assert_eq!(row["verdict"], Value::Null);
-    assert_eq!(row["record_len"], json!(3));
+    // Rows with the same received_at (the test clock is fixed) are ordered by the random id, so any of the
+    // three records may come first: "one" and "two" are 3 bytes, "three" is 5.
+    assert!([json!(3), json!(5)].contains(&row["record_len"]));
     assert!(row["install_id"].is_string() && row["razdor"] == json!("1.5.4") && row["platform"].is_string());
     let second = call(&app, "GET", &format!("/v1/battles?limit=2&after={next}"), &token, vec![]).await.json();
     assert_eq!(second["rows"].as_array().map(Vec::len), Some(1));
@@ -1309,4 +1311,74 @@ async fn a_429_says_how_long_to_wait() {
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     // The minute window opened at NOW, so the honest wait is the whole minute.
     assert_eq!(refused.headers.get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()), Some("60"));
+}
+
+#[tokio::test]
+async fn an_unverified_verdict_is_listed_filtered_and_migrated_from_suspicious() {
+    let h = harness("verdict-unverified", Limits::default());
+    let app = router(h.st.clone());
+    let token = vec![("x-razdor-admin", TOKEN.to_string())];
+    let (a, b, c) = (install(31), install(32), install(33));
+    let mut ids = Vec::new();
+    for (id, record) in [(&a, &b"one"[..]), (&b, &b"two"[..]), (&c, &b"three"[..])] {
+        let r = call(&app, "POST", "/v1/battles", &[], battle_frame_tagged(id, 100, 200, record, "dt", json!([]))).await;
+        assert_eq!(r.status, StatusCode::OK);
+        ids.push(r.json()["id"].as_str().expect("an id").to_string());
+    }
+    let (first, second, third) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+
+    // unverified needs a reason, as suspicious does.
+    let bare = json!({ "schema": 1, "battle_id": first, "kind": "unverified" });
+    assert_eq!(call(&app, "POST", "/v1/verdicts", &token, bare.to_string().into_bytes()).await.status, StatusCode::BAD_REQUEST);
+    let verdicts = [("unverified", &first, "a mod's unit"), ("suspicious", &second, "turn 2 differs")];
+    for (kind, id, reason) in verdicts {
+        let v = json!({ "schema": 1, "battle_id": id, "kind": kind, "reason": reason });
+        assert_eq!(call(&app, "POST", "/v1/verdicts", &token, v.to_string().into_bytes()).await.status, StatusCode::OK);
+    }
+
+    let list = call(&app, "GET", "/v1/battles", &token, vec![]).await.json();
+    let verdict_of = |id: &str| -> Value {
+        list["rows"].as_array().unwrap().iter().find(|r| r["id"] == json!(id)).unwrap()["verdict"].clone()
+    };
+    assert_eq!(verdict_of(&first), json!("unverified"));
+    assert_eq!(verdict_of(&second), json!("suspicious"));
+    assert_eq!(verdict_of(&third), Value::Null);
+    let only = call(&app, "GET", "/v1/battles?verdict=unverified", &token, vec![]).await.json();
+    assert_eq!(only["rows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(only["rows"][0]["id"], json!(first));
+    assert_eq!(call(&app, "GET", "/v1/battles?verdict=maybe", &token, vec![]).await.status, StatusCode::BAD_REQUEST);
+    let pending = call(&app, "GET", "/v1/battles?pending=1", &token, vec![]).await.json();
+    assert_eq!(pending["rows"].as_array().map(Vec::len), Some(1));
+
+    // An old server stored the verifier's unverified as suspicious with the prefix: the startup migration
+    // moves it, leaves a real suspicious alone, and a second run changes nothing.
+    let old = first.clone();
+    h.st.stats
+        .call(move |c| {
+            c.execute(
+                "UPDATE battles SET verdict = 'suspicious', verdict_reason = 'unverified: a mod''s unit' WHERE id = ?1",
+                params![old],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("the old row");
+    for _ in 0..2 {
+        h.st.stats.call(|c| Ok(razdor_server::schema::migrate_stats(c)?)).await.expect("the migration");
+    }
+    let check = first.clone();
+    let row = h
+        .st
+        .stats
+        .read(move |c| {
+            Ok(c.query_row("SELECT verdict, verdict_reason FROM battles WHERE id = ?1", params![check], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?)
+        })
+        .await
+        .expect("the row");
+    assert_eq!(row, ("unverified".to_string(), "a mod's unit".to_string()));
+    let still = call(&app, "GET", "/v1/battles?verdict=suspicious", &token, vec![]).await.json();
+    assert_eq!(still["rows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(still["rows"][0]["id"], json!(second));
 }

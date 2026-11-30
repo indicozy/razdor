@@ -7,11 +7,15 @@ the server's `next` is null), fetches each one (`GET /v1/battles/{id}`: the meta
 framed), runs `razdor-verify` on it and posts the verdict (`POST /v1/verdicts`). Only `ok` battles go
 into training data.
 
-The server's verdict kinds are `ok` and `suspicious`. A `suspicious` verdict from the verifier is NOT
-posted unless `--post-suspicious` is given: by default the battle is printed (id and reason) and stays
-pending, for the owner to look at. A battle the verifier cannot replay (`unverified`: a mod's battle,
-«Максимум» on the enemy side) is posted as `suspicious` with a reason that starts with `unverified:`,
-so it leaves the pending queue and never reaches training data.
+The server's verdict kinds are `ok`, `suspicious` and `unverified`. A `suspicious` verdict from the verifier
+is NOT posted unless `--post-suspicious` is given: by default the battle is printed (id and reason) and
+stays pending, for the owner to look at. A battle the verifier cannot replay (`unverified`: a mod's battle,
+«Максимум» on the enemy side) is posted as `unverified` with its reason, so it leaves the pending queue
+and never reaches training data.
+
+The server must be deployed with the `unverified` kind before this script runs: an older server refuses
+it with 400 (it knows only `ok` and `suspicious`). The server's migration moves the older `suspicious`
+rows whose reason starts with `unverified:` to the `unverified` kind.
 
 Settings (environment): `RAZDOR_ADMIN_TOKEN` (the raw admin token, never in git), `RAZDOR_SERVER`
 (default https://razdor.indicozy.dev/api), `RAZDOR_VERIFY` (the verifier binary, default
@@ -47,7 +51,7 @@ def verdict_body(battle_id, verdict):
     if kind == "suspicious":
         return {"schema": SCHEMA, "battle_id": battle_id, "kind": "suspicious", "reason": reason or "no reason given"}
     if kind == "unverified":
-        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "suspicious", "reason": "unverified: " + reason}
+        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "unverified", "reason": reason or "no reason given"}
     return None
 
 
