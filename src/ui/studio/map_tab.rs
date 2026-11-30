@@ -46,12 +46,8 @@ use super::{commands, Viewer, WARNING_AMBER};
 use crate::ui::dt_art::DtArt;
 use super::canvas::{draw_map_layers, Cam, Overview};
 
-/// Zoom factor for one mouse wheel notch (Ctrl+wheel).
-const ZOOM_PER_NOTCH: f32 = 1.2;
-
-/// Points egui reports for one wheel notch (miniquad sends one line; egui 0.31 native
-/// `line_scroll_speed` is 40). Trackpads send fractions and zoom smoothly.
-const WHEEL_NOTCH: f32 = 40.0;
+/// Zoom factor for one mouse wheel notch (Ctrl+wheel): √2, about a GIMP / Photoshop zoom step.
+const ZOOM_PER_NOTCH: f32 = std::f32::consts::SQRT_2;
 
 /// The tools of the Map tab's bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -478,9 +474,9 @@ impl Viewer<'_> {
                 // Ctrl+wheel zooms; Space, the Hand tool, the middle and the right button pan.
                 let (ctrl, space, alt, shift) = ui.input(|i| (i.modifiers.command, i.key_down(egui::Key::Space), i.modifiers.alt, i.modifiers.shift));
                 if resp.hovered() {
-                    let scroll = ui.input(|i| i.raw_scroll_delta.y);
-                    if let (true, true, Some(p)) = (scroll != 0.0, ctrl, resp.hover_pos()) {
-                        cam.zoom_at(ZOOM_PER_NOTCH.powf(scroll / WHEEL_NOTCH), to_px(p));
+                    let notches = crate::ui::input::mouse_wheel().1;
+                    if let (true, Some(p)) = (ctrl && notches != 0.0, resp.hover_pos()) {
+                        cam.zoom_at(ZOOM_PER_NOTCH.powf(notches), to_px(p));
                     }
                 }
                 let panning = resp.dragged_by(PointerButton::Middle) || resp.dragged_by(PointerButton::Secondary) || ((space || tool == Tool::Hand) && resp.dragged_by(PointerButton::Primary));
@@ -1887,11 +1883,16 @@ fn scissor(clip: Option<mq::Rect>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{WHEEL_NOTCH, ZOOM_PER_NOTCH};
+    use super::ZOOM_PER_NOTCH;
 
     #[test]
     fn one_notch_zooms_by_the_notch_factor() {
-        assert!((ZOOM_PER_NOTCH.powf(40.0 / WHEEL_NOTCH) - 1.2).abs() < 1e-6);
-        assert!((ZOOM_PER_NOTCH.powf(-40.0 / WHEEL_NOTCH) - 1.0 / 1.2).abs() < 1e-6);
+        assert!((ZOOM_PER_NOTCH.powf(1.0) - std::f32::consts::SQRT_2).abs() < 1e-6);
+        assert!((ZOOM_PER_NOTCH.powf(-1.0) - 1.0 / std::f32::consts::SQRT_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn nine_notches_cover_the_canvas_zoom_range() {
+        assert!(ZOOM_PER_NOTCH.powi(9) >= super::super::canvas::ZOOM_MAX / super::super::canvas::ZOOM_MIN);
     }
 }
