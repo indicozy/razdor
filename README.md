@@ -6,7 +6,7 @@
 
 **Все права на оригинальный код и графику «Времён раздора» принадлежат их авторам — Николаю и Денису (Aterdux Entertainment).**
 
-**Сайт:** [indicozy.github.io/razdor](https://indicozy.github.io/razdor/) · **Трейлер:** [youtu.be/kHvM7Yv-2_4](https://youtu.be/kHvM7Yv-2_4)
+**Сайт:** [indicozy.github.io/razdor](https://indicozy.github.io/razdor/) · **itch.io:** [indicozy.itch.io/razdor](https://indicozy.itch.io/razdor) · **Трейлер:** [youtu.be/kHvM7Yv-2_4](https://youtu.be/kHvM7Yv-2_4)
 
 ```sh
 cargo run --release
