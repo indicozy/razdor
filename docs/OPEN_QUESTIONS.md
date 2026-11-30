@@ -8,6 +8,25 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
 
 ## Open
 
+- **Imported packages (`razdor-pack import-dtm`): calls made while the owner slept** (2026-11-30, branch
+  `rzpack-import-2026-11-30`). Each needs the owner's yes or no:
+  1. *License.* Format 1 accepts only `license = "MIT"`, so every imported package says MIT, although a converted map
+     belongs to its author. Needs a format value such as "the original author's" before imported maps are shared.
+  2. *Check downgrade.* For an imported map, `razdor-pack check` reports the placement rules the originals break (a tree
+     on water, an empty army, a recruit over its max) as warnings instead of errors (`map_check::err_or_warn`).
+  3. *Raw fields.* Fields format 1 cannot hold are kept in `ext.dtm` tables and compile applies them; the Studio will show
+     them read-only. Format 1's only change is that `ext` is allowed on these records.
+  4. *Raw events.* Every event is kept raw in `maps/<id>/events.dtm.toml` (texts in `texts/ru.toml`) instead of being
+     dropped, and `[victory] kind = "dtm"` names the raw victory event. Converting them into triggers is later work.
+  5. *Pictures.* The scenario picture and events' custom pictures are dropped (listed in `gaps.md`) until the asset
+     overlay (decision D5) can carry them.
+  To settle: the owner's answers; then move this entry to Settled.
+
+- **Imported maps: does object order change how a map is drawn?** (2026-11-30). `pack::compile` sorts objects by cell, so a
+  converted map can list its objects in another order than the original. The 30-day play test shows the rules do not care
+  (65 of 65 maps keep the same game-state fingerprint), but drawing was not compared. To settle: render a few dense maps
+  off-screen, original vs compiled back, and compare the pictures; if they differ, keep the original order for imported maps.
+
 - **Wide front row: when it applies** (2026-11-23, the gameplay settings). The original applies the «Широкий первый ряд»
   option only after a restart; Razdor applies the setting from the next battle (`App::follow_row_setting`). Kept as it is; the
   row's «?» does not say so. To settle: the owner's call on whether Razdor should wait for a restart as well.

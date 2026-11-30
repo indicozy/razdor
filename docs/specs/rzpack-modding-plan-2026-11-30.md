@@ -22,17 +22,19 @@ map compiles back to the original scenario, which is the strongest test the proj
 | 4 | Objects | round trip with objects |
 | 5 | Buildings (typed + raw) | round trip with buildings |
 | 6 | Armies, heroes, troops, named characters | round trip with armies |
-| 7 | Texts (titles, names, descriptions into `texts/ru.toml`) | round trip with texts |
-| 8 | Victory events with an exact equivalent; `gaps.md` | gaps listed for every dropped event and raw field |
-| 9 | The corpus test over the install and the community installs (skipped without the env vars); the gaps ratchet (counts only) | every map imports, checks, compiles back equal outside the dropped fields, and imports twice to the same bytes |
-| 10 | The 30-day smoke harness on compiled-back scenarios (first check it can take a `Scenario` in memory) | no panic or softlock on any converted map |
+| 7 | Every event kept raw in `events.dtm.toml` (texts in `texts/ru.toml`); `[victory]` typed when it matches, else `kind = "dtm"` | the round trip is exact except pictures |
+| 8 | The corpus test over the install and the community installs (skipped without the env vars); the gaps ratchet (counts only) | every map imports, checks, compiles back equal except pictures, and imports twice to the same bytes |
+| 9 | Original and compiled-back maps play 30 days (the real-maps helpers) | the same game-state fingerprint on every map |
+
+State 2026-11-30: steps 1–9 done (65 of 65 maps). Texts were done inside steps 3–7. Report of the run:
+`/mnt/ai_models/llm-bench/results/rzpack-inkling/` (local).
 
 Field mapping: `docs/specs/rzpack-import-dtm-2026-11-30.md`.
 
 ## Slice 2 and later (each gets its own plan when it starts)
 
-- Runtime port: play a package map in Razdor (the remaining `pack` modules, `rules::triggers`, the UI entry), then
-  play converted maps next to the originals. Events into triggers (from the gap report).
+- Playing a converted map needs no runtime port: it compiles to a plain scenario the engine already plays (step 9).
+  The UI entry for opening a package, the trigger runtime and events into triggers are later work.
 - The Studio: port from `v2-packages` behind the `studio` cargo feature (desktop only).
 - The mod layer: VFS overlay, mod list and load order, data patches, UI layouts as data, saves with mod lists.
 
