@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::features;
 use super::gen::{self, Config, LABELS, META, NO_LABEL, SETS};
-use super::super::tests::custom_battles;
+use super::super::tests::{custom_battles, real_sets_in};
 use super::super::*;
 
 /// A folder that goes away with its guard.
@@ -327,4 +327,95 @@ fn generate_the_value_dataset() {
     };
     let c = gen::run(&cfg);
     gen::report(&c);
+}
+
+/// The fingerprint of the old encoder on the reference positions (see [`print_the_reference_fingerprint`]).
+const REFERENCE_FINGERPRINT: u64 = 0x961a_840a_669e_e959;
+
+/// FNV-1a over the vector's bytes (little-endian): a fingerprint of the encoder's output.
+fn fingerprint(v: &[i16]) -> u64 {
+    v.iter().flat_map(|x| x.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325, |h, byte| (h ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// The first battle of the install in `RAZDOR_DT_DIR` (a real start), else the demo's first
+/// one, begun.
+fn speed_battle() -> Battle {
+    if let Some(dir) = std::env::var_os("RAZDOR_DT_DIR") {
+        if let Some(sets) = real_sets_in(Path::new(&dir)) {
+            if let Some((_, battles)) = sets.into_iter().next() {
+                if let Some((_, mut b)) = battles.into_iter().next() {
+                    b.log_on = false;
+                    b.begin();
+                    return b;
+                }
+            }
+        }
+    }
+    begun("speed").0
+}
+
+/// The encoder's speed: µs per [`Battle::max_features`] call on one thread, on the first real
+/// battle (2,000 calls) and on up to 200 real starts (20 calls each, the mean and the worst);
+/// ignored, it prints.
+#[test]
+#[ignore]
+fn features_speed() {
+    let time = |b: &Battle, calls: u32| {
+        let side = b.fighters[b.active().expect("a unit to act")].team;
+        let mut out = vec![0; features::features()];
+        let start = std::time::Instant::now();
+        for _ in 0..calls {
+            std::hint::black_box(std::hint::black_box(b).max_features(side, &mut out));
+        }
+        start.elapsed().as_secs_f64() * 1e6 / f64::from(calls)
+    };
+    let b = speed_battle();
+    println!("features: {:.2} us per call on the first battle ({} numbers)", time(&b, 2000), features::features());
+    let mut starts = Vec::new();
+    if let Some(dir) = std::env::var_os("RAZDOR_DT_DIR") {
+        for (_, battles) in real_sets_in(Path::new(&dir)).unwrap_or_default() {
+            for (_, mut b) in battles {
+                if b.active().is_none() {
+                    b.log_on = false;
+                    b.begin();
+                }
+                if b.active().is_some() {
+                    starts.push(b);
+                }
+            }
+        }
+    }
+    starts.truncate(200);
+    if !starts.is_empty() {
+        let us: Vec<f64> = starts.iter().map(|b| time(b, 20)).collect();
+        let mean = us.iter().sum::<f64>() / us.len() as f64;
+        let worst = us.iter().cloned().fold(0.0, f64::max);
+        println!("features: {mean:.2} us mean, {worst:.2} us worst over {} real starts", us.len());
+    }
+}
+
+/// Prints the fingerprint of the reference positions (used to set [`the_encoder_keeps_its_output`]).
+#[test]
+#[ignore]
+fn print_the_reference_fingerprint() {
+    let mut all = Vec::new();
+    for b in positions().iter().take(20) {
+        for side in [Team::Player, Team::Enemy] {
+            all.extend(b.max_feature_vec(side));
+        }
+    }
+    println!("reference fingerprint: {:#018x} over {} numbers", fingerprint(&all), all.len());
+}
+
+/// The encoder's output on the reference positions is fixed: the fast encoder must give the
+/// same numbers as the old one did (the fingerprint of 20 demo positions, both sides to move).
+#[test]
+fn the_encoder_keeps_its_output() {
+    let mut all = Vec::new();
+    for b in positions().iter().take(20) {
+        for side in [Team::Player, Team::Enemy] {
+            all.extend(b.max_feature_vec(side));
+        }
+    }
+    assert_eq!(fingerprint(&all), REFERENCE_FINGERPRINT, "the encoder's numbers changed");
 }

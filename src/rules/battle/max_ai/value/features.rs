@@ -197,7 +197,15 @@ fn write<E: Emit>(b: &Battle, side: Team, e: &mut E) {
     e.val(|| "g_first_threshold".to_owned(), b.first_threshold as i64, 1);
     e.val(|| "g_cursor_own".to_owned(), i64::from(b.cursor.0 == side.index()), 1);
     e.val(|| "g_cursor_pos".to_owned(), b.cursor.1 as i64, 1);
-    e.val(|| "g_current".to_owned(), active.map_or(-1, |i| b.record_index(i) as i64), 1);
+    // Each fighter's index in its side's list, in one pass (`Battle::record_index` scans the
+    // list again for every cell: quadratic in the fighters).
+    let mut records = vec![0usize; b.fighters.len()];
+    let mut listed_so_far = [0usize; 2];
+    for (i, f) in b.fighters.iter().enumerate() {
+        records[i] = listed_so_far[f.team.index()];
+        listed_so_far[f.team.index()] += usize::from(f.listed());
+    }
+    e.val(|| "g_current".to_owned(), active.map_or(-1, |i| records[i] as i64), 1);
     for (k, who) in [own, theirs].into_iter().enumerate() {
         e.val(|| format!("g_start_strength_{who}_lg"), lg(b.start[k].strength), 1);
         e.val(|| format!("g_start_hp_{who}_lg"), lg(b.start[k].hp), 1);
@@ -273,7 +281,7 @@ fn write<E: Emit>(b: &Battle, side: Team, e: &mut E) {
         let name = |what: &str| format!("{}.{row}.c{c}.{what}", if block == 0 { own } else { theirs }, row = format!("{:?}", ROWS[r]).to_lowercase());
         e.val(|| name("exists"), i64::from(b.cells[team.index()][r][c]), 1);
         let share = f.map_or(0, |f| unit_worth(f) * 1000 / total_worth);
-        unit(e, b, f, i, i == active, share, &name);
+        unit(e, b, f, i.map(|i| (i, records[i])), i == active, share, &name);
     }
 }
 
@@ -303,8 +311,7 @@ fn unit_worth(f: &Fighter) -> i64 {
 
 /// The numbers of a cell's unit `f` (the fighter `i`), all 0 without one; `name` gives the
 /// cell's column names.
-fn unit<E: Emit>(e: &mut E, b: &Battle, f: Option<&Fighter>, i: Option<usize>, active: bool, share: i64, name: &dyn Fn(&str) -> String) {
-    let _ = i;
+fn unit<E: Emit>(e: &mut E, b: &Battle, f: Option<&Fighter>, at: Option<(usize, usize)>, active: bool, share: i64, name: &dyn Fn(&str) -> String) {
     e.val(|| name("listed"), i64::from(f.is_some()), 1);
     e.val(|| name("active"), i64::from(f.is_some() && active), 1);
     u!(e, f, name("hp"), 1, |f: &Fighter| f.hp as i64);
@@ -361,6 +368,6 @@ fn unit<E: Emit>(e: &mut E, b: &Battle, f: Option<&Fighter>, i: Option<usize>, a
     e.val(|| name("drain_dec"), drain.map_or(0, |d| d.0 as i64), 1);
     e.val(|| name("drain_floor"), drain.map_or(0, |d| d.1 as i64), 1);
     e.val(|| name("type_power"), f.map_or(0, |f| i64::from(b.content.unit(f.unit).stat(Stat::MagicPower) != 0)), 1);
-    e.val(|| name("record"), i.map_or(0, |i| b.record_index(i) as i64), 1);
-    e.val(|| name("crippled"), i.map_or(0, |i| i64::from(b.crippled(i))), 1);
+    e.val(|| name("record"), at.map_or(0, |(_, r)| r as i64), 1);
+    e.val(|| name("crippled"), at.map_or(0, |(i, _)| i64::from(b.crippled(i))), 1);
 }
