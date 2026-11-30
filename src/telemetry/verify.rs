@@ -23,6 +23,7 @@ use crate::rules::formation::Formation;
 use crate::rules::recording::actions::{try_apply_battle, BattleAct};
 use crate::rules::recording::battle_start::{formation_of_cols, BattleStart};
 use crate::rules::recording::file::read_cut;
+use crate::rules::recording::header::ReplayHeader;
 use crate::rules::recording::play::plays_turn;
 use crate::rules::recording::stream::{Entry, EngineInput, Input, PlayerAction};
 
@@ -117,8 +118,7 @@ pub fn verify(fetched: &[u8], content: Arc<Content>) -> Verdict {
     if missing > 0 {
         return Verdict::Unverified(format!("the player's install has units this install does not ({missing}): a mod or another data set"));
     }
-    // The battle is replayed under the rules the record was played with, not the install's defaults.
-    let base = content.with_experimental(header.experimental);
+    let base = replay_content(&header, &content);
     let mut first = None;
     for formation in formations_to_try(&start, base.formation) {
         let verdict = replay_verdict(&start, Arc::new(base.with_formation(formation)), &entries, &claim);
@@ -131,6 +131,12 @@ pub fn verify(fetched: &[u8], content: Arc<Content>) -> Verdict {
 }
 
 /// How many of the battle's units (the player's and the enemy's) `content` does not know.
+/// The content a record is replayed with: the install's, under the experimental rules the record was
+/// played with (its header), not the install's defaults.
+fn replay_content(header: &ReplayHeader, content: &Content) -> Content {
+    content.with_experimental(header.experimental)
+}
+
 fn unknown_units(start: &BattleStart, content: &Content) -> usize {
     start.player.iter().map(|(_, u)| u).chain(start.enemy.iter()).filter(|u| content.try_unit(u.def).is_none()).count()
 }
@@ -422,4 +428,15 @@ mod tests {
         assert_eq!(Verdict::Unverified("y".into()).to_json()["verdict"], "unverified");
     }
 
+
+    /// The replay runs under the record's experimental rules, whatever the install's are (the
+    /// acceptance run on the uploaded battles: 84 pass only with them). No install needed.
+    #[test]
+    fn the_replay_content_takes_the_records_experimental_rules() {
+        let c = Content::default();
+        let mut rules = ExperimentalRules::default();
+        rules.bless_once = !rules.bless_once;
+        assert_ne!(c.experimental, rules);
+        assert_eq!(replay_content(&header_with(rules), &c).experimental, rules);
+    }
 }
