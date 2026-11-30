@@ -313,3 +313,12 @@ move `flush_lost_buildings` into triggers.rs, a state-hash test proves the AI un
 - Steps S3-A, B, C, D, E, F, H, I, J, K as drafted in 10.4; each Haiku brief points at 10.4 plus the anchors of sections 3, 8 and 10.2.
 - Play entry: in scope as S9 (a Studio play-test button, the owner's Q15a). No game-menu entry (`ui/pack_play.rs`) this round: backlog.
 - Order: A → (B, C, J in parallel) → D → (E, then F; H in parallel with E) → I → K. S4 is cut after S3-C lands.
+
+## 12. The owner's change (Telegram, 2026-12-01): AI goals IN, AI-ready errors
+- S3-G is back: port `V:src/rules/ai/goals.rs` (330 lines) + `goals/tests.rs` and its hooks in R's ai.rs (V `:1763`,
+  `:1808`, `:1847-1859`), each hook guarded so that without a package the AI is byte-equal (state-hash test over an
+  AI-heavy real-map run, recorded on the parent commit). Act::ArmyGoal, ArmySpeed and When::ArmyArrives stay; the
+  check no longer refuses them. Order: G after D, in parallel with E/F (different files except the triggers.rs act arms).
+- S12 "AI-ready editor": every `pack::check` / compile diagnostic gets a stable code (e.g. `T012`), file, line, the
+  field path, and a fix hint; `razdor-pack check --json` and `razdor-pack compile --json`; the Studio's Problems tab shows
+  the same codes and hints. Cut after S3-J (the check) lands; read R's `src/pack/diag.rs` and `check.rs` first.
