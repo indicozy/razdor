@@ -8,6 +8,7 @@
 //! consent items. The ping and the delete request are the `Always` class.
 
 pub mod battles;
+pub mod decisions;
 #[cfg(target_os = "android")]
 pub mod android_exit;
 pub mod crash;

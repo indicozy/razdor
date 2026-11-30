@@ -78,6 +78,11 @@ committed.
   and posts the verdict. The server takes `ok` or `suspicious` only, so an `unverified` battle (a mod's,
   or «Максимум» on the enemy side) is posted as `suspicious` with an `unverified:` reason. Needs
   `RAZDOR_ADMIN_TOKEN`; `--dry-run` prints the verdicts and posts nothing.
+- `battle_decisions.py`: compares the player's hand decisions in battles with the original AI and «Максимум»
+  in the same positions (`razdor-decisions`). Three steps: `fetch --out DIR [--hard] [--limit N]` downloads
+  the battles (admin token from `~/.config/razdor/admin-token`, GET only); `run --out DIR` writes
+  `decisions.jsonl` (one row per decision); `summary --out DIR` writes `summary.md`. Analysis only; keep
+  the output folder private (it holds battle ids).
 - `digest.py`: reads `/admin/api/summary.json` and sends the weekly digest with `tg-notify --silent`
   (`--dry-run` prints it, `--file` reads a saved summary).
 
