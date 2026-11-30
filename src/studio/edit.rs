@@ -485,9 +485,10 @@ fn with_locator(edit: &Edit, at: Locator) -> Edit {
 /// A value or key edit of one table: the table's text (from its header through its line end, so a
 /// key removed last keeps its line break) is edited alone by `apply_to_text`, and spliced back.
 fn table_fast(text: &str, spans: &mut [(Locator, Range<usize>)], edit: &Edit) -> Option<(String, Shift)> {
-    // A document's printing ends with a line break (`toml_edit` adds one to a text without it), which
-    // a splice of one table does not: such a text takes the full path.
-    if !text.ends_with('\n') {
+    // A document's printing ends with a line break (`toml_edit` adds one to a text without it) and has
+    // Unix line ends (a Windows text is printed back with `\n` alone), which a splice of one table does
+    // not do for the rest of the text: such a text takes the full path.
+    if !text.ends_with('\n') || text.contains('\r') {
         return None;
     }
     let at = edit.locator();

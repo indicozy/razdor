@@ -46,6 +46,8 @@ pub mod texts;
 pub mod worker;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod feature_tests;
 
 pub use edit::{Edit, Kind, Locator};
 pub use history::{Change, Step};

@@ -611,3 +611,8 @@ Trap: `bench::Slot` is a cell; `std::cell::Cell` is the bench's own too (its `lo
   compiled objects at once (`studio/objects.rs`, `MapView::patch_objects`), in the order a compile gives
   (`pack::compile::ObjectOrder`); anything else (a key edit, undo, redo, a move onto a cell with another object of a
   hand-written package) waits for the build.
+- Studio feature harness (`src/studio/feature_tests.rs`): every Map tab tool and selection action driven at the
+  model level, in one chain on one workspace (a new package and Pepelnaya Marka; a real imported map with
+  `STUDIO_FEATURE_PKG`, `STUDIO_FEATURE_TMP`, `-- --ignored`). After each step: the text parses, the cached spans and
+  object rows equal a fresh read, the build has no new error, what is shown at once equals a compile, one undo step,
+  exact undo and redo; then save and reload. The scenario checks need `RAZDOR_DT_DIR`. A new tool or edit gets a step.

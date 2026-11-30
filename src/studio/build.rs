@@ -23,7 +23,7 @@ use crate::pack::reach::{self, Site};
 use crate::pack::terrain::{self, Palette};
 use crate::studio::edit::{self, Locator};
 use crate::studio::Stale;
-use toml_edit::DocumentMut;
+use toml_edit::Document;
 
 /// What one rebuild reads.
 pub struct Job {
@@ -137,7 +137,8 @@ fn map_spans(package: &Package, map: &str, parsed: &Parsed) -> MapSpans {
 
 /// The open TOML documents of a rebuild, each parsed once: the parse of a text that parses (`Some`), or
 /// `None` for one that does not (its stale entry says why).
-type Parsed = HashMap<String, Option<DocumentMut>>;
+/// The parse keeps its spans (a `DocumentMut` has none: the table spans read from one are empty).
+type Parsed = HashMap<String, Option<Document<String>>>;
 
 /// The open TOML documents among the overlays whose text does not parse, with the parser's line and
 /// message, and the parses of all of them (see [`Parsed`]).
@@ -149,7 +150,7 @@ fn parse_overlays(overlays: &[(String, Vec<u8>)]) -> (Vec<Stale>, Parsed) {
             parsed.insert(path.clone(), None);
             continue;
         };
-        match text.parse::<DocumentMut>() {
+        match Document::parse(text.to_string()) {
             Ok(doc) => {
                 parsed.insert(path.clone(), Some(doc));
             }

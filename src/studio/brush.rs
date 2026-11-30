@@ -248,13 +248,20 @@ pub fn hill_edits(file: &str, rows: &[ObjectRow], centre: (i64, i64), size: u32)
 
 /// The hills whose footprint covers `cell` go (DT §11: every one; the search reaches 8 cells).
 pub fn hill_erase_edits(file: &str, rows: &[ObjectRow], cell: (i64, i64)) -> Vec<Edit> {
+    hills_erase_edits(file, rows, &[cell])
+}
+
+/// The hills whose footprint covers one of `cells` go (an eraser stroke): each hill once, however many
+/// of its cells the stroke covers, and the removals in one descending list (so every index is still
+/// right when its table is removed).
+pub fn hills_erase_edits(file: &str, rows: &[ObjectRow], cells: &[(i64, i64)]) -> Vec<Edit> {
     let removals = rows
         .iter()
         .filter(|r| r.kind == "hills")
         .filter(|r| {
             let k = r.massif_size();
             let (x, y) = r.cell;
-            cell.0 <= x && cell.0 > x - k && cell.1 <= y && cell.1 > y - k
+            cells.iter().any(|cell| cell.0 <= x && cell.0 > x - k && cell.1 <= y && cell.1 > y - k)
         })
         .map(|r| r.index)
         .collect();

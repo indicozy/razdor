@@ -965,7 +965,7 @@ impl Viewer<'_> {
                 // takes the hill whose footprint covers the cell; the forests page takes the plant). The
                 // eraser takes a hill only when the stroke finds no plant.
                 if self.canvas.tool == Tool::Hills || (self.canvas.tool == Tool::Eraser && edits.is_empty()) {
-                    edits = inside.iter().flat_map(|&c| brush::hill_erase_edits(&file, &rows, c)).collect();
+                    edits = brush::hills_erase_edits(&file, &rows, &inside);
                 }
                 self.commit("erase", &map, edits, Vec::new());
             }
