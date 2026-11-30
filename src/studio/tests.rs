@@ -521,6 +521,25 @@ fn the_diff_of_a_file_shows_the_changed_lines() {
     assert_eq!(unified("same\n", "same\n").lines().filter(|l| l.starts_with('+') || l.starts_with('-')).count(), 0);
 }
 
+/// A picked object or point is the build's table only while the file has as many tables of its kind as
+/// the build saw: a removal since the build (the indices move) refuses it, a move does not.
+#[test]
+fn a_picked_object_is_refused_once_a_table_of_its_kind_went() {
+    let copy = Copy::of("pepelnaya-marka");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let (pkg, _) = ws.read_package().unwrap();
+    let spec = pkg.maps["brod"].spec.as_ref().unwrap();
+    let sel = map::Selection::Object(3);
+    assert!(map::locator_now(&ws, BROD, spec, &sel).is_some(), "the build's object is the file's");
+    assert!(map::locator_now(&ws, BROD, spec, &map::Selection::Hero).is_some(), "the hero is by kind only");
+    let first = ed::Locator { file: BROD.into(), kind: Kind::Object, id: None, index: 0 };
+    ws.apply(Edit::SetCell { at: ed::Locator { index: 3, ..first.clone() }, cell: (40, 40) }).unwrap();
+    assert!(map::locator_now(&ws, BROD, spec, &sel).is_some(), "a move keeps the indices");
+    ws.apply(Edit::Remove { at: first }).unwrap();
+    assert!(map::locator_now(&ws, BROD, spec, &sel).is_none(), "a removal since the build moved the indices");
+    assert!(map::locator_now(&ws, BROD, spec, &map::Selection::Point(0)).is_some(), "points have their own count");
+}
+
 #[test]
 fn a_selection_has_its_locator_and_back() {
     let ws = Workspace::open(example("pepelnaya-marka")).unwrap();
@@ -1922,6 +1941,33 @@ mod object_patch {
             let after = ed::apply_to_text(&stale, &edit).unwrap();
             assert!(!maps.patch_objects(&stale, &after, &[edit]));
         }
+    }
+
+    /// Timing of "burn everything" on a big package (not asserted): the brush's edits as one
+    /// `apply_all`, and the text it writes, to compare with the text of an older build. Run with
+    /// `STUDIO_PERF_PKG`, `STUDIO_PERF_MAP` and `STUDIO_PERF_TMP` (as `perf_object_patch`); the text
+    /// goes to `burn-after.toml` in `STUDIO_PERF_TMP`.
+    #[test]
+    #[ignore = "timing: see the STUDIO_PERF_* variables"]
+    fn perf_burn_everything() {
+        let (Ok(pkg), Ok(map), Ok(tmp)) = (std::env::var("STUDIO_PERF_PKG"), std::env::var("STUDIO_PERF_MAP"), std::env::var("STUDIO_PERF_TMP")) else {
+            println!("perf_burn_everything: STUDIO_PERF_PKG, STUDIO_PERF_MAP and STUDIO_PERF_TMP are not set");
+            return;
+        };
+        let dest = PathBuf::from(&tmp).join("perf-burn-copy");
+        let _ = fs::remove_dir_all(&dest);
+        copy_dir(Path::new(&pkg), &dest);
+        let mut ws = Workspace::open(&dest).unwrap();
+        let file = format!("maps/{map}/map.toml");
+        let rows = ws.object_rows(&file).unwrap();
+        let edits = brush::burn_tree_edits(&file, &rows);
+        let trees = edits.len() / 2;
+        let t = std::time::Instant::now();
+        ws.apply_all("burn everything", edits).unwrap();
+        println!("PERF burn everything ({trees} trees, {} objects): apply_all {:?}", rows.len(), t.elapsed());
+        let after = ws.text_of(&file).unwrap();
+        fs::write(PathBuf::from(&tmp).join("burn-after.toml"), after).unwrap();
+        let _ = fs::remove_dir_all(&dest);
     }
 
     /// Timing of an object edit on a big package, for the latency notes (not asserted): the edit with

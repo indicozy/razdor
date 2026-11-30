@@ -996,12 +996,45 @@ impl StudioScreen {
         }
     }
 
-    /// Delete: removes the canvas selection's contents on the visible unlocked layers.
+    /// Delete: removes the canvas selection's contents on the visible unlocked layers. With no cell
+    /// selection, it removes the picked table of the Map workspace (see [`Self::delete_picked`]).
     fn delete_selection(&mut self) {
+        if self.canvas.sel.is_none() {
+            if self.ws_kind == WsKind::Map {
+                self.delete_picked();
+            }
+            return;
+        }
         let set = selection::set_of(&self.canvas, &self.maps);
         if selection::delete(&mut self.ws, &mut self.maps, &mut self.canvas, &set, &mut self.log) {
             self.selection = None;
             self.touch_now();
+        }
+    }
+
+    /// Removes the picked table of the shown map (a building, an army, a point or a terrain object) as
+    /// one undo step. The hero stays: every map has one. Refused when the table is not the build's (an
+    /// edit since the build moved the indices).
+    fn delete_picked(&mut self) {
+        let Some(sel) = self.selection.clone() else { return };
+        if sel == Selection::Hero {
+            self.log.push(tr("The hero cannot be removed: every map has one").to_string());
+            return;
+        }
+        let Some(map) = self.maps.map.clone() else { return };
+        let file = format!("maps/{map}/map.toml");
+        let pkg = self.ws.package();
+        let Some(spec) = pkg.as_deref().and_then(|p| p.maps.get(&map)).and_then(|m| m.spec.as_ref()) else { return };
+        let Some(at) = razdor::studio::map::locator_now(&self.ws, &file, spec, &sel) else {
+            self.log.push(tr("The map changed since its last build: wait for the build, then delete").to_string());
+            return;
+        };
+        match self.ws.apply(razdor::studio::Edit::Remove { at }) {
+            Ok(()) => {
+                self.selection = None;
+                self.touch_now();
+            }
+            Err(e) => self.log.push(e),
         }
     }
 
@@ -1219,7 +1252,7 @@ fn diff_lines(mine: &str, disk: &str) -> Vec<String> {
 /// its line. `None` when the selection has no table in the file.
 pub fn jump_for(ws: &Workspace, pkg: Option<&Package>, path: &str, sel: &Selection) -> Option<Jump> {
     let spec = pkg?.maps.get(map_of_file(path)?)?.spec.as_ref()?;
-    let loc = razdor::studio::map::locator_of(path, spec, sel)?;
+    let loc = razdor::studio::map::locator_now(ws, path, spec, sel)?;
     let text = ws.text_of(path).ok()?;
     let (_, range) = ws.spans(path).ok()?.into_iter().find(|(l, _)| *l == loc)?;
     Some(Jump { line: line_of(&text, range.start), range: Some(range) })

@@ -319,6 +319,21 @@ pub fn locator_of(file: &str, spec: &MapFile, sel: &Selection) -> Option<Locator
     }
 }
 
+/// [`locator_of`] checked against the file as it is now (`ws.spans`): an object or a point of the
+/// build is refused (`None`) when the file has another number of tables of its kind than the build
+/// saw, since a table added or removed since then moves the indices the build's selections hold.
+pub fn locator_now(ws: &crate::studio::Workspace, file: &str, spec: &MapFile, sel: &Selection) -> Option<Locator> {
+    let at = locator_of(file, spec, sel)?;
+    let built = match sel {
+        Selection::Object(_) => spec.object.len(),
+        Selection::Point(_) => spec.point.len(),
+        _ => return Some(at),
+    };
+    let now = ws.spans(file).ok()?;
+    let tables = now.iter().filter(|(l, _)| l.kind == at.kind).count();
+    (tables == built).then_some(at)
+}
+
 /// The selection of a map table, the inverse of [`locator_of`]: a `[[building]]` or `[[army]]`
 /// by its id, the others by their index.
 pub fn selection_of(loc: &Locator) -> Option<Selection> {

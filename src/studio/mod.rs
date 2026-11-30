@@ -468,19 +468,31 @@ impl Workspace {
                 }
             },
         };
+        // Table edits go in one splice (the burn of a big map: one text, not one copy per edit); the
+        // others, and any batch the splice does not take, edit by edit.
         let mut text = before.clone();
-        for edit in &edits {
-            match edit::edit_in_place(&text, &mut spans, edit) {
-                Some((after, shift)) => {
-                    if let Some(rows) = rows.as_mut() {
-                        shift_rows(Arc::make_mut(rows), &shift);
-                    }
-                    text = after;
+        match edit::edit_batch_in_place(&before, &mut spans, &edits) {
+            Some((after, shifts)) => {
+                if let Some(rows) = rows.as_mut() {
+                    shift_rows_changed(Arc::make_mut(rows), &shifts);
                 }
-                None => {
-                    text = edit::apply_to_text(&text, edit)?;
-                    spans = edit::spans(&file, &text)?;
-                    rows = None;
+                text = after;
+            }
+            None => {
+                for edit in &edits {
+                    match edit::edit_in_place(&text, &mut spans, edit) {
+                        Some((after, shift)) => {
+                            if let Some(rows) = rows.as_mut() {
+                                shift_rows(Arc::make_mut(rows), &shift);
+                            }
+                            text = after;
+                        }
+                        None => {
+                            text = edit::apply_to_text(&text, edit)?;
+                            spans = edit::spans(&file, &text)?;
+                            rows = None;
+                        }
+                    }
                 }
             }
         }
@@ -914,6 +926,38 @@ fn shift_rows(rows: &mut Vec<brush::ObjectRow>, shift: &edit::Shift) {
         }
         _ => {}
     }
+}
+
+/// [`shift_rows`] of many `Shift::Changed` at once, in one pass over the rows (a burn changes thousands
+/// of tables, and each `shift_rows` moves the whole list). The same rows as the shifts one after the
+/// other; the other shifts are not for this function (the batch of `edit_batch_in_place` only has
+/// `Changed` ones).
+fn shift_rows_changed(rows: &mut Vec<brush::ObjectRow>, shifts: &[edit::Shift]) {
+    use edit::{Kind, Shift};
+    let mut changed: std::collections::BTreeMap<usize, Option<brush::ObjectRow>> = std::collections::BTreeMap::new();
+    for shift in shifts {
+        if let Shift::Changed { kind: Kind::Object, index, fragment } = shift {
+            let row = brush::object_rows(fragment).into_iter().next().map(|mut r| {
+                r.index = *index;
+                r
+            });
+            changed.insert(*index, row);
+        }
+    }
+    if changed.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(rows.len() + changed.len());
+    for r in std::mem::take(rows) {
+        match changed.remove(&r.index) {
+            None => out.push(r),
+            Some(Some(new)) => out.push(new),
+            Some(None) => {}
+        }
+    }
+    out.extend(changed.into_values().flatten());
+    out.sort_by_key(|r| r.index);
+    *rows = out;
 }
 
 /// Whether `path` is a text file the studio opens (by its extension, any case).

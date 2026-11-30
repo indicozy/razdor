@@ -959,7 +959,7 @@ fn every_edit_kind_keeps_the_text_right_for_any_line_ends() {
                 assert_eq!(cached, ed::spans(file, &full).unwrap(), "{name}, edit {n} alone: the spans");
             }
             let lone = full.replace("\r\n", "").matches(['\r', '\n']).count();
-            assert!(name != "windows" || lone == 0 || !full.contains('\r') || matches!(edit, Edit::Insert { .. }), "{name}, edit {n} alone: mixed line ends");
+            assert!(name != "windows" || lone == 0 || !full.contains('\r'), "{name}, edit {n} alone: mixed line ends");
         }
         // All of them one after another.
         let mut text = start.clone();

@@ -536,7 +536,7 @@ impl Viewer<'_> {
                         if holding {
                             if let Some(mut m) = canvas.moving.take() {
                                 if inside(good, m.target) && m.target != m.origin {
-                                    match map::locator_of(&entry.map_or_else(String::new, |e| e.file.clone()), spec, &m.sel) {
+                                    match map::locator_now(self.ws, &entry.map_or_else(String::new, |e| e.file.clone()), spec, &m.sel) {
                                         Some(at) => match apply_deferred(self.ws, &mut shown_objects, razdor::studio::Edit::SetCell { at, cell: m.target }) {
                                             Ok(()) => {
                                                 self.edited = true;
@@ -594,7 +594,7 @@ impl Viewer<'_> {
                                         let inside = inside(good, m.target);
                                         match (inside, spec, entry) {
                                             (false, _, _) => self.log.push(tr("Outside the map: the move is not made").to_string()),
-                                            (true, Some(spec), Some(entry)) => match map::locator_of(&entry.file, spec, &m.sel) {
+                                            (true, Some(spec), Some(entry)) => match map::locator_now(self.ws, &entry.file, spec, &m.sel) {
                                                 Some(at) => match apply_deferred(self.ws, &mut shown_objects, razdor::studio::Edit::SetCell { at, cell: m.target }) {
                                                     Ok(()) => {
                                                         self.edited = true;

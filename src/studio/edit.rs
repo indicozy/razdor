@@ -7,6 +7,7 @@
 //! of the file). Keys the format does not have are refused: the allow-lists are the format's
 //! (`docs/reference/rzpack-format.md`, «Maps»).
 
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use toml_edit::{Array, Document, DocumentMut, Item, Table, TomlError, Value};
@@ -305,7 +306,21 @@ fn insert_table(text: &str, at: &Locator, fragment: &str) -> Result<String, Stri
         return Err("the hero is not added: every map has one".to_string());
     }
     let all = spans(&at.file, text)?;
-    splice_table(text, &all, at, fragment).map(|s| s.text)
+    splice_table(text, &all, at, &with_eol(text, fragment)).map(|s| s.text)
+}
+
+/// The line ending of a text: `\r\n` when it has one, else `\n`.
+fn eol_of(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// `fragment` with the line ends of `text`, so an inserted table does not leave `\n` lines in a CRLF file.
+fn with_eol(text: &str, fragment: &str) -> String {
+    let lf = fragment.replace("\r\n", "\n");
+    match eol_of(text) {
+        "\r\n" => lf.replace('\n', "\r\n"),
+        _ => lf,
+    }
 }
 
 /// The text `insert_table` makes, from the spans of `text`, and where it put things: the offset
@@ -336,24 +351,26 @@ fn splice_table(text: &str, all: &[(Locator, Range<usize>)], at: &Locator, fragm
     if pos > text.len() {
         pos = text.len();
     }
+    // The fragment's line ends are the text's (see `with_eol`): the separators are too.
+    let eol = eol_of(text);
     let mut out = String::with_capacity(text.len() + fragment.len() + 4);
     out.push_str(&text[..pos]);
     if !out.is_empty() {
         if !out.ends_with('\n') {
-            out.push('\n');
+            out.push_str(eol);
         }
-        if !out.ends_with("\n\n") {
-            out.push('\n');
+        if !out.ends_with(&format!("{eol}{eol}")) {
+            out.push_str(eol);
         }
     }
     let fragment_at = out.len();
     out.push_str(fragment);
     if !fragment.ends_with('\n') {
-        out.push('\n');
+        out.push_str(eol);
     }
     let rest = &text[pos..];
-    if !rest.is_empty() && !rest.starts_with('\n') {
-        out.push('\n');
+    if !rest.is_empty() && !rest.starts_with('\n') && !rest.starts_with("\r\n") {
+        out.push_str(eol);
     }
     out.push_str(rest);
     Ok(Splice { text: out, at_end: pos, fragment_at })
@@ -427,6 +444,8 @@ fn insert_fast(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, at: &Locato
     if at.kind == Kind::Hero {
         return None;
     }
+    let fragment = with_eol(text, fragment);
+    let fragment = fragment.as_str();
     let tables = fragment_tables(at, fragment)?;
     let first = spans.iter().filter(|(l, _)| l.kind == at.kind).count();
     let done = splice_table(text, spans, at, fragment).ok()?;
@@ -509,6 +528,100 @@ fn table_fast(text: &str, spans: &mut [(Locator, Range<usize>)], edit: &Edit) ->
     spans[i] = new;
     shift_from(spans, end, delta);
     Some((new_text, Shift::Changed { kind: at.kind, index: old.index, fragment: new_frag }))
+}
+
+/// Several table edits of one text in one splice: the same text, and the same `Shift`s (one per changed
+/// table, in file order), as [`edit_in_place`] gives for the edits one after the other, but the text is
+/// built once and `spans` are moved once. Only `SetCell`, `SetValue`, `SetArray` and `RemoveKey` edits
+/// that keep their table's `id` take this path. `None` (and `spans` unchanged) when an edit is of
+/// another kind or the one-by-one path would not take one of them: the caller then goes edit by edit.
+pub fn edit_batch_in_place(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, edits: &[Edit]) -> Option<(String, Vec<Shift>)> {
+    // The same precondition as `table_fast`, checked once for the whole batch.
+    if !text.ends_with('\n') || text.contains('\r') {
+        return None;
+    }
+    // The first table of each kind and index, for the edits that name a table by its index (a batch of
+    // a big map names thousands): the same table `span_index` finds.
+    let mut first: HashMap<(Kind, usize), usize> = HashMap::new();
+    for (pos, (l, _)) in spans.iter().enumerate() {
+        first.entry((l.kind, l.index)).or_insert(pos);
+    }
+    let mut groups: BTreeMap<usize, Vec<&Edit>> = BTreeMap::new();
+    for edit in edits {
+        let changes_id = matches!(edit, Edit::SetValue { key, .. } | Edit::SetArray { key, .. } | Edit::RemoveKey { key, .. } if key.as_str() == "id");
+        if changes_id || !matches!(edit, Edit::SetCell { .. } | Edit::SetValue { .. } | Edit::SetArray { .. } | Edit::RemoveKey { .. }) {
+            return None;
+        }
+        let at = edit.locator();
+        let span = match at.id {
+            None => *first.get(&(at.kind, at.index))?,
+            Some(_) => span_index(spans, at)?,
+        };
+        groups.entry(span).or_default().push(edit);
+    }
+    // Each changed table's fragment, edited as `table_fast` edits it, one edit after the other.
+    let mut pieces: Vec<BatchPiece> = Vec::with_capacity(groups.len());
+    for (span, group) in groups {
+        let (old, r) = (spans[span].0.clone(), spans[span].1.clone());
+        let end = line_end(text, r.end);
+        let local = Locator { index: 0, ..group[0].locator().clone() };
+        let mut frag = text[r.start..end].to_string();
+        // A key the table does not have yet is appended at the table's end, as the whole text's edit
+        // appends it (the fragment ends with the table): the batch takes that too.
+        for edit in group {
+            frag = apply_to_text(&frag, &with_locator(edit, local.clone())).ok()?;
+        }
+        let [(new_at, inner)] = spans_of_one(&old.file, &frag)?;
+        // The next edit of the one-by-one path would end this table where this fragment ends.
+        if line_end(&frag, inner.end) != frag.len() {
+            return None;
+        }
+        pieces.push(BatchPiece { span, start: r.start, end, fragment: frag, inner, id: new_at.id, kind: old.kind, index: old.index });
+    }
+    // The new text: the fragments in place of the old ones, the rest as it is. The spans after each
+    // fragment move by the change of the fragments before them.
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut cursor = 0;
+    let mut shifts = Vec::with_capacity(pieces.len());
+    let mut new_spans = Vec::with_capacity(spans.len());
+    let (mut shift, mut next, mut last_end) = (0isize, 0usize, 0usize);
+    for (j, (loc, r)) in spans.iter().enumerate() {
+        if next < pieces.len() && pieces[next].span == j {
+            let p = &pieces[next];
+            let at = (p.start as isize + shift) as usize;
+            out.push_str(&text[cursor..p.start]);
+            out.push_str(&p.fragment);
+            cursor = p.end;
+            let loc = Locator { file: loc.file.clone(), kind: p.kind, id: p.id.clone(), index: p.index };
+            new_spans.push((loc, at + p.inner.start..at + p.inner.end));
+            shift += p.fragment.len() as isize - (p.end - p.start) as isize;
+            shifts.push(Shift::Changed { kind: p.kind, index: p.index, fragment: p.fragment.clone() });
+            last_end = p.end;
+            next += 1;
+        } else {
+            // A table that is not edited must lie outside the fragments.
+            if r.start < last_end || next < pieces.len() && pieces[next].start < r.end {
+                return None;
+            }
+            new_spans.push((loc.clone(), (r.start as isize + shift) as usize..(r.end as isize + shift) as usize));
+        }
+    }
+    out.push_str(&text[cursor..]);
+    *spans = new_spans;
+    Some((out, shifts))
+}
+
+/// One table of an edit batch: its span (the index in the spans), the byte range of its fragment in the
+/// old text, the new fragment, the table's range in it, and its new id.
+struct BatchPiece {
+    span: usize,
+    start: usize,
+    end: usize,
+    fragment: String,
+    inner: Range<usize>,
+    id: Option<String>,
+    kind: Kind,
+    index: usize,
 }
 
 /// The one table of `kind`-only spans a fragment holds, as its span list (`None` for any other).
@@ -711,5 +824,58 @@ mod tests {
         assert_eq!(Edit::SetCell { at: loc(Kind::Army, Some("toll"), 0), cell: (0, 0) }.label(), "move army toll");
         assert_eq!(Edit::SetCell { at: loc(Kind::Hero, None, 0), cell: (0, 0) }.label(), "move hero");
         assert_eq!(Edit::SetCell { at: loc(Kind::Point, None, 1), cell: (0, 0) }.label(), "move point #2");
+    }
+
+    #[test]
+    fn a_batch_of_table_edits_is_the_text_of_the_edits_one_by_one() {
+        let text = "title = \"x\" # the title\n\n# first\n[[object]]\nkind = \"trees\"   # odd spacing\ncell=[1,2]\n\n[[object]]\nkind = \"hills\"\ncell = [3, 4]\nsprite = 7\n# between\n[[object]]\n  kind = \"trees\"\n  cell = [5, 6]\n  sprite = 96\n";
+        let file = "maps/x/map.toml";
+        let obj = |i| Locator { file: file.into(), kind: Kind::Object, id: None, index: i };
+        let edits = vec![
+            Edit::SetValue { at: obj(0), key: "kind".into(), value: Value::from("dead_trees") },
+            Edit::SetValue { at: obj(0), key: "sprite".into(), value: Value::from(99_i64) },
+            Edit::SetValue { at: obj(1), key: "kind".into(), value: Value::from("dead_trees") },
+            Edit::SetCell { at: obj(2), cell: (9, 9) },
+        ];
+        let mut want = text.to_string();
+        for e in &edits {
+            want = apply_to_text(&want, e).unwrap();
+        }
+        let mut cached = spans(file, text).unwrap();
+        let (got, shifts) = edit_batch_in_place(text, &mut cached, &edits).expect("the batch takes these edits");
+        assert_eq!(got, want);
+        assert_eq!(cached, spans(file, &got).unwrap(), "the spans of the new text");
+        assert_eq!(shifts.len(), 3, "one shift per changed table");
+    }
+
+    #[test]
+    fn a_batch_with_an_insert_or_a_new_id_goes_edit_by_edit() {
+        let text = "[[object]]\nkind = \"trees\"\ncell = [1, 2]\n";
+        let file = "maps/x/map.toml";
+        let obj = Locator { file: file.into(), kind: Kind::Object, id: None, index: 0 };
+        let mut cached = spans(file, text).unwrap();
+        let before = cached.clone();
+        let insert = Edit::Insert { at: obj.clone(), fragment: "[[object]]\nkind = \"hills\"\ncell = [3, 4]\n".into() };
+        assert!(edit_batch_in_place(text, &mut cached, &[insert]).is_none());
+        let remove = Edit::Remove { at: obj.clone() };
+        assert!(edit_batch_in_place(text, &mut cached, &[remove]).is_none());
+        let new_id = Edit::SetValue { at: obj, key: "id".into(), value: Value::from("x") };
+        assert!(edit_batch_in_place(text, &mut cached, &[new_id]).is_none());
+        assert_eq!(cached, before, "nothing moved when the batch is refused");
+    }
+
+    #[test]
+    fn an_insert_into_a_crlf_file_writes_the_file_line_ends() {
+        let text = "title = \"x\"\r\n\r\n[[object]]\r\nkind = \"trees\"\r\ncell = [1, 2]\r\nsprite = 96\r\n";
+        let file = "maps/x/map.toml";
+        let insert = Edit::Insert { at: Locator { file: file.into(), kind: Kind::Object, id: None, index: 0 }, fragment: "[[object]]\nkind = \"hills\"\ncell = [3, 4]\n".into() };
+        let out = apply_to_text(text, &insert).unwrap();
+        assert_eq!(out.replace("\r\n", "").matches('\n').count(), 0, "no lone line end: {out:?}");
+        assert_eq!(out.matches("[[object]]").count(), 2);
+        assert!(out.contains("sprite = 96\r\n\r\n[[object]]\r\nkind = \"hills\"\r\n"), "{out:?}");
+        let mut cached = spans(file, text).unwrap();
+        let (fast, _) = edit_in_place(text, &mut cached, &insert).unwrap();
+        assert_eq!(fast, out, "the fast path writes the same text");
+        assert_eq!(cached, spans(file, &out).unwrap());
     }
 }
