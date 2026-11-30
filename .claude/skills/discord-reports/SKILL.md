@@ -18,6 +18,11 @@ original. GitHub issues are only for what the owner files or asks for.
 
 ## 1. Read
 
+Bulk reads (paging back through many messages, counts per day or per author, scanning a long
+thread): use the `discord-reports-code` skill instead. One Python script calls the read-only
+tools and prints only the numbers, about half the tokens on multi-page reads (measured
+2026-12-01). For a single new batch, the MCP tools below are cheaper.
+
 The owner's tags come first: a message from the owner (`indicozy`) that mentions the bot is a
 request to Claude. Act on it as on a request in chat, and reply to that message with
 `reports_post` (`reply_to` it, `confirm=true` at once: these replies need no approval, the
