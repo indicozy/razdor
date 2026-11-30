@@ -16,14 +16,11 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use toml_edit::DocumentMut;
-
 use crate::dt::install::DtInstall;
 use crate::pack::compile::Compiled;
 use crate::pack::diag::{Diagnostic, Report, Severity};
 use crate::pack::files::{refused_path, Files};
-use crate::pack::load::{line_of, Package};
-use crate::pack::reach::Site;
+use crate::pack::load::Package;
 use crate::pack::terrain::Palette;
 
 pub mod brush;
@@ -134,13 +131,13 @@ impl Stale {
     }
 }
 
-/// What an installed rebuild gave the screens: the map it is of, its compile and its unreached
-/// story cells. Empty when the rebuild was not taken (a stale document).
+/// What an installed fast stage gave the screens: the map it is of, its compile and the map's table
+/// spans. Empty when the stage was not taken (a stale document).
 #[derive(Default)]
 pub struct Installed {
     pub map: Option<String>,
     pub compiled: Option<Result<Compiled, Report>>,
-    pub unreached: Option<Vec<Site>>,
+    pub spans: Option<build::MapSpans>,
 }
 
 impl Workspace {
@@ -322,20 +319,37 @@ impl Workspace {
         build::Job { root: self.root.clone(), overlays, map, lang: lang.to_string(), install }
     }
 
-    /// Takes a finished rebuild. A document that does not parse keeps the last good package (and is
-    /// listed in [`Workspace::stale`]): then the rebuild's own results are not taken either. The
-    /// checks' problems replace the last ones.
-    pub fn install(&mut self, built: build::Built) -> Installed {
-        self.stale = stale_docs(&self.docs);
+    /// Takes a finished fast stage. A document that does not parse keeps the last good package (and is
+    /// listed in [`Workspace::stale`], with the stale list the build read): then the stage is not taken
+    /// (`None`), and neither is its slow stage. The stale list is the one the build computed from its
+    /// own texts, so it describes the package this stage holds.
+    pub fn install_fast(&mut self, fast: build::Fast) -> Option<Installed> {
+        self.stale = fast.stale;
         if !self.stale.is_empty() && self.package.is_some() {
             let mut problems: Vec<Diagnostic> = self.stale.iter().map(Stale::diagnostic).collect();
             problems.extend(self.problems.iter().filter(|d| !self.stale.iter().any(|s| s.path == d.file)).cloned());
             self.problems = problems;
-            return Installed::default();
+            return None;
         }
-        self.problems = built.report.diagnostics;
-        self.package = Some(Arc::new(built.package));
-        Installed { map: built.map, compiled: built.compiled, unreached: built.unreached }
+        self.package = Some(fast.package);
+        Some(Installed { map: fast.map, compiled: fast.compiled, spans: fast.spans })
+    }
+
+    /// Takes the checks' problems of a finished slow stage (the one of the fast stage taken last).
+    pub fn install_slow(&mut self, report: Report) {
+        self.problems = report.diagnostics;
+    }
+
+    /// Takes a whole rebuild: its fast stage, then its slow one when the fast one was taken. Empty
+    /// when the fast stage was not taken (a stale document).
+    pub fn install(&mut self, built: build::Built) -> Installed {
+        match self.install_fast(built.fast) {
+            Some(done) => {
+                self.install_slow(built.slow.report);
+                done
+            }
+            None => Installed::default(),
+        }
     }
 
     /// Re-reads the package from the disk with the open documents' text over their files, runs the
@@ -744,18 +758,6 @@ impl Workspace {
     fn canon_root(&self) -> Result<PathBuf, String> {
         fs::canonicalize(&self.root).map_err(|e| format!("cannot read {}: {e}", self.root.display()))
     }
-}
-
-/// The open TOML documents whose text does not parse, with the parser's line and message.
-fn stale_docs(docs: &[Doc]) -> Vec<Stale> {
-    docs.iter()
-        .filter(|d| d.path.ends_with(".toml"))
-        .filter_map(|d| {
-            let err = d.text.parse::<DocumentMut>().err()?;
-            let line = err.span().map_or(1, |s| line_of(&d.text, s.start));
-            Some(Stale { path: d.path.clone(), line, message: err.message().to_string() })
-        })
-        .collect()
 }
 
 /// Whether `path` is a text file the studio opens (by its extension, any case).

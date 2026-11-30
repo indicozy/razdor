@@ -599,3 +599,9 @@ Trap: `bench::Slot` is a cell; `std::cell::Cell` is the bench's own too (its `lo
 - Razdor Studio: the model in `src/studio/` (no UI), the screens in `src/ui/studio/` behind cargo feature `studio`
   (default on desktop; compiled out of Android and iOS). `razdor --studio <folder>`, or «Редактор» in the main menu.
   Not ported yet from `v2-packages`: records, story, scenarios, testers, the AI dock, generators.
+- Studio rebuilds (`studio/build.rs`, `studio/worker.rs`, `ui/studio/mod.rs`) run on the build thread in two stages.
+  The fast stage (folder read, overlays, parse, the shown map compiled, its table spans, the stale TOML list) is applied
+  as soon as it is ready. The slow stage (the checks, the unreached story cells) follows, and is skipped when a newer
+  job is queued. A typed change waits 300 ms (`DEBOUNCE`); a canvas edit, undo or redo asks at once (`touch_now`). A
+  stale TOML document keeps the last good package and takes no slow stage. The window keeps its last good state until
+  a stage comes.

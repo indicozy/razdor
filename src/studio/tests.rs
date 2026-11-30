@@ -546,7 +546,7 @@ fn perf_rebuild_and_compile_marka() {
         for _ in 0..n {
             let job = ws.job(Some(map.to_string()), "en", Some(install.clone()));
             let built = build::run(job).unwrap();
-            assert!(matches!(built.compiled, Some(Ok(_))), "{map} compiles");
+            assert!(matches!(built.fast.compiled, Some(Ok(_))), "{map} compiles");
         }
         println!("PERF job (read + parse + check + drawn compile + reach) {map}, avg of {n}: {:?}", t.elapsed() / n);
     }
@@ -1309,4 +1309,47 @@ fn marks_of_a_big_map_come_at_once() {
         assert!(marks.iter().any(|m| &m.sel == sel), "{sel:?} is marked");
     }
     assert_eq!(marks.len(), want.len(), "one mark per diagnostic here");
+}
+
+#[test]
+fn the_stale_list_of_a_build_is_read_from_its_own_overlays() {
+    // The package's .toml overlays that do not parse are listed; other files are not read as TOML.
+    let overlays = vec![
+        ("package.toml".to_string(), b"name = \"x\"\nbroken = \n".to_vec()),
+        ("maps/x/terrain.png".to_string(), vec![0xff, 0x00, 0x7b]),
+        ("maps/x/map.toml".to_string(), b"[hero]\nx = 1\n".to_vec()),
+    ];
+    let stale = build::stale_of(&overlays);
+    assert_eq!(stale.len(), 1, "only the broken TOML is stale: {stale:?}");
+    assert_eq!(stale[0].path, "package.toml");
+    assert_eq!(stale[0].line, 2);
+}
+
+#[test]
+fn the_workspace_takes_the_stale_list_of_the_build_and_keeps_the_last_good_package() {
+    let copy = Copy::of("hello-story");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let good = build::run_fast(ws.job(None, "en", None)).unwrap();
+    assert!(ws.install_fast(good).is_some(), "a first build is taken");
+    assert!(ws.stale.is_empty());
+    let kept = ws.package().unwrap();
+
+    // A build whose own texts did not parse (its stale list says so): refused, the package kept.
+    let stale = vec![Stale { path: "package.toml".into(), line: 2, message: "expected a value".into() }];
+    let bad = build::Fast {
+        package: std::sync::Arc::new(crate::pack::load::Package::parse(crate::pack::files::Files::default()).0),
+        map: None,
+        compiled: None,
+        stale: stale.clone(),
+        spans: None,
+    };
+    assert!(ws.install_fast(bad).is_none(), "a stale build is not taken");
+    assert_eq!(ws.stale, stale, "the stale list is the build's");
+    assert!(Arc::ptr_eq(&ws.package().unwrap(), &kept), "the last good package stays");
+    assert!(ws.problems.first().is_some_and(|d| d.file == "package.toml" && d.line == Some(2)), "the stale document is listed first");
+
+    // The next good build clears the stale list.
+    let good = build::run_fast(ws.job(None, "en", None)).unwrap();
+    assert!(ws.install_fast(good).is_some());
+    assert!(ws.stale.is_empty());
 }

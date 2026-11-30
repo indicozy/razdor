@@ -525,7 +525,7 @@ impl Viewer<'_> {
                                     match map::locator_of(&entry.map_or_else(String::new, |e| e.file.clone()), spec, &m.sel) {
                                         Some(at) => match self.ws.apply(razdor::studio::Edit::SetCell { at, cell: m.target }) {
                                             Ok(()) => {
-                                                self.changed = true;
+                                                self.edited = true;
                                                 m.serial = Some(good.serial);
                                                 canvas.moving = Some(m);
                                             }
@@ -583,7 +583,7 @@ impl Viewer<'_> {
                                             (true, Some(spec), Some(entry)) => match map::locator_of(&entry.file, spec, &m.sel) {
                                                 Some(at) => match self.ws.apply(razdor::studio::Edit::SetCell { at, cell: m.target }) {
                                                     Ok(()) => {
-                                                        self.changed = true;
+                                                        self.edited = true;
                                                         m.serial = Some(good.serial);
                                                         canvas.moving = Some(m);
                                                     }
@@ -808,7 +808,7 @@ impl Viewer<'_> {
                                     painted.push((x as u32, y as u32, code));
                                 }
                             }
-                            self.changed = true;
+                            self.edited = true;
                         }
                         Err(e) => self.log.push(e),
                     }
@@ -983,7 +983,7 @@ impl Viewer<'_> {
             Act::Paste(at) => {
                 let set = self.layer_set();
                 if selection::commit_float(self.ws, self.maps, self.canvas, &set, at, self.log) {
-                    self.changed = true;
+                    self.edited = true;
                 }
             }
             Act::Burn => {
@@ -1013,7 +1013,7 @@ impl Viewer<'_> {
         let painted: Vec<(u32, u32, u8)> = cells.iter().filter(|c| c.0 >= 0 && c.1 >= 0).map(|&(x, y, c)| (x as u32, y as u32, c)).collect();
         match brush::commit(self.ws, label, map, edits, cells) {
             Ok(()) => {
-                self.changed = true;
+                self.edited = true;
                 if !painted.is_empty() {
                     self.maps.repaint(&painted);
                 }
@@ -1066,7 +1066,7 @@ impl Viewer<'_> {
                     _ => Selection::Object(existing),
                 };
                 self.log.push(trf!("Added {what} at ({x}, {y})", what = sel_name(&sel), x, y));
-                self.changed = true;
+                self.edited = true;
                 self.select(sel);
             }
             Err(e) => self.log.push(e),
@@ -1201,13 +1201,13 @@ impl Viewer<'_> {
             "copy" => selection::copy(self.ws, self.maps, self.canvas, &set, self.log),
             "cut" => {
                 if selection::cut(self.ws, self.maps, self.canvas, &set, self.log) {
-                    self.changed = true;
+                    self.edited = true;
                 }
             }
             "paste" => selection::arm_paste(self.canvas, self.log),
             "delete" => {
                 if selection::delete(self.ws, self.maps, self.canvas, &set, self.log) {
-                    self.changed = true;
+                    self.edited = true;
                 }
             }
             "save-stamp" => {

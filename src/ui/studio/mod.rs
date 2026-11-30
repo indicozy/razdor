@@ -3,11 +3,14 @@
 //! layers, the minimap and the stamps. egui over the game's own window (`egui-macroquad`),
 //! docked with `egui_dock`. The model is `razdor::studio`.
 //!
-//! Timing. A change asks for a rebuild of the package after 300 ms without another change (the
-//! debounce); a run of typing in the Script is one undo step after the same pause. The rebuild
-//! runs on the studio's build thread (`razdor::studio::worker`): the window keeps its last good
-//! state until the result comes, and a result older than the one applied is dropped. Outside
-//! changes settle for 250 ms before they are read.
+//! Timing. A typed change in the Script asks for a rebuild of the package after 300 ms without
+//! another keystroke (the debounce); a run of typing is one undo step after the same pause. A
+//! canvas edit (a placed object, a painted stroke, a cut, paste or delete, undo and redo) asks at
+//! once. The rebuild runs on the studio's build thread (`razdor::studio::worker`) in two stages:
+//! the package and the shown map come first (the canvas redraws), the checks and the story walk
+//! follow (the Problems and the unreached cells). The window keeps its last good state until a
+//! stage comes, and a stage older than the one applied is dropped. Outside changes settle for
+//! 250 ms before they are read.
 //!
 //! Desktop only: the whole module is compiled out of Android and iOS (see `ui/mod.rs`).
 
@@ -39,9 +42,9 @@ use razdor::dt::install::DtInstall;
 use razdor::i18n::{n_, tr};
 use razdor::pack::diag::{Diagnostic, Severity};
 use razdor::pack::load::{line_of, Package};
-use razdor::studio::build::Job;
+use razdor::studio::build::{Job, MapSpans};
 use razdor::studio::map::{choose_map, map_of_file, marks, selection_of, targets, MapView, Selection};
-use razdor::studio::worker::Worker;
+use razdor::studio::worker::{Done, Gate, Worker};
 use razdor::studio::{is_text, unified, Installed, Reconcile, Workspace};
 use razdor::trf;
 
@@ -58,8 +61,7 @@ pub const DEFAULT_PACKAGE: &str = "examples/packs/hello-story";
 const ERROR_RED: Color32 = Color32::from_rgb(0xe0, 0x5a, 0x5a);
 const WARNING_AMBER: Color32 = Color32::from_rgb(0xe8, 0xb0, 0x4f);
 
-/// Quiet time after a change before the package is rebuilt, and after a keystroke before its
-/// undo step is recorded.
+/// Quiet time after a keystroke before the package is rebuilt, and before its undo step is recorded.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Quiet time after an outside change before the file is read.
 const SETTLE: Duration = Duration::from_millis(250);
@@ -186,10 +188,12 @@ pub struct StudioScreen {
     installed: bool,
     /// The game's install, shared with the build thread (made at the first frame that has one).
     install: Option<Arc<DtInstall>>,
-    /// The build thread, and the generations: the last asked, the last applied.
+    /// The build thread, and the generations: the last asked, the last applied (per stage).
     worker: Option<Worker>,
     gen: u64,
-    applied: u64,
+    applied: Gate,
+    /// The table spans of the shown map's `map.toml`, with the generation of the build they are of.
+    map_spans: Option<(u64, MapSpans)>,
     /// A rebuild is due (a change settled, a map was shown, a file was saved).
     want_build: bool,
     /// The snapshot's build waits for its result before the first frame is drawn.
@@ -268,7 +272,8 @@ impl StudioScreen {
             install: None,
             worker: Some(Worker::start()),
             gen: 0,
-            applied: 0,
+            applied: Gate::default(),
+            map_spans: None,
             want_build: true,
             wait_build: false,
             check_asked: false,
@@ -348,12 +353,20 @@ impl StudioScreen {
         }
     }
 
+    /// A typed change: the rebuild waits for the pause (`DEBOUNCE`).
     fn touch(&mut self) {
         let now = Instant::now();
         self.debounce = Some(now);
         self.burst = Some(now);
         self.want_build = true;
-        self.marks_dirty = true;
+    }
+
+    /// A canvas edit, undo or redo: the rebuild is asked at once (the worker keeps only the newest).
+    fn touch_now(&mut self) {
+        let now = Instant::now();
+        self.debounce = None;
+        self.burst = Some(now);
+        self.want_build = true;
     }
 
     /// Asks for a rebuild now (the save, the map switch, the check).
@@ -374,59 +387,93 @@ impl StudioScreen {
         worker.send(self.gen, job);
     }
 
-    /// Takes the finished rebuilds that are ready.
+    /// Takes the finished stages that are ready.
     fn poll_build(&mut self) {
-        while let Some((gen, result)) = self.worker.as_ref().and_then(Worker::try_recv) {
-            self.apply_build(gen, result);
+        while let Some(done) = self.worker.as_ref().and_then(Worker::try_recv) {
+            self.apply_done(done);
         }
     }
 
-    /// Waits for the build asked last (a snapshot draws the state of the build, not the one before).
+    /// Waits for the build asked last (a snapshot draws the state of the build, not the one before):
+    /// its fast stage, and its slow stage when the fast one was taken.
     fn wait_for_build(&mut self) {
         self.debounce = None;
         self.request_build();
-        loop {
-            let Some((gen, result)) = self.worker.as_ref().and_then(|w| w.recv_timeout(SNAPSHOT_WAIT)) else { break };
-            let reached = gen >= self.gen;
-            self.apply_build(gen, result);
-            if reached {
+        while let Some(done) = self.worker.as_ref().and_then(|w| w.recv_timeout(SNAPSHOT_WAIT)) {
+            if self.apply_done(done) {
                 break;
             }
         }
     }
 
-    /// Applies one finished rebuild, if it is newer than the last one applied.
-    fn apply_build(&mut self, gen: u64, result: Result<razdor::studio::build::Built, String>) {
-        match result {
-            Ok(built) if gen > self.applied => {
-                self.applied = gen;
-                let done = self.ws.install(built);
-                self.apply_installed(done);
-                self.keep_a_map();
+    /// Applies one finished stage. Returns whether it ends the wait for the build asked last (its
+    /// slow stage, or a fast stage that was not taken or failed).
+    fn apply_done(&mut self, done: Done) -> bool {
+        match done {
+            Done::Fast(gen, Ok(fast)) => {
+                let taken = self.apply_fast(gen, *fast);
+                !taken && gen >= self.gen
             }
-            Ok(_) => {}
-            Err(e) => self.log.push(e),
+            Done::Fast(gen, Err(e)) => {
+                self.log.push(e);
+                self.finish_check();
+                gen >= self.gen
+            }
+            Done::Slow(gen, slow) => {
+                self.apply_slow(gen, slow);
+                gen >= self.gen
+            }
         }
+    }
+
+    /// Applies a fast stage if it is newer than the last one. Returns whether it was taken.
+    fn apply_fast(&mut self, gen: u64, fast: razdor::studio::build::Fast) -> bool {
+        if !self.applied.fast_is_newer(gen) {
+            return false;
+        }
+        let installed = self.ws.install_fast(fast);
+        self.applied.set_fast_taken(installed.is_some());
+        self.marks_dirty = true;
+        let Some(mut done) = installed else { return false };
+        if let Some(spans) = done.spans.take() {
+            self.map_spans = Some((gen, spans));
+        }
+        self.apply_installed(done);
+        self.keep_a_map();
+        true
+    }
+
+    /// Applies a slow stage: its problems, and the unreached cells of the shown map. Only when the fast
+    /// stage of its generation was taken.
+    fn apply_slow(&mut self, gen: u64, slow: razdor::studio::build::Slow) {
+        if self.applied.slow_is_newer(gen) {
+            self.ws.install_slow(slow.report);
+            if self.maps.map.is_some() && self.maps.map == slow.map {
+                if let Some(unreached) = slow.unreached {
+                    self.canvas.unreached = unreached;
+                }
+            }
+            self.marks_dirty = true;
+        }
+        self.finish_check();
+    }
+
+    /// The Check button's counts, once its build's checks are in.
+    fn finish_check(&mut self) {
         if self.check_asked {
             self.check_asked = false;
             let errors = self.ws.problems.iter().filter(|d| d.severity == Severity::Error).count();
             let warnings = self.ws.problems.len() - errors;
             self.log.push(trf!("Check: {errors} errors, {warnings} warnings", errors, warnings));
         }
-        self.marks_dirty = true;
     }
 
-    /// The map's compile and walk of an installed rebuild (for the shown map only).
+    /// The map's compile of an installed fast stage (for the shown map only).
     fn apply_installed(&mut self, done: Installed) {
         let Some(map) = done.map else { return };
         if let Some(compiled) = done.compiled {
             self.map_problems = self.maps.install(&map, compiled);
             self.canvas.moving = None;
-        }
-        if self.maps.map.as_deref() == Some(map.as_str()) {
-            if let Some(unreached) = done.unreached {
-                self.canvas.unreached = unreached;
-            }
         }
     }
 
@@ -456,7 +503,8 @@ impl StudioScreen {
     }
 
     /// Makes the canvas's marks again when they are due: the shown map's tables, each with the
-    /// diagnostics of its lines (`studio::map::marks`).
+    /// diagnostics of its lines (`studio::map::marks`). The tables come from the last build's spans;
+    /// while an edit is pending (the text is not the build's), the old marks stay until the next build.
     fn refresh_marks(&mut self) {
         if !self.marks_dirty {
             return;
@@ -466,10 +514,13 @@ impl StudioScreen {
             self.canvas.marks.clear();
             return;
         };
+        let Some((gen, cached)) = &self.map_spans else { return };
+        if *gen != self.gen || self.want_build || cached.map != map {
+            return;
+        }
         let file = format!("maps/{map}/map.toml");
         let text = self.ws.text_of(&file).unwrap_or_default();
-        let spans = self.ws.spans(&file).unwrap_or_default();
-        self.canvas.marks = marks(&file, &text, &spans, &self.all_problems());
+        self.canvas.marks = marks(&file, &text, &cached.spans, &self.all_problems());
     }
 
     /// Reads the outside changes the watcher reported, once they settle, and asks the model what
@@ -590,6 +641,7 @@ impl StudioScreen {
             open: None,
             focus_map: false,
             changed: false,
+            edited: false,
         };
         let mut drawer_open = self.drawer_open;
         let mut drawer = self.drawer;
@@ -610,12 +662,15 @@ impl StudioScreen {
             .show_close_buttons(false)
             .show_leaf_close_all_buttons(false)
             .show(ctx, &mut viewer);
-        let (open, focus_map, changed) = (viewer.open.take(), viewer.focus_map, viewer.changed);
+        let (open, focus_map, changed, edited) = (viewer.open.take(), viewer.focus_map, viewer.changed, viewer.edited);
         if let Some(id) = strip_cmd {
             self.run_command(id, prefs);
         }
         if changed {
             self.touch();
+        }
+        if edited {
+            self.touch_now();
         }
         if let Some(path) = open {
             self.open_file(&path);
@@ -807,7 +862,7 @@ impl StudioScreen {
                 if self.ws_kind == WsKind::Map && self.canvas.sel.is_some() {
                     let set = selection::set_of(&self.canvas, &self.maps);
                     if selection::delete(&mut self.ws, &mut self.maps, &mut self.canvas, &set, &mut self.log) {
-                        self.touch();
+                        self.touch_now();
                     }
                 } else {
                     self.delete_selection();
@@ -868,7 +923,7 @@ impl StudioScreen {
                     let at = self.canvas.hover.map_or(self.canvas.clip_origin, |(x, y)| (i64::from(x), i64::from(y)));
                     let set = selection::set_of(&self.canvas, &self.maps);
                     if selection::commit_float(&mut self.ws, &mut self.maps, &mut self.canvas, &set, at, &mut self.log) {
-                        self.touch();
+                        self.touch_now();
                     }
                 }
             }
@@ -894,13 +949,13 @@ impl StudioScreen {
             Clip::Copy => selection::copy(&mut self.ws, &self.maps, &mut self.canvas, &set, &mut self.log),
             Clip::Cut => {
                 if selection::cut(&mut self.ws, &mut self.maps, &mut self.canvas, &set, &mut self.log) {
-                    self.touch();
+                    self.touch_now();
                 }
             }
             Clip::Paste => selection::arm_paste(&mut self.canvas, &mut self.log),
             Clip::PasteInPlace => {
                 if selection::paste_in_place(&mut self.ws, &mut self.maps, &mut self.canvas, &set, &mut self.log) {
-                    self.touch();
+                    self.touch_now();
                 }
             }
         }
@@ -930,7 +985,7 @@ impl StudioScreen {
         let set = selection::set_of(&self.canvas, &self.maps);
         if selection::delete(&mut self.ws, &mut self.maps, &mut self.canvas, &set, &mut self.log) {
             self.selection = None;
-            self.touch();
+            self.touch_now();
         }
     }
 
@@ -998,7 +1053,7 @@ impl StudioScreen {
         match self.ws.undo() {
             Ok(Some(label)) => {
                 self.log.push(trf!("Undone: {label}", label));
-                self.touch();
+                self.touch_now();
             }
             Ok(None) => {}
             Err(e) => self.log.push(e),
@@ -1009,7 +1064,7 @@ impl StudioScreen {
         match self.ws.redo() {
             Ok(Some(label)) => {
                 self.log.push(trf!("Redone: {label}", label));
-                self.touch();
+                self.touch_now();
             }
             Ok(None) => {}
             Err(e) => self.log.push(e),
@@ -1271,8 +1326,10 @@ struct Viewer<'a> {
     /// Requests for after the dock is drawn: a file to open, the Map tab to show.
     open: Option<String>,
     focus_map: bool,
-    /// A document or the package changed in this frame (the rebuild and the burst timers start).
+    /// A document changed in this frame by typing (the rebuild waits for the debounce, the burst timers start).
     changed: bool,
+    /// The canvas changed the package in this frame (the rebuild is asked at once).
+    edited: bool,
 }
 
 impl TabViewer for Viewer<'_> {

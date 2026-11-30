@@ -2,7 +2,13 @@
 //! worker thread: the folder read from disk with the open documents' text (and the painted
 //! terrains) over it, parsed, checked, and the shown map compiled on the install and walked for its
 //! unreached story cells (`pack::reach`). Nothing here touches the window or the workspace.
+//!
+//! A rebuild has two stages. The fast stage ([`run_fast`]) reads and parses the package, compiles the
+//! shown map and reads the shown map's table spans and the stale documents; the window shows it as
+//! soon as it is ready. The slow stage ([`check_stage`], [`unreached_stage`]) runs the rules and the
+//! story walk, and only its problems and unreached cells wait for it.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,9 +17,12 @@ use crate::pack::check;
 use crate::pack::compile::{self, Compiled};
 use crate::pack::diag::Report;
 use crate::pack::files::Files;
-use crate::pack::load::Package;
+use crate::pack::load::{line_of, Package};
 use crate::pack::reach::{self, Site};
 use crate::pack::terrain::{self, Palette};
+use crate::studio::edit::{self, Locator};
+use crate::studio::Stale;
+use toml_edit::DocumentMut;
 
 /// What one rebuild reads.
 pub struct Job {
@@ -29,36 +38,107 @@ pub struct Job {
     pub install: Option<Arc<DtInstall>>,
 }
 
-/// What one rebuild made.
-pub struct Built {
+/// The fast stage of a rebuild: what the window shows at once.
+pub struct Fast {
     /// The package as read, the overlays over the disk.
-    pub package: Package,
-    /// The checks' diagnostics (the parse problems first).
-    pub report: Report,
-    /// The map the compile and the walk are of.
+    pub package: Arc<Package>,
+    /// The map the compile is of.
     pub map: Option<String>,
     /// The compile of the map: its scenario, or the report of why it did not compile.
     pub compiled: Option<Result<Compiled, Report>>,
+    /// The open TOML documents that do not parse, as of the job's texts.
+    pub stale: Vec<Stale>,
+    /// The byte ranges of the shown map's tables (`edit::spans` of its `map.toml`), when a map is shown.
+    pub spans: Option<MapSpans>,
+}
+
+/// The table spans of one map's `map.toml`, as of one rebuild's text.
+pub struct MapSpans {
+    /// The map the spans are of.
+    pub map: String,
+    pub spans: Vec<(Locator, Range<usize>)>,
+}
+
+/// The slow stage of a rebuild: the checks' problems and the story cells the hero cannot reach.
+pub struct Slow {
+    /// The map the unreached cells are of.
+    pub map: Option<String>,
+    /// The checks' diagnostics (the parse problems first).
+    pub report: Report,
     /// The story cells the hero's start cannot reach on foot, when the map's story reads.
     pub unreached: Option<Vec<Site>>,
 }
 
-/// Runs a rebuild. An error only when the folder cannot be read at all.
+/// What one whole rebuild made: both stages.
+pub struct Built {
+    pub fast: Fast,
+    pub slow: Slow,
+}
+
+/// Runs a whole rebuild (both stages). An error only when the folder cannot be read at all.
 pub fn run(job: Job) -> Result<Built, String> {
+    let fast = run_fast(job)?;
+    let slow = run_slow(&fast.package, fast.map.as_deref());
+    Ok(Built { fast, slow })
+}
+
+/// The fast stage: the folder with the overlays over it, parsed, the shown map compiled, its spans
+/// and the stale documents. An error only when the folder cannot be read at all.
+pub fn run_fast(job: Job) -> Result<Fast, String> {
+    let stale = stale_of(&job.overlays);
     let mut files = Files::load(&job.root)?;
     for (path, bytes) in job.overlays {
         files.overlay(&path, bytes)?;
     }
     let (package, _) = Package::parse(files);
-    let report = check::check(&package);
-    let (compiled, unreached) = match (&job.map, &job.install) {
-        (Some(map), install) => {
-            let compiled = install.as_ref().map(|i| compile::compile_drawn(&package, i, &job.lang, map));
-            (compiled, unreached_of(&package, map))
-        }
-        (None, _) => (None, None),
+    let compiled = match (&job.map, &job.install) {
+        (Some(map), Some(install)) => Some(compile::compile_drawn(&package, install, &job.lang, map)),
+        _ => None,
     };
-    Ok(Built { package, report, map: job.map, compiled, unreached })
+    let spans = job.map.as_ref().map(|map| map_spans(&package, map));
+    Ok(Fast { package: Arc::new(package), map: job.map, compiled, stale, spans })
+}
+
+/// The slow stage: the checks, and the unreached story cells of the shown map.
+pub fn run_slow(package: &Package, map: Option<&str>) -> Slow {
+    Slow { map: map.map(str::to_string), report: check_stage(package), unreached: map.and_then(|m| unreached_stage(package, m)) }
+}
+
+/// The slow stage's first part: the checks.
+pub fn check_stage(package: &Package) -> Report {
+    check::check(package)
+}
+
+/// The slow stage's second part: the story cells of `map` the hero's start cannot reach on foot.
+pub fn unreached_stage(package: &Package, map: &str) -> Option<Vec<Site>> {
+    unreached_of(package, map)
+}
+
+/// The table spans of `map`'s `map.toml` as the package has it (the overlays over the disk).
+fn map_spans(package: &Package, map: &str) -> MapSpans {
+    let file = format!("maps/{map}/map.toml");
+    let spans = package
+        .files
+        .get(&file)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|text| edit::spans(&file, text).ok())
+        .unwrap_or_default();
+    MapSpans { map: map.to_string(), spans }
+}
+
+/// The open TOML documents among the overlays whose text does not parse, with the parser's line and
+/// message.
+pub fn stale_of(overlays: &[(String, Vec<u8>)]) -> Vec<Stale> {
+    overlays
+        .iter()
+        .filter(|(path, _)| path.ends_with(".toml"))
+        .filter_map(|(path, bytes)| {
+            let text = std::str::from_utf8(bytes).ok()?;
+            let err = text.parse::<DocumentMut>().err()?;
+            let line = err.span().map_or(1, |s| line_of(text, s.start));
+            Some(Stale { path: path.clone(), line, message: err.message().to_string() })
+        })
+        .collect()
 }
 
 /// The story cells of `map` the hero's start cannot reach on foot (`pack::reach`), or `None` when
