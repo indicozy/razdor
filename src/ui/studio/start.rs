@@ -221,6 +221,10 @@ impl StartPage {
                 });
             });
         });
+        // An action that goes through clears the error of the last one.
+        if !matches!(action, Action::None) {
+            self.error = None;
+        }
         action
     }
 

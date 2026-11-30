@@ -191,9 +191,10 @@ impl Binding {
         Binding { ctrl: m.command, shift: m.shift, alt: m.alt, key }
     }
 
-    /// A key a text field takes as typing (no Ctrl or Alt): refused while a field has the keyboard.
+    /// A key a text field takes as typing (no Ctrl or Alt, and not a function key): refused while a
+    /// field has the keyboard. The function keys always reach the commands (Check is F7).
     fn typing(&self) -> bool {
-        !self.ctrl && !self.alt
+        !self.ctrl && !self.alt && !matches!(self.key, Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12)
     }
 }
 
@@ -558,5 +559,13 @@ mod tests {
         assert_eq!(tip(save, &prefs), "Save · Ctrl+S", "the English catalogue text is the name");
         let palette = command("palette").expect("palette");
         assert!(tip(palette, &prefs).starts_with("Command palette · Ctrl+Shift+P"), "{}", tip(palette, &prefs));
+    }
+
+    #[test]
+    fn function_keys_are_not_typing_so_a_text_field_does_not_take_check() {
+        let key = |key: Key| Binding { ctrl: false, shift: false, alt: false, key };
+        assert!(!key(Key::F7).typing(), "F7 reaches the commands while a field has focus");
+        assert!(key(Key::A).typing(), "a letter is still typing");
+        assert!(!Binding { ctrl: true, shift: false, alt: false, key: Key::A }.typing());
     }
 }

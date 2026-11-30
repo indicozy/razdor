@@ -2170,3 +2170,33 @@ fn marquee_delete_and_cut_timing_on_a_real_map() {
     eprintln!("undo of cut: {:.1} ms", ms(t));
     assert_eq!(ws.text_of(&file).unwrap(), text, "undo of the cut restores the text exactly");
 }
+
+#[test]
+fn a_dirty_file_changed_on_disk_is_not_saved_until_its_question_is_answered() {
+    let copy = Copy::of("hello-story");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let idx = ws.open_doc("package.toml").unwrap();
+    let on_disk_before = fs::read_to_string(copy.0.join("package.toml")).unwrap();
+    ws.docs[idx].text.push_str("# typed\n");
+    let disk = format!("{}# disk\n", ws.docs[idx].saved);
+    assert!(matches!(ws.on_disk_change("package.toml", &disk), Reconcile::Asks { .. }));
+    assert!(ws.save(idx).is_err(), "a save would write over the disk text");
+    assert_eq!(fs::read_to_string(copy.0.join("package.toml")).unwrap(), on_disk_before);
+    ws.keep_mine("package.toml", &disk).unwrap();
+    ws.save(idx).unwrap();
+    assert!(!ws.docs[idx].is_dirty());
+    assert_eq!(fs::read_to_string(copy.0.join("package.toml")).unwrap(), ws.docs[idx].text);
+}
+
+#[test]
+fn a_text_file_whose_creation_is_undone_can_be_created_again() {
+    let copy = Copy::of("hello-story");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    ws.create_text_file("texts/new-lang.toml", "a = 1\n", "new text").unwrap();
+    assert!(ws.undo().unwrap().is_some());
+    ws.create_text_file("texts/new-lang.toml", "b = 2\n", "new text").unwrap();
+    let open: Vec<_> = ws.docs.iter().filter(|d| d.path == "texts/new-lang.toml").collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].text, "b = 2\n");
+    assert!(ws.create_text_file("texts/new-lang.toml", "c = 3\n", "new text").is_err(), "an open text is not created twice");
+}

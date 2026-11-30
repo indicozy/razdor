@@ -25,7 +25,7 @@ mod settings;
 mod theme;
 mod workspaces;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -223,8 +223,8 @@ pub struct StudioScreen {
     watch: Option<watch::Watch>,
     /// Outside changes seen and not read yet: the path, and when it was seen.
     disk_pending: BTreeMap<String, Instant>,
-    /// A dirty file changed on disk: the question.
-    conflict: Option<Conflict>,
+    /// Dirty files changed on disk: their questions, asked one after another.
+    conflicts: VecDeque<Conflict>,
     /// Leaving with unsaved changes: the prompt is shown.
     exit_prompt: bool,
     /// Tab hides the side panels (the tool strip, the docks but the Map tab): the canvas takes the width.
@@ -291,7 +291,7 @@ impl StudioScreen {
             cursor_seen: None,
             watch,
             disk_pending: BTreeMap::new(),
-            conflict: None,
+            conflicts: VecDeque::new(),
             exit_prompt: false,
             side_hidden: false,
             snap_ws: None,
@@ -584,7 +584,14 @@ impl StudioScreen {
                     self.log.push(trf!("{path} changed on disk: reloaded (Ctrl+Z takes the old text back)", path));
                     self.touch();
                 }
-                Reconcile::Asks { path, disk } => self.conflict = Some(Conflict { path, disk, diff: None }),
+                Reconcile::Asks { path, disk } => match self.conflicts.iter_mut().find(|c| c.path == path) {
+                    // The same file again: its question shows the newest disk text.
+                    Some(c) => {
+                        c.disk = disk;
+                        c.diff = None;
+                    }
+                    None => self.conflicts.push_back(Conflict { path, disk, diff: None }),
+                },
             }
         }
     }
@@ -599,8 +606,9 @@ impl StudioScreen {
             self.lay_out(ctx, prefs, zoom_before);
         }
         let mut action = Action::None;
-        // The shortcuts wait while the Settings window captures a key, and while the palette has the keyboard.
-        if !self.settings.capturing() && !self.palette.is_open() {
+        // The shortcuts wait while the Settings window captures a key, while the palette has the keyboard,
+        // and while a question of the studio is open.
+        if !self.settings.capturing() && !self.palette.is_open() && !self.modal_open() {
             if let Some(asked) = self.commands_frame(ctx, prefs) {
                 action = asked;
             }
@@ -1165,9 +1173,15 @@ impl StudioScreen {
         self.reload();
     }
 
+    /// Whether a question is open that the shortcuts must not get past: the exit prompt, a file changed
+    /// on disk, the Burn question, the stamp prompt.
+    fn modal_open(&self) -> bool {
+        self.exit_prompt || !self.conflicts.is_empty() || self.canvas.burn_asked || self.canvas.stamp_prompt
+    }
+
     /// The question about a file changed on disk: Reload, Keep mine, or the diff first.
     fn conflict_ui(&mut self, ctx: &egui::Context) {
-        let Some(c) = self.conflict.as_mut() else { return };
+        let Some(c) = self.conflicts.front_mut() else { return };
         let mut answer: Option<bool> = None;
         let title = trf!("{path} changed on disk", path = c.path);
         let mine = self.ws.docs.iter().find(|d| d.path == c.path).map(|d| d.text.clone()).unwrap_or_default();
@@ -1198,7 +1212,7 @@ impl StudioScreen {
             }
         });
         let Some(answer) = answer else { return };
-        let Some(c) = self.conflict.take() else { return };
+        let Some(c) = self.conflicts.pop_front() else { return };
         let result = if answer { self.ws.take_disk(&c.path, &c.disk) } else { self.ws.keep_mine(&c.path, &c.disk) };
         match result {
             Ok(()) if answer => {

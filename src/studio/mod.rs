@@ -79,6 +79,9 @@ pub struct Workspace {
     pub stale: Vec<Stale>,
     /// The undo and redo stacks of the package.
     pub history: history::History,
+    /// The open documents whose disk text changed under them and that the user has not answered yet
+    /// (`Reconcile::Asks`). Such a document is not saved: that would write over the disk text.
+    pub unanswered: Vec<String>,
     /// The table spans of the TOML files read so far, each kept with the text it was read from (see
     /// [`Workspace::with_spans`]).
     spans_cache: RefCell<HashMap<String, SpanCache>>,
@@ -178,6 +181,7 @@ impl Workspace {
             package: None,
             stale: Vec::new(),
             history: history::History::default(),
+            unanswered: Vec::new(),
             spans_cache: RefCell::new(HashMap::new()),
             burst: None,
             stroke: None,
@@ -234,6 +238,9 @@ impl Workspace {
     pub fn save(&mut self, idx: usize) -> Result<(), String> {
         let doc = self.docs.get(idx).ok_or_else(|| format!("no open document {idx}"))?;
         let (path, text) = (doc.path.clone(), doc.text.clone());
+        if self.unanswered.contains(&path) {
+            return Err(format!("cannot save {path}: it changed on disk, and the change is not answered yet"));
+        }
         self.write_package_file(&path, text.as_bytes())?;
         let doc = &mut self.docs[idx];
         doc.saved = doc.text.clone();
@@ -600,13 +607,24 @@ impl Workspace {
     /// Creates a text file of the package (its text is `text`; not on disk until saved). Refused
     /// when the file exists or the path is not a package path. One undo step: undo empties it.
     pub fn create_text_file(&mut self, file: &str, text: &str, label: &str) -> Result<(), String> {
-        if self.root.join(file).exists() || self.docs.iter().any(|d| d.path == file) {
+        if self.root.join(file).exists() {
+            return Err(format!("{file} already exists"));
+        }
+        // A never-saved document, emptied by the undo of its creation, is open with no text: it is reused.
+        let reuse = self.docs.iter().position(|d| d.path == file);
+        if reuse.is_some_and(|i| !self.docs[i].text.is_empty() || !self.docs[i].saved.is_empty()) {
             return Err(format!("{file} already exists"));
         }
         safe_rel(file)?;
         self.end_text_edit();
-        self.docs.push(Doc { path: file.to_string(), text: text.to_string(), saved: String::new() });
-        self.record(Step::text(file, "", text, label));
+        let before = match reuse {
+            Some(i) => std::mem::replace(&mut self.docs[i].text, text.to_string()),
+            None => {
+                self.docs.push(Doc { path: file.to_string(), text: text.to_string(), saved: String::new() });
+                String::new()
+            }
+        };
+        self.record(Step::text(file, before.as_str(), text, label));
         Ok(())
     }
 
