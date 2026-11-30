@@ -101,8 +101,9 @@ through `apply_max`, so a recorder sees the moves the screen played.
   file and hash, the platform, the `Settings`, the experimental rules.
 - `BattleStart` (`recording/battle_start.rs`): what `Game::battle_start` reads before the fight
   (attacker, both sides' units with their squad index, the bench cells, the experience correction,
-  the flags, both building defences, the patch globals). `BattleStart::rebuild` makes the same calls
-  in the same order as `start_battle`.
+  the flags, both building defences, the patch globals, the day, the stakes, and `formation_cols`: the
+  battle formation's column count, 6 wide or 4 vanilla, none in a record made before 2026-12). `BattleStart::rebuild`
+  makes the same calls in the same order as `start_battle`, on the recorded formation when it has one.
 - Deployment in a record: a battle waits for its first action only when its record shows the deployment (a `Begin`,
   `MoveCard` or `SitOut` before it ends; `hook::playback_deploys`; a retreat is no deployment by itself). Any other record begins the battle at
   its start, as the game did before the deployment step (old recordings, the difftests' battles); its checks compare that

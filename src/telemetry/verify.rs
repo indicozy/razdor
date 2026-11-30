@@ -19,8 +19,9 @@ use razdor_wire::frame;
 
 use crate::rules::battle::{Battle, Outcome, Team};
 use crate::rules::content::Content;
+use crate::rules::formation::Formation;
 use crate::rules::recording::actions::{try_apply_battle, BattleAct};
-use crate::rules::recording::battle_start::BattleStart;
+use crate::rules::recording::battle_start::{formation_of_cols, BattleStart};
 use crate::rules::recording::file::read_cut;
 use crate::rules::recording::play::plays_turn;
 use crate::rules::recording::stream::{Entry, EngineInput, Input, PlayerAction};
@@ -111,9 +112,52 @@ pub fn verify(fetched: &[u8], content: Arc<Content>) -> Verdict {
     if start.max_ai || entries.iter().any(|e| matches!(e.input, Input::Engine(EngineInput::Max { .. }))) {
         return Verdict::Unverified("«Максимум» on the enemy side: its recorded moves are not replayed here".into());
     }
+    // A unit the install lacks (a mod not identified as one) cannot be replayed: not a suspicion.
+    let missing = unknown_units(&start, &content);
+    if missing > 0 {
+        return Verdict::Unverified(format!("the player's install has units this install does not ({missing}): a mod or another data set"));
+    }
+    // The battle is replayed under the rules the record was played with, not the install's defaults.
+    let base = content.with_experimental(header.experimental);
+    let mut first = None;
+    for formation in formations_to_try(&start, base.formation) {
+        let verdict = replay_verdict(&start, Arc::new(base.with_formation(formation)), &entries, &claim);
+        if verdict == Verdict::Ok {
+            return Verdict::Ok;
+        }
+        first.get_or_insert(verdict);
+    }
+    first.expect("at least one formation is tried")
+}
+
+/// How many of the battle's units (the player's and the enemy's) `content` does not know.
+fn unknown_units(start: &BattleStart, content: &Content) -> usize {
+    start.player.iter().map(|(_, u)| u).chain(start.enemy.iter()).filter(|u| content.try_unit(u.def).is_none()).count()
+}
+
+/// The formations the battle may have been fought in. A record that names its formation
+/// (`formation_cols`) has one. A record from before the formation was recorded (the adapter for
+/// old records): a player's unit or bench cell in column 4 or 5 exists only in the wide formation,
+/// so that one is tried alone; otherwise the install's formation is tried first, then the other.
+fn formations_to_try(start: &BattleStart, installed: Formation) -> Vec<Formation> {
+    match start.formation_cols {
+        Some(cols) => vec![formation_of_cols(cols).unwrap_or(installed)],
+        None => {
+            let wide_cell = start.player.iter().map(|(_, u)| u.slot).chain(start.bench.iter().copied()).any(|s| s.col >= 4);
+            if wide_cell {
+                return vec![Formation::WIDE];
+            }
+            let other = if installed == Formation::WIDE { Formation::VANILLA } else { Formation::WIDE };
+            vec![installed, other]
+        }
+    }
+}
+
+/// One replay of the record under `content`, and its verdict against the metadata's claim.
+fn replay_verdict(start: &BattleStart, content: Arc<Content>, entries: &[Entry], claim: &Claim) -> Verdict {
     // The engine is not built to take any record: a panic on a record is a record the engine cannot
     // have played, so it is suspicious, and the nightly run goes on with the next battle.
-    let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(&start, content, &entries)));
+    let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(start, content, entries)));
     let battle = match played {
         Ok(Ok(b)) => b,
         Ok(Err(e)) => return Verdict::Suspicious(e),
@@ -185,6 +229,10 @@ mod tests {
     use razdor_wire::frame;
 
     fn header() -> ReplayHeader {
+        header_with(ExperimentalRules::default())
+    }
+
+    fn header_with(experimental: ExperimentalRules) -> ReplayHeader {
         ReplayHeader {
             format: HEADER_FORMAT,
             razdor: "9.9.9".into(),
@@ -194,7 +242,7 @@ mod tests {
             map_hash: Some(0xabc),
             platform: platform(),
             settings: Settings { improved_ai: true, max_ai: false, max_guard: false, keep_xp_on_promotion: false, keep_formation: true, allow_unit_benching: false, pursue: true, walk_pace: 1.0 },
-            experimental: ExperimentalRules::default(),
+            experimental,
             language: "ru".into(),
         }
     }
@@ -203,10 +251,17 @@ mod tests {
     /// acts are recorded (`Begin`, then each accepted act or a pass). The enemy's turns are not
     /// recorded, unless `screen_shape`: then each is recorded as the battle screen records a computer
     /// turn it plays itself, a `HeroAutoStep` that plays it. Returns the battle's start and its acts.
-    fn played(c: &Arc<Content>, dt: &crate::dt::install::DtInstall, screen_shape: bool) -> Option<(BattleStart, Vec<BattleAct>, BattleOutcome)> {
+    fn played(c: &Arc<Content>, dt: &crate::dt::install::DtInstall, screen_shape: bool, rules: ExperimentalRules) -> Option<(BattleStart, Vec<BattleAct>, BattleOutcome)> {
+        played_in(c, dt, screen_shape, rules, 0..8)
+    }
+
+    /// `played` over the armies `armies` of the biggest map (the first one that ends).
+    fn played_in(c: &Arc<Content>, dt: &crate::dt::install::DtInstall, screen_shape: bool, rules: ExperimentalRules, armies: std::ops::Range<usize>) -> Option<(BattleStart, Vec<BattleAct>, BattleOutcome)> {
         let (m, s) = biggest(dt);
-        for i in 0..s.armies.len().min(8) {
+        for i in armies.start..armies.end.min(s.armies.len()) {
             let mut g0: Game = fresh(c, &m, &s);
+            g0.experimental = rules;
+            g0.content = Arc::new(g0.content.with_experimental(rules));
             g0.foe = Some(Foe::Army(i));
             let start = g0.battle_start();
             let mut live = g0.start_battle();
@@ -252,11 +307,15 @@ mod tests {
 
     /// The fetched frame of a record of `acts` with `outcome`, as the server sends it.
     fn fetched(start: &BattleStart, acts: &[BattleAct], outcome: BattleOutcome) -> Vec<u8> {
-        let record = cut_bytes(&header(), start, &entries(acts)).unwrap();
+        fetched_with(&header(), start, acts, outcome)
+    }
+
+    fn fetched_with(header: &ReplayHeader, start: &BattleStart, acts: &[BattleAct], outcome: BattleOutcome) -> Vec<u8> {
+        let record = cut_bytes(header, start, &entries(acts)).unwrap();
         let meta = serde_json::json!({
             "game": "dt",
             "mod_hash": null,
-            "rules": header().rules,
+            "rules": header.rules,
             "winner": outcome.winner,
             "turns": outcome.turns,
             "player_losses": outcome.player_losses,
@@ -269,7 +328,7 @@ mod tests {
     fn a_played_battle_verifies_and_its_tampered_copies_do_not() {
         let Some(dt) = base() else { return };
         let c = Arc::new(Content::from_dt(&dt));
-        let (start, acts, result) = played(&c, &dt, false).expect("a battle of the biggest map ends");
+        let (start, acts, result) = played(&c, &dt, false, ExperimentalRules::default()).expect("a battle of the biggest map ends");
         assert!(!acts.is_empty());
 
         // The honest record: every act legal, the result the battle's own.
@@ -295,10 +354,58 @@ mod tests {
     fn a_record_with_the_computer_turns_as_the_screen_records_them_verifies() {
         let Some(dt) = base() else { return };
         let c = Arc::new(Content::from_dt(&dt));
-        let (start, acts, result) = played(&c, &dt, true).expect("a battle of the biggest map ends");
+        let (start, acts, result) = played(&c, &dt, true, ExperimentalRules::default()).expect("a battle of the biggest map ends");
         // The screen's shape: the computer's turns are HeroAutoStep entries among the player's acts.
         assert!(acts.iter().any(|a| matches!(a, BattleAct::HeroAutoStep)), "the enemy's turns are recorded");
         assert_eq!(verify(&fetched(&start, &acts, result), c), Verdict::Ok);
+    }
+
+    /// A record made under the vanilla formation verifies on an install whose default is wide: by its
+    /// recorded field, and (the field removed, as a record from before it) by the adapter.
+    #[test]
+    fn a_record_of_the_other_formation_verifies_by_its_field_and_by_the_adapter() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let wide = Arc::new(c.with_formation(Formation::WIDE));
+        let vanilla = Arc::new(c.with_formation(Formation::VANILLA));
+        let (start, acts, result) = played(&vanilla, &dt, false, ExperimentalRules::default()).expect("a battle of the biggest map ends");
+        assert_eq!(start.formation_cols, Some(4), "the vanilla battle records its formation");
+        assert_eq!(verify(&fetched(&start, &acts, result), wide.clone()), Verdict::Ok);
+        let mut old = start.clone();
+        old.formation_cols = None;
+        assert_eq!(verify(&fetched(&old, &acts, result), wide.clone()), Verdict::Ok, "the adapter tries the other formation");
+
+        // A wide record without the field: its cells are in columns 4 and 5, so the adapter tries wide alone.
+        let (wstart, wacts, wresult) = played(&wide, &dt, false, ExperimentalRules::default()).expect("a battle of the biggest map ends");
+        let mut wold = wstart.clone();
+        wold.formation_cols = None;
+        assert_eq!(verify(&fetched(&wold, &wacts, wresult), c.clone()), Verdict::Ok, "a wide record reads wide by its cells");
+    }
+
+    /// A record played under an experimental rule verifies with that rule applied, though the
+    /// verifier's content has the defaults. (Whether this install's battles differ under a single
+    /// rule was not found for the candidates tried: the acceptance run on the real records is the
+    /// check that the header's rules are applied.)
+    #[test]
+    fn a_record_under_experimental_rules_verifies_with_them() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let rules = ExperimentalRules { strict_initiative: true, ..Default::default() };
+        let on = Arc::new(c.with_experimental(rules));
+        let (start, acts, result) = played(&on, &dt, false, rules).expect("a battle of the biggest map ends");
+        assert_eq!(verify(&fetched_with(&header_with(rules), &start, &acts, result), c), Verdict::Ok);
+    }
+
+    #[test]
+    fn a_record_with_a_unit_the_install_lacks_is_unverified() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let (mut start, acts, result) = played(&c, &dt, false, ExperimentalRules::default()).expect("a battle of the biggest map ends");
+        start.player[0].1.def = crate::rules::content::UnitId(u32::MAX);
+        match verify(&fetched(&start, &acts, result), c) {
+            Verdict::Unverified(r) => assert!(r.contains("units this install does not (1)"), "{r}"),
+            other => panic!("an unknown unit is unverified, got {other:?}"),
+        }
     }
 
     #[test]
