@@ -1,0 +1,49 @@
+# Razdor Studio: tool panel and Story workspace (2026-12-01)
+
+Owner's decisions from the grilling of 2026-12-01. Research behind them:
+`docs/specs/studio-editor-research-2026-12-01.md`. Branch: `studio-ui-2026-12-01`.
+
+## Destination
+
+The Studio's left panel follows the active tool and shows pictures for everything that can be placed; a
+right-hand Inspector edits what is selected; a «Сюжет» workspace edits a package's typed triggers, dialogs and
+variables with forms, and what is edited there runs in the game; an imported map's raw DT events are readable
+beside them. On top: play-test from Studio, live checks with usages, trigger templates.
+
+**Studio prioritizes desktop screens** (the owner, 2026-12-01): every screen is designed and checked on desktop
+first. On phones the new screens must open and work (no crash, no cut-off controls, mobile UI check run), with
+no phone-specific layout this round.
+
+## Decisions
+
+| # | Question | Decision |
+|---|---|---|
+| Q1 | Destination | A (tool panel + Story workspace) plus the best extras on top; the tool panel is the first slice |
+| Q2 | Which events are edited | Typed triggers and dialogs are edited; an imported map's raw DT events are shown read-only |
+| Q3 | Trigger runtime | Port it from `origin/v2-packages` (`src/rules/triggers.rs`) first, before the forms. Without packages the game stays 100% DT |
+| Q4 | Lua | Not this round unless the runtime cannot build without it; a trigger asking for Lua fails the package check with a clear message. Lua (custom fights, other triggers) is wanted later: backlog |
+| Q5 | Old story editor | Port the story model and use `story_forms.rs` as the form base; the trigger list and the workspace are written new on today's docks, undo and commands. A code read decides what fits |
+| Q6 | Sidebar | One panel whose contents follow the tool (DTMapEdit's palette does the same) |
+| Q7-8 | Pictures | A grid of sprite thumbnails with names and search for units, buildings and objects; the three text drop-downs leave the options bar |
+| Q9 | Selected object's properties | A new Inspector tab in the right column, Godot-style (changed markers, reset) |
+| Q10 | Where Story lives | Its own «Сюжет» workspace; the map as a side tab for picking places |
+| Q11 | Dialogs | A list of nodes (speaker, text, up to 5 choices, jump or actions, choices gated by variable conditions) with a preview; no node graph |
+| Q12 | Format gaps vs the original (time window, repeat, hero class) | Verify the gap table against the original's spec this round and record it; the format gains fields in a later round |
+| Q13 | Places for triggers | Pick a cell or paint a named area on the map; DT event points stay as imported |
+| Q14 | Phones | Desktop first, phones usable (see above) |
+| Q15a | Extras this round | Play-test from Studio; live checks + usages (jump to where a variable, dialog or area is used); trigger templates |
+| Q15b | Out of scope | Converting raw DT events into typed triggers; Lua editing; a dialog node graph; scenario-wide settings editing |
+
+## Backlog (wanted, not this round)
+
+- Lua for custom fights and other triggers (Q4).
+- A texts table for translators: every dialog and message text of a package, ru/en side by side (Q15a).
+- New trigger fields for confirmed gaps with the original (Q12).
+- Converting raw DT events into typed triggers; dialog node graph; scenario settings editing (Q15b).
+
+## Rules that apply
+
+- Every changed screen is a UI change: off-screen screenshots to the owner and their yes before it reaches `main`.
+- Editor rules from `docs/specs/rzpack-modding-plan-2026-11-30.md`: files with stable ids are the document;
+  commands are serde enums whose `apply` returns the inverse; Studio actions are also `razdor-pack`
+  subcommands; the editor core (`src/studio`) has no macroquad.
