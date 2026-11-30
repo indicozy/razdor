@@ -1734,3 +1734,247 @@ fn perf_map_edits() {
     }));
     let _ = fs::remove_dir_all(&dest);
 }
+
+/// Object edits shown at once (`MapView::patch_objects`): the patched scenario is the one a fresh
+/// compile of the edited text gives, for places, removals, moves and strokes. Two packages: the
+/// demo import (file-ordered objects) and a hand-written one (sorted objects, with ties).
+mod object_patch {
+    use super::*;
+    use crate::pack::compile::{self, Compiled};
+    use crate::pack::files::Files;
+    use crate::pack::import_dtm::tests::import_demo;
+    use crate::pack::load::Package;
+    use crate::studio::brush::{self, Forest};
+    use crate::studio::map::MapView;
+    use crate::studio::newpkg;
+    use crate::studio::place::{self, Place};
+
+    /// A package to test on: its map's id and its files.
+    struct Fixture {
+        map: String,
+        files: Files,
+    }
+
+    impl Fixture {
+        fn file(&self) -> String {
+            format!("maps/{}/map.toml", self.map)
+        }
+        fn text(&self) -> String {
+            self.files.text(&self.file()).unwrap().to_string()
+        }
+        fn package(&self) -> Package {
+            Package::parse(self.files.clone()).0
+        }
+        /// The compile the build makes, on the built-in content.
+        fn compiled(&self) -> Compiled {
+            let c = crate::rules::content::Content::builtin();
+            let picture: &dyn Fn(u32) -> Option<usize> = &|id| Some(id as usize * 10);
+            let base = compile::Base { units: &c.units, items: &c.items, picture };
+            compile::compile_with(&self.package(), &base, "en", &self.map).unwrap_or_else(|r| panic!("{}", r.to_text()))
+        }
+    }
+
+    fn fixtures() -> Vec<Fixture> {
+        let (_scenario, _pkg, imported) = import_demo();
+        let demo = Fixture { map: "demo".into(), files: imported.files.clone() };
+        // A hand-written package (sorted objects) with some objects, the first ones on the same cell.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let parent = std::env::temp_dir().join(format!("razdor-object-patch-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&parent);
+        fs::create_dir_all(&parent).unwrap();
+        let dir = newpkg::create(&parent, "objects").unwrap();
+        let files = Files::from_dir(&dir).unwrap();
+        let _ = fs::remove_dir_all(&parent);
+        let mut hand = Fixture { map: "main".into(), files };
+        let cells = [(30, 30), (12, 40), (30, 30), (5, 5), (20, 2), (12, 40), (40, 40), (7, 9)];
+        let kinds = ["trees", "hills", "stones", "thicket", "trees", "hills", "mountains", "trees"];
+        let mut text = hand.text();
+        for (&(x, y), kind) in cells.iter().zip(kinds) {
+            let fragment = place::fragment(&hand.map, Place::Object { kind, cell: (x, y) }, None);
+            text = ed::apply_to_text(&text, &Edit::Insert { at: Locator { file: hand.file(), kind: Kind::Object, id: None, index: 0 }, fragment }).unwrap();
+        }
+        hand.files.insert(&hand.file(), text);
+        vec![demo, hand]
+    }
+
+    /// The free cells of the map (no object on them), the first `n` in reading order.
+    fn free_cells(fx: &Fixture, n: usize) -> Vec<(i64, i64)> {
+        let taken: std::collections::BTreeSet<(i64, i64)> = brush::object_rows(&fx.text()).iter().map(|r| r.cell).collect();
+        let s = fx.compiled().scenario;
+        let (w, h) = (i64::from(s.width()), i64::from(s.height()));
+        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|c| !taken.contains(c)).take(n).collect()
+    }
+
+    fn object_at(fx: &Fixture, index: usize) -> Locator {
+        Locator { file: fx.file(), kind: Kind::Object, id: None, index }
+    }
+
+    /// Makes `edits` on the fixture: the shown map is patched at once, and the patched scenario equals
+    /// the fresh compile of the edited text. Moves the fixture to the edited text.
+    fn patch_matches_fresh(fx: &mut Fixture, edits: Vec<Edit>) {
+        let before = fx.text();
+        let mut maps = MapView::default();
+        maps.show(&fx.map);
+        maps.install(&fx.map, Ok(fx.compiled()));
+        let after = edits.iter().fold(before.clone(), |t, e| ed::apply_to_text(&t, e).unwrap());
+        assert!(maps.patch_objects(&before, &after, &edits), "the object edits are shown at once");
+        fx.files.insert(&fx.file(), after.clone());
+        let want = fx.compiled();
+        assert_eq!(want.objects.text, after, "the fresh compile is of the edited text");
+        let good = maps.current().unwrap();
+        assert_eq!(good.compiled.scenario.objects, want.scenario.objects, "the same objects, in the same order");
+        assert_eq!(good.compiled.objects.rows, want.objects.rows, "the same row of each table");
+        assert_eq!(good.compiled.objects.text, after);
+    }
+
+    #[test]
+    fn a_place_is_shown_like_a_fresh_compile() {
+        for mut fx in fixtures() {
+            let free = free_cells(&fx, 1)[0];
+            // A free cell, and the cell of the first object (the new object comes after its equals).
+            let tied = brush::object_rows(&fx.text())[0].cell;
+            for cell in [free, tied] {
+                let fragment = place::fragment(&fx.map, Place::Object { kind: "hills", cell: (cell.0 as u32, cell.1 as u32) }, None);
+                let at = object_at(&fx, 0);
+                patch_matches_fresh(&mut fx, vec![Edit::Insert { at, fragment }]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_removal_is_shown_like_a_fresh_compile() {
+        for mut fx in fixtures() {
+            for pick in [0, 1, 2] {
+                let n = brush::object_rows(&fx.text()).len();
+                assert!(n > 2, "the map has objects");
+                let index = [0, n / 2, n - 1][pick];
+                let at = object_at(&fx, index);
+                patch_matches_fresh(&mut fx, vec![Edit::Remove { at }]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_move_is_shown_like_a_fresh_compile_and_a_tie_is_left_to_a_sorted_build() {
+        for mut fx in fixtures() {
+            for index in [0, 3] {
+                let free = free_cells(&fx, 1)[0];
+                let edit = Edit::SetCell { at: object_at(&fx, index), cell: (free.0 as i32, free.1 as i32) };
+                patch_matches_fresh(&mut fx, vec![edit]);
+            }
+            // Onto the cell of another object: a sorted list would depend on the file order (left to the
+            // build); a file-ordered one has no such order and takes it.
+            let text = fx.text();
+            let rows = brush::object_rows(&text);
+            let tie = rows[1].cell;
+            let edit = Edit::SetCell { at: object_at(&fx, 5), cell: (tie.0 as i32, tie.1 as i32) };
+            let mut maps = MapView::default();
+            maps.show(&fx.map);
+            maps.install(&fx.map, Ok(fx.compiled()));
+            let after = ed::apply_to_text(&text, &edit).unwrap();
+            let sorted = fx.compiled().objects.sorted;
+            assert_eq!(maps.patch_objects(&text, &after, std::slice::from_ref(&edit)), !sorted);
+            if sorted {
+                fx.files.insert(&fx.file(), after);
+            }
+        }
+    }
+
+    #[test]
+    fn brush_strokes_are_shown_like_a_fresh_compile() {
+        for mut fx in fixtures() {
+            let cells = free_cells(&fx, 20);
+            let rows = brush::object_rows(&fx.text());
+            let forest = brush::forest_edits(&fx.file(), &rows, &cells, Forest::Family(2), false, 1);
+            patch_matches_fresh(&mut fx, forest);
+            let rows = brush::object_rows(&fx.text());
+            let erase = brush::plant_erase_edits(&fx.file(), &rows, &cells);
+            patch_matches_fresh(&mut fx, erase);
+            let rows = brush::object_rows(&fx.text());
+            let on_trees: Vec<(i64, i64)> = rows.iter().filter(|r| r.kind == "trees").map(|r| r.cell).take(10).collect();
+            let replace = brush::forest_edits(&fx.file(), &rows, &on_trees, Forest::Thicket, true, 1);
+            patch_matches_fresh(&mut fx, replace);
+        }
+    }
+
+    #[test]
+    fn a_key_edit_is_not_shown_at_once() {
+        for fx in fixtures() {
+            let text = fx.text();
+            let mut maps = MapView::default();
+            maps.show(&fx.map);
+            maps.install(&fx.map, Ok(fx.compiled()));
+            let edit = Edit::SetValue { at: object_at(&fx, 0), key: "sprite".into(), value: Value::from(12_i64) };
+            let after = ed::apply_to_text(&text, &edit).unwrap();
+            assert!(!maps.patch_objects(&text, &after, &[edit]), "a key edit waits for the build");
+        }
+    }
+
+    #[test]
+    fn a_text_the_scenario_was_not_compiled_from_is_not_patched() {
+        for fx in fixtures() {
+            let text = fx.text();
+            let mut maps = MapView::default();
+            maps.show(&fx.map);
+            maps.install(&fx.map, Ok(fx.compiled()));
+            let edit = Edit::Remove { at: object_at(&fx, 0) };
+            let stale = format!("{text}\n");
+            let after = ed::apply_to_text(&stale, &edit).unwrap();
+            assert!(!maps.patch_objects(&stale, &after, &[edit]));
+        }
+    }
+
+    /// Timing of an object edit on a big package, for the latency notes (not asserted): the edit with
+    /// the patch (`apply` + `patch_objects`) against the build's compile. Run with `STUDIO_PERF_PKG`
+    /// (the package folder) and `STUDIO_PERF_MAP` (the map id), e.g.
+    /// `cargo test --profile fasttest --lib studio::tests::object_patch::perf_object_patch -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing and the real-map check: see the STUDIO_PERF_* variables"]
+    fn perf_object_patch() {
+        let (Ok(pkg), Ok(map), Ok(tmp)) = (std::env::var("STUDIO_PERF_PKG"), std::env::var("STUDIO_PERF_MAP"), std::env::var("STUDIO_PERF_TMP")) else {
+            println!("perf_object_patch: STUDIO_PERF_PKG, STUDIO_PERF_MAP and STUDIO_PERF_TMP are not set");
+            return;
+        };
+        let install = Arc::new(crate::dt::install::DtInstall::from_env().unwrap());
+        let dest = PathBuf::from(&tmp).join("perf-object-copy");
+        let _ = fs::remove_dir_all(&dest);
+        copy_dir(Path::new(&pkg), &dest);
+        let mut ws = Workspace::open(&dest).unwrap();
+        let file = format!("maps/{map}/map.toml");
+        let built = |ws: &Workspace| -> Compiled {
+            let job = ws.job(Some(map.clone()), "en", Some(install.clone()));
+            build::run(job).unwrap().fast.compiled.unwrap().unwrap()
+        };
+        let t = std::time::Instant::now();
+        let mut maps = MapView::default();
+        maps.show(&map);
+        maps.install(&map, Ok(built(&ws)));
+        println!("PERF build (fast stage, the window's wait for a scenario): {:?}", t.elapsed());
+        let rows = ws.object_rows(&file).unwrap();
+        let taken: std::collections::BTreeSet<(i64, i64)> = rows.iter().map(|r| r.cell).collect();
+        let free: Vec<(i64, i64)> = (150..200).flat_map(|y| (150..200).map(move |x| (x, y))).filter(|c| !taken.contains(c)).take(20).collect();
+        let loc = |index: usize| Locator { file: file.clone(), kind: Kind::Object, id: None, index };
+        fn run(ws: &mut Workspace, maps: &mut MapView, file: &str, label: &str, edits: Vec<Edit>) {
+            let before = ws.text_of(file).unwrap();
+            let t = std::time::Instant::now();
+            ws.apply_all(label, edits.clone()).unwrap();
+            let after = ws.text_of(file).unwrap();
+            let shown = maps.patch_objects(&before, &after, &edits);
+            println!("PERF {label}: edit + patch {:?}, shown at once: {shown}", t.elapsed());
+            assert!(shown);
+        }
+        let frag = place::fragment(&map, Place::Object { kind: "hills", cell: (free[0].0 as u32, free[0].1 as u32) }, None);
+        run(&mut ws, &mut maps, &file, "place one object", vec![Edit::Insert { at: loc(0), fragment: frag }]);
+        run(&mut ws, &mut maps, &file, "remove one object", vec![Edit::Remove { at: loc(rows.len() / 2) }]);
+        run(&mut ws, &mut maps, &file, "move one object", vec![Edit::SetCell { at: loc(rows.len() / 3), cell: (free[1].0 as i32, free[1].1 as i32) }]);
+        let rows = ws.object_rows(&file).unwrap();
+        let stroke = brush::forest_edits(&file, &rows, &free, Forest::Family(2), false, 1);
+        run(&mut ws, &mut maps, &file, "brush stroke of 20 trees", stroke);
+        let t = std::time::Instant::now();
+        let fresh = built(&ws);
+        println!("PERF build of the edited map (for comparison): {:?}", t.elapsed());
+        let good = maps.current().unwrap();
+        assert_eq!(good.compiled.scenario.objects, fresh.scenario.objects, "the patched objects are the built ones");
+        let _ = fs::remove_dir_all(&dest);
+    }
+}

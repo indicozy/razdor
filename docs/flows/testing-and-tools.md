@@ -605,3 +605,9 @@ Trap: `bench::Slot` is a cell; `std::cell::Cell` is the bench's own too (its `lo
   job is queued. A typed change waits 300 ms (`DEBOUNCE`); a canvas edit, undo or redo asks at once (`touch_now`). A
   stale TOML document keeps the last good package and takes no slow stage. The window keeps its last good state until
   a stage comes.
+- Studio edits show at once: a terrain stroke patches the cached scenario (`MapView::repaint`); the map file's
+  table edits go through cached byte spans (`studio/edit.rs`, `edit_in_place`), a brush stroke is one batch
+  (`Workspace::apply_all`). A canvas object edit (place, remove, move, a brush stroke of objects) also changes the
+  compiled objects at once (`studio/objects.rs`, `MapView::patch_objects`), in the order a compile gives
+  (`pack::compile::ObjectOrder`); anything else (a key edit, undo, redo, a move onto a cell with another object of a
+  hand-written package) waits for the build.

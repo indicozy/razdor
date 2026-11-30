@@ -469,6 +469,8 @@ impl Viewer<'_> {
 
         // The snapshot's selection (`sel=`) waits for the compiled map (its size).
         selection::apply_snapshot(self.ws, self.maps, canvas, &set, self.log);
+        // The object edits of this frame, shown once the shown map is not borrowed (see `show_objects`).
+        let mut shown_objects: Vec<(String, String, Vec<razdor::studio::Edit>)> = Vec::new();
         match self.maps.current() {
             Some(good) => {
                 let s = &good.compiled.scenario;
@@ -535,7 +537,7 @@ impl Viewer<'_> {
                             if let Some(mut m) = canvas.moving.take() {
                                 if inside(good, m.target) && m.target != m.origin {
                                     match map::locator_of(&entry.map_or_else(String::new, |e| e.file.clone()), spec, &m.sel) {
-                                        Some(at) => match self.ws.apply(razdor::studio::Edit::SetCell { at, cell: m.target }) {
+                                        Some(at) => match apply_deferred(self.ws, &mut shown_objects, razdor::studio::Edit::SetCell { at, cell: m.target }) {
                                             Ok(()) => {
                                                 self.edited = true;
                                                 m.serial = Some(good.serial);
@@ -593,7 +595,7 @@ impl Viewer<'_> {
                                         match (inside, spec, entry) {
                                             (false, _, _) => self.log.push(tr("Outside the map: the move is not made").to_string()),
                                             (true, Some(spec), Some(entry)) => match map::locator_of(&entry.file, spec, &m.sel) {
-                                                Some(at) => match self.ws.apply(razdor::studio::Edit::SetCell { at, cell: m.target }) {
+                                                Some(at) => match apply_deferred(self.ws, &mut shown_objects, razdor::studio::Edit::SetCell { at, cell: m.target }) {
                                                     Ok(()) => {
                                                         self.edited = true;
                                                         m.serial = Some(good.serial);
@@ -869,6 +871,9 @@ impl Viewer<'_> {
                 canvas.hover_info = None;
             }
         }
+        for (before, after, edits) in shown_objects {
+            self.maps.patch_objects(&before, &after, &edits);
+        }
 
         if !painted.is_empty() {
             self.maps.repaint(&painted);
@@ -1028,12 +1033,16 @@ impl Viewer<'_> {
     /// Applies a tool's edits and terrain cells as one undo step, and logs a failure.
     fn commit(&mut self, label: &str, map: &str, edits: Vec<Edit>, cells: Vec<(i64, i64, u8)>) {
         let painted: Vec<(u32, u32, u8)> = cells.iter().filter(|c| c.0 >= 0 && c.1 >= 0).map(|&(x, y, c)| (x as u32, y as u32, c)).collect();
+        let file = format!("maps/{map}/map.toml");
+        let before = self.ws.text_of(&file).ok();
+        let shown = edits.clone();
         match brush::commit(self.ws, label, map, edits, cells) {
             Ok(()) => {
                 self.edited = true;
                 if !painted.is_empty() {
                     self.maps.repaint(&painted);
                 }
+                show_objects(self.ws, self.maps, before, &shown);
             }
             Err(e) => self.log.push(e),
         }
@@ -1074,8 +1083,19 @@ impl Viewer<'_> {
                 self.log.push(tr("Warning: the building covers a mountain (placed anyway)").to_string());
             }
         }
+        let before = self.ws.text_of(&file).ok();
+        let object_edit = match what {
+            Place::Object { .. } => Some(razdor::studio::Edit::Insert {
+                at: razdor::studio::Locator { file: file.clone(), kind, id: None, index: 0 },
+                fragment: razdor::studio::place::fragment(&map_id, what, None),
+            }),
+            _ => None,
+        };
         match self.ws.place(&map_id, what) {
             Ok(id) => {
+                if let Some(edit) = object_edit {
+                    show_objects(self.ws, self.maps, before, &[edit]);
+                }
                 let sel = match (tool, id) {
                     (Tool::Building, Some(id)) => Selection::Building(id),
                     (Tool::Army, Some(id)) => Selection::Army(id),
@@ -1906,6 +1926,27 @@ fn scissor(clip: Option<mq::Rect>) {
     let dpi = mq::screen_dpi_scale();
     let gl = unsafe { mq::get_internal_gl() }.quad_gl;
     gl.scissor(clip.map(|r| ((r.x * dpi) as i32, (r.y * dpi) as i32, (r.w * dpi).ceil() as i32, (r.h * dpi).ceil() as i32)));
+}
+
+/// A canvas edit of one table (a move), taken for the frame's object edits: its text before it is
+/// kept with it, and `show_objects` shows it once the frame is done.
+fn apply_deferred(ws: &mut razdor::studio::Workspace, shown: &mut Vec<(String, String, Vec<Edit>)>, edit: Edit) -> Result<(), String> {
+    let file = edit.locator().file.clone();
+    let before = ws.text_of(&file).ok();
+    ws.apply(edit.clone())?;
+    if let (Some(before), Ok(after)) = (before, ws.text_of(&file)) {
+        shown.push((before, after, vec![edit]));
+    }
+    Ok(())
+}
+
+/// Shows the `[[object]]` edits of the shown map at once: `before` is the map file's text before
+/// they were applied (see `MapView::patch_objects`). Nothing when the text is not known.
+fn show_objects(ws: &razdor::studio::Workspace, maps: &mut MapView, before: Option<String>, edits: &[Edit]) {
+    let Some(before) = before else { return };
+    let Some(file) = edits.first().map(|e| e.locator().file.clone()) else { return };
+    let Ok(after) = ws.text_of(&file) else { return };
+    maps.patch_objects(&before, &after, edits);
 }
 
 #[cfg(test)]

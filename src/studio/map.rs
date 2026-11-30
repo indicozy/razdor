@@ -17,7 +17,8 @@ use crate::pack::load::Package;
 use crate::pack::map::MapFile;
 use crate::rules::world::footprint_cells;
 use crate::studio::geometry::CellRect;
-use crate::studio::edit::{Kind, Locator};
+use crate::studio::edit::{Edit, Kind, Locator};
+use crate::studio::objects;
 
 /// The ids of the package's maps (`maps/<id>/`), sorted.
 pub fn map_ids(pkg: &Package) -> Vec<String> {
@@ -123,6 +124,27 @@ impl MapView {
         }
         self.serial += 1;
         good.serial = self.serial;
+    }
+
+    /// Shows the shown map's `[[object]]` edits at once: `edits` (all of them object tables, see
+    /// [`objects::apply`]) are made on the last good compile when it was made from `before`, the map
+    /// file's text they were applied to; the scenario then reads as a compile of `after` would.
+    /// Returns whether the canvas changed; otherwise the build brings the new scenario.
+    pub fn patch_objects(&mut self, before: &str, after: &str, edits: &[Edit]) -> bool {
+        let shown = self.map.clone();
+        let Some(good) = self.good.as_mut().filter(|g| shown.as_deref() == Some(g.map.as_str())) else { return false };
+        let file = format!("maps/{}/map.toml", good.map);
+        if good.compiled.objects.text != before || edits.iter().any(|e| e.locator().file != file) {
+            return false;
+        }
+        let Compiled { scenario, objects, .. } = &mut good.compiled;
+        if !objects::apply(&mut scenario.objects, objects, edits) {
+            return false;
+        }
+        objects.text = after.to_string();
+        self.serial += 1;
+        good.serial = self.serial;
+        true
     }
 
     /// The last good compile, when it is of the map shown.

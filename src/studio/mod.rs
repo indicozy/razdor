@@ -39,6 +39,7 @@ pub mod reconcile;
 pub mod geometry;
 pub mod guarded;
 pub mod newpkg;
+pub mod objects;
 pub mod region;
 pub mod select;
 pub mod texts;
