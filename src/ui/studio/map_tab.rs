@@ -46,6 +46,13 @@ use super::{commands, Viewer, WARNING_AMBER};
 use crate::ui::dt_art::DtArt;
 use super::canvas::{draw_map_layers, Cam, Overview};
 
+/// Zoom factor for one mouse wheel notch (Ctrl+wheel).
+const ZOOM_PER_NOTCH: f32 = 1.2;
+
+/// Points egui reports for one wheel notch (miniquad sends one line; egui 0.31 native
+/// `line_scroll_speed` is 40). Trackpads send fractions and zoom smoothly.
+const WHEEL_NOTCH: f32 = 40.0;
+
 /// The tools of the Map tab's bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -473,7 +480,7 @@ impl Viewer<'_> {
                 if resp.hovered() {
                     let scroll = ui.input(|i| i.raw_scroll_delta.y);
                     if let (true, true, Some(p)) = (scroll != 0.0, ctrl, resp.hover_pos()) {
-                        cam.zoom_at(1.0015f32.powf(scroll), to_px(p));
+                        cam.zoom_at(ZOOM_PER_NOTCH.powf(scroll / WHEEL_NOTCH), to_px(p));
                     }
                 }
                 let panning = resp.dragged_by(PointerButton::Middle) || resp.dragged_by(PointerButton::Secondary) || ((space || tool == Tool::Hand) && resp.dragged_by(PointerButton::Primary));
@@ -1876,4 +1883,15 @@ fn scissor(clip: Option<mq::Rect>) {
     let dpi = mq::screen_dpi_scale();
     let gl = unsafe { mq::get_internal_gl() }.quad_gl;
     gl.scissor(clip.map(|r| ((r.x * dpi) as i32, (r.y * dpi) as i32, (r.w * dpi).ceil() as i32, (r.h * dpi).ceil() as i32)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WHEEL_NOTCH, ZOOM_PER_NOTCH};
+
+    #[test]
+    fn one_notch_zooms_by_the_notch_factor() {
+        assert!((ZOOM_PER_NOTCH.powf(40.0 / WHEEL_NOTCH) - 1.2).abs() < 1e-6);
+        assert!((ZOOM_PER_NOTCH.powf(-40.0 / WHEEL_NOTCH) - 1.0 / 1.2).abs() < 1e-6);
+    }
 }
