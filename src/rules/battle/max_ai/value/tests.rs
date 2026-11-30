@@ -1,0 +1,290 @@
+//! The value net's input and the lab's pipeline, checked on the demo's units (the pipeline's
+//! small runs write into a temporary folder).
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use super::features;
+use super::gen::{self, Config, LABELS, META, NO_LABEL, SETS};
+use super::super::tests::custom_battles;
+use super::super::*;
+
+/// A folder that goes away with its guard.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(tag: &str) -> Temp {
+        let path = std::env::temp_dir().join(format!("razdor-value-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        Temp(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn demo_content() -> Arc<crate::rules::content::Content> {
+    Arc::new(crate::rules::content::Content::builtin())
+}
+
+/// The bench's first demo battle, begun as the pipeline begins one (the patch's globals as
+/// the file has them, no log): the side to move, its key.
+fn begun(tag: &str) -> (Battle, Team, u128) {
+    let saved = patch_globals();
+    set_patch_globals(PatchGlobals::START);
+    let (_, mut b) = custom_battles(&demo_content(), tag, 1, 6, 7).remove(0);
+    b.log_on = false;
+    b.begin();
+    let side = b.fighters[b.active().unwrap()].team;
+    let key = b.max_key(side);
+    set_patch_globals(saved);
+    (b, side, key)
+}
+
+/// Positions along battles of the demo's units played by the original's AI.
+fn positions() -> Vec<Battle> {
+    let saved = patch_globals();
+    set_patch_globals(PatchGlobals::START);
+    let mut out = Vec::new();
+    for (_, mut b) in custom_battles(&demo_content(), "demo", 3, 6, 7) {
+        b.begin();
+        for i in 0..40 {
+            if b.active().is_none() {
+                break;
+            }
+            if i % 3 == 0 {
+                out.push(b.clone());
+            }
+            b.auto_step();
+        }
+    }
+    set_patch_globals(saved);
+    out
+}
+
+fn col(name: &str) -> usize {
+    features::schema().names.iter().position(|n| n == name).unwrap_or_else(|| panic!("{name} is a column"))
+}
+
+#[test]
+fn the_feature_vector_is_its_schema() {
+    let schema = features::schema();
+    assert_eq!((schema.names.len(), schema.divs.len()), (features::features(), features::features()));
+    let unique: std::collections::HashSet<&String> = schema.names.iter().collect();
+    assert_eq!(unique.len(), schema.names.len(), "every column has a name of its own");
+    for name in [
+        "g_own_is_player",
+        "g_round",
+        "g_worth_own",
+        "r_build_12",
+        "r_row2_def",
+        "own.front.c0.exists",
+        "own.front.c0.hp",
+        "other.back.c4.bonus_poison",
+        "other.reserve.c3.record",
+        "own.front.c0.stats_attack_blow",
+        "own.front.c0.base_hits",
+        "own.front.c0.drain_floor",
+    ] {
+        assert!(schema.names.iter().any(|n| n == name), "{name} is a column");
+    }
+    let head = schema.names.iter().filter(|n| n.starts_with("g_") || n.starts_with("r_")).count();
+    let block = (features::features() - head) / features::CELLS;
+    assert_eq!(features::features(), head + features::CELLS * block, "every cell block is as wide as the first");
+    for k in 0..features::CELLS {
+        let at = head + k * block;
+        assert_eq!(schema.names[at], format!("{}.{row}.c{}.exists", if k < features::CELLS / 2 { "own" } else { "other" }, k % features::COLS, row = format!("{:?}", features::ROWS[(k % (features::CELLS / 2)) / features::COLS]).to_lowercase()));
+    }
+    assert!(schema.divs.iter().all(|d| *d > 0 && d.count_ones() == 1), "the divisors are powers of two");
+}
+
+#[test]
+fn the_features_see_the_battle_and_the_patch_globals() {
+    for b in positions() {
+        let Some(id) = b.active() else { continue };
+        let side = b.fighters[id].team;
+        let v = b.max_feature_vec(side);
+        assert_eq!(v.len(), features::features());
+        let mut out = vec![0; features::features()];
+        assert_eq!(b.max_features(side, &mut out), 0, "the demo's numbers fit i16");
+        assert_eq!(out, v);
+        let mut c = b.clone();
+        assert_eq!(c.max_feature_vec(side), v, "a clone is the same position");
+        c.fighters[id].hp -= 1;
+        assert_ne!(c.max_feature_vec(side), v, "a point of HP counts");
+        let g = patch_globals();
+        set_patch_globals(PatchGlobals { hunger_seen: g.hunger_seen + 1, ..g });
+        assert_ne!(b.max_feature_vec(side), v, "the patch's globals count");
+        set_patch_globals(g);
+        c.auto_step();
+        assert_ne!(c.max_feature_vec(side), v, "an action changes the position");
+        assert_ne!(b.max_feature_vec(side.other()), v, "the other side to move is another position");
+    }
+}
+
+/// A unit's numbers are in its cell: the HP, the worth and the actions of every listed unit
+/// are where its side, row and column put them, and the unit to act is marked once.
+#[test]
+fn a_units_numbers_are_in_its_cell() {
+    for b in positions() {
+        let Some(active) = b.active() else { continue };
+        let side = b.fighters[active].team;
+        let v = b.max_feature_vec(side);
+        let mut standing = 0;
+        for (i, f) in b.fighters.iter().enumerate() {
+            if !f.listed() {
+                continue;
+            }
+            standing += 1;
+            let who = if f.team == side { "own" } else { "other" };
+            let cell = |what: &str| col(&format!("{who}.{row}.c{}.{what}", f.slot.col, row = format!("{:?}", f.slot.row).to_lowercase()));
+            assert_eq!(v[cell("hp")] as i64, f.hp as i64, "{who} {:?}", f.slot);
+            let worth = f.tactical.max(1) as i64 * WORTH_SCALE * f.hp as i64 / f.max_hp().max(1) as i64 / 128;
+            assert_eq!(v[cell("worth")] as i64, worth);
+            assert_eq!(v[cell("actions")] as i64, f.actions as i64);
+            assert_eq!(v[cell("listed")], 1);
+            assert_eq!(v[cell("active")], i16::from(i == active));
+            assert_eq!(v[cell("exists")], 1, "a unit stands in an existing cell");
+        }
+        assert_eq!(features::schema().names.iter().zip(&v).filter(|(n, x)| n.ends_with(".active") && **x == 1).count(), 1, "one unit to act");
+        assert_eq!(features::schema().names.iter().zip(&v).filter(|(n, x)| n.ends_with(".listed") && **x == 1).count(), standing);
+        assert_eq!(v[col("g_count_own")] + v[col("g_count_other")] > 0, true);
+    }
+}
+
+/// A dataset read back from its files: by key, its features, labels and meta.
+struct Dataset {
+    records: usize,
+    features: usize,
+    rows: BTreeMap<u128, (Vec<i16>, Vec<i64>, Vec<i64>)>,
+}
+
+fn read(dir: &Path) -> Dataset {
+    let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+    let (f, l, m) = (manifest["features"].as_u64().unwrap() as usize, manifest["labels"].as_array().unwrap().len(), manifest["meta"].as_array().unwrap().len());
+    assert_eq!((l, m), (LABELS.len(), META.len()));
+    let mut flat: Vec<(Vec<i16>, Vec<i64>)> = Vec::new();
+    for part in manifest["parts"].as_array().unwrap() {
+        let n = part["records"].as_u64().unwrap() as usize;
+        let features = std::fs::read(dir.join(part["features"].as_str().unwrap())).unwrap();
+        let labels = std::fs::read(dir.join(part["labels"].as_str().unwrap())).unwrap();
+        assert_eq!(features.len(), n * f * 2, "{}: {n} records of {f} numbers", part["features"]);
+        assert_eq!(labels.len(), n * l * 8, "{}", part["labels"]);
+        for i in 0..n {
+            let feats = (0..f).map(|k| i16::from_le_bytes([features[(i * f + k) * 2], features[(i * f + k) * 2 + 1]])).collect();
+            let labs = (0..l).map(|k| i64::from_le_bytes(labels[(i * l + k) * 8..(i * l + k) * 8 + 8].try_into().unwrap())).collect();
+            flat.push((feats, labs));
+        }
+    }
+    let meta = std::fs::read(dir.join(manifest["meta_file"].as_str().unwrap())).unwrap();
+    let n = manifest["records"].as_u64().unwrap() as usize;
+    assert_eq!((meta.len(), flat.len()), (n * m * 8, n), "a meta row and a record per position");
+    let mut rows = BTreeMap::new();
+    for (row, (feats, labs)) in meta.chunks_exact(m * 8).zip(flat) {
+        let row: Vec<i64> = row.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect();
+        let key = (row[1] as u64 as u128) << 64 | row[0] as u64 as u128;
+        assert!(rows.insert(key, (feats, labs, row)).is_none(), "a position is kept once");
+    }
+    let counts: gen::Counts = serde_json::from_value(manifest["counts"].clone()).unwrap();
+    assert_eq!(counts.unique as usize, n);
+    let _ = counts.unique;
+    Dataset { records: n, features: f, rows }
+}
+
+/// A small run's config: the demo's 26 battles, a small budget, `threads` threads.
+fn small(out: &Path, threads: usize) -> Config {
+    Config { out: out.to_owned(), seed: 7, demo_battles: 26, random_per_install: 0, all_hero_classes: false, installs: false, depth: 2, nodes: 120, selfplay_mod: 1, threads, max_positions: usize::MAX }
+}
+
+/// `eval` as [`Battle::max_eval`] makes it for a side whose worth left is `own` against
+/// `other`: a win or loss, plus the difference.
+fn consistent(eval: i64, own: i64, other: i64) -> bool {
+    let won = if eval >= WIN / 2 { WIN } else if eval <= -WIN / 2 { -WIN } else { 0 };
+    eval == won + own - other
+}
+
+/// The pipeline keeps each position once, and its labels are what the search's own
+/// evaluation gives: the rollout is the `oo` game's end, the self-play and the search are
+/// functions of the position, and two runs make the same dataset whatever the threads' order.
+#[test]
+fn the_pipeline_keeps_each_position_once_and_labels_it_as_the_search_does() {
+    let (a, b) = (Temp::new("a"), Temp::new("b"));
+    let ca = gen::run(&small(&a.0, 2));
+    let cb = gen::run(&small(&b.0, 3));
+    let (x, y) = (read(&a.0), &read(&b.0));
+    assert_eq!(x.rows, y.rows, "the same positions, features, labels and meta in any run");
+    assert_eq!((ca.unique as usize, cb.unique as usize), (x.records, y.records));
+    assert!(x.records > 200, "{} positions kept of 26 starts", x.records);
+    assert_eq!(x.features, features::features());
+    assert_eq!(ca.positions, x.rows.values().map(|r| r.2[6]).sum::<i64>() as u64, "a position met again is counted, not kept twice");
+    assert!(x.rows.values().any(|r| r.2[6] > 1), "some positions are met more than once");
+    assert!(x.rows.values().map(|r| r.2[12]).sum::<i64>() >= 25, "the bench's 24 demo battles and the 25th are held out");
+
+    for (feats, labs, meta) in x.rows.values() {
+        assert_eq!(feats.len(), x.features);
+        let (rollout, own, other, steps) = (labs[0], labs[1], labs[2], labs[3]);
+        assert_ne!(rollout, NO_LABEL, "every position has a rollout");
+        assert!(consistent(rollout, own, other), "{rollout} {own} {other}");
+        assert!(steps > 0);
+        let sp = labs[4];
+        assert_ne!(sp, NO_LABEL, "every position has a self-play game (one in one)");
+        assert!(consistent(sp, labs[5], labs[6]), "{sp} {} {}", labs[5], labs[6]);
+        assert!(labs[7] > 0);
+        if labs[8] != NO_LABEL {
+            assert!(labs[10] >= 1 && labs[11] > 0, "a searched first decision has a depth and positions");
+            assert_ne!(labs[9], NO_LABEL);
+        } else {
+            assert_eq!((labs[9], labs[10], labs[11]), (NO_LABEL, NO_LABEL, NO_LABEL), "a single move is not searched");
+        }
+        // The worth now is the encoder's, to the vector's resolution.
+        assert_eq!((labs[12] / 128, labs[13] / 128), (feats[col("g_worth_own")] as i64, feats[col("g_worth_other")] as i64));
+        assert_eq!(meta[9], i64::from(feats[col("g_own_is_player")] == 1));
+        let met_mm = meta[5] & 2 != 0;
+        assert_eq!(meta[13] != NO_LABEL, met_mm, "an `mm` game's end is the label of the positions it passed");
+        if met_mm {
+            assert!(meta[13].abs() >= WIN / 2, "the demo's games end");
+        }
+    }
+
+    // The start of the bench's first demo battle: its rollout label is the end of the `oo`
+    // game played here, for the side to move there.
+    let (mut b, side, key) = begun("demo");
+    let saved = patch_globals();
+    set_patch_globals(PatchGlobals::START);
+    while b.active().is_some() {
+        b.auto_step();
+    }
+    set_patch_globals(saved);
+    let (_, labs, meta) = &x.rows[&key];
+    assert_eq!(meta[5] & 1, 1, "the start was met in the `oo` game");
+    assert_eq!(meta[7], 0, "at its first action");
+    assert_eq!(labs[0], b.max_eval(side), "the rollout from a position of the `oo` game is that game's end");
+    assert_eq!((labs[1], labs[2]), (b.max_worth(side), b.max_worth(side.other())));
+}
+
+/// The held-out marks: the bench's demo battles (the first 24) and every tenth random one;
+/// the demo is the first install.
+#[test]
+fn the_bench_battles_are_held_out() {
+    let (starts, info) = gen::starts(&small(Path::new("."), 1));
+    assert_eq!((starts.len(), info.len()), (26, 1));
+    assert_eq!(info[0].battles.len(), SETS.len());
+    for s in &starts {
+        assert_eq!(s.set, 4, "{}", s.name);
+        assert_eq!(s.split, u8::from(s.index < 24 || s.index % 10 == 0), "{}", s.name);
+    }
+}
+
+/// The lab's run by hand (`--ignored --nocapture`): `RAZDOR_VALUE_OUT` names the folder.
+#[test]
+#[ignore]
+fn generate_the_value_dataset() {
+    let Some(cfg) = Config::from_env() else {
+        println!("RAZDOR_VALUE_OUT is not set: nothing is generated");
+        return;
+    };
+    let c = gen::run(&cfg);
+    gen::report(&c);
+}

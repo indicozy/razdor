@@ -24,6 +24,7 @@ Razdor implements them.
 | Experimental scenario rules (the `...` button on the scenario screen), noncombatants, the Shift shortcuts | [experimental-rules.md](experimental-rules.md) |
 | A trailer shot (dev-only): the camera script, auto-answered events, the recorder and its sound | [trailer.md](trailer.md) (the format: `docs/trailer-shots.md`) |
 | The 2.5D cards: labelling the owner's ground flags, training and applying the ground classifier, the engine cut for mods | [ground-classifier.md](ground-classifier.md) |
+| The value network for «Максимум» (the lab): the position's encoding, the self-play dataset and its labels, how to generate and read it | [value-net.md](value-net.md), then [battle-ai.md](battle-ai.md) §8 |
 | A player's report | the `player-report` skill, then the flow of the area |
 | Analytics (the ping, the consent, the queue, crash reports), the cloud saves and the account; the battle records and play events are not built yet | [telemetry-and-cloud.md](telemetry-and-cloud.md), [docs/superpowers/plans/2026-11-22-analytics-and-cloud.md](../superpowers/plans/2026-11-22-analytics-and-cloud.md), `crates/wire/README.md` |
 

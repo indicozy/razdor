@@ -169,7 +169,7 @@ fn custom_battle(c: &Content, armies: [Vec<Pick>; 2], wide: bool) -> Battle {
 
 /// Custom battles of `c`'s unit types: armies of 2 to `most` units at levels 1 to 6, both
 /// formations.
-fn custom_battles(c: &Content, label: &str, n: usize, most: usize, mut seed: u64) -> Vec<(String, Battle)> {
+pub(super) fn custom_battles(c: &Content, label: &str, n: usize, most: usize, mut seed: u64) -> Vec<(String, Battle)> {
     let choices = custom::choices(c);
     (0..n)
         .map(|i| {
@@ -291,11 +291,16 @@ pub(super) type Battles = Vec<(String, Battle)>;
 /// against the hero's army as the game sets up the battle, map armies of near strength
 /// against each other (each on each side), custom battles of the install's unit types.
 pub(super) fn real_sets() -> Option<Vec<(&'static str, Battles)>> {
+    real_sets_in(std::path::Path::new(&std::env::var_os(crate::dt::install::ENV_VAR)?))
+}
+
+/// [`real_sets`] of the install in `dir` (the value net's lab makes them for every install,
+/// `max_ai/value/gen.rs`).
+pub(super) fn real_sets_in(dir: &std::path::Path) -> Option<Vec<(&'static str, Battles)>> {
     use crate::dt::install::DtInstall;
     use crate::rules::content::HeroClass;
     use crate::rules::game::{Foe, Game};
-    let dir = std::env::var_os(crate::dt::install::ENV_VAR)?;
-    let dt = DtInstall::load(std::path::Path::new(&dir)).unwrap();
+    let dt = DtInstall::load(dir).unwrap();
     let c = Arc::new(Content::from_dt(&dt));
     let mut hero = Vec::new();
     let mut armies: Vec<(String, i64, Vec<Unit>)> = Vec::new();

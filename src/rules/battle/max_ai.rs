@@ -46,6 +46,10 @@ use crate::rules::recording::stream::{EngineInput, MaxCode};
 
 mod ponder;
 mod tables;
+/// The value network's laboratory (the input's encoding and the dataset's pipeline); tests
+/// only until the search reads it (`MaxBudget`).
+#[cfg(test)]
+mod value;
 
 pub use ponder::{MaxPoll, MaxThinker};
 pub use tables::MaxTables;

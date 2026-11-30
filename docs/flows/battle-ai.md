@@ -559,6 +559,23 @@ sides and with Max on each side (`max_beats_the_original_on_synthetic_battles` a
 `max_beats_the_original_on_real_armies` on the install: hero vs map armies, map armies of near
 strength, custom battles of the install's units; `…_in_game_time` by hand with `--ignored`).
 
+## 9. The value network (the lab, not in the game)
+
+The owner's brief of 2026-12-01: a small net trained by self-play to stand in for most of
+the rollouts (88% of the search's time, and the judge of every line; more positions a second
+buys nothing, §8's "Left out, measured" and the reviewer's 600 → 4,800 measurement). The
+flow is [value-net.md](value-net.md). Today (M0) it is a laboratory beside the search: the
+encoding of a position (`src/rules/battle/max_ai/value/features.rs`: every field
+`Battle::max_key` names that the rules read, relative to the side to move, from unit stats
+and bonuses and never unit ids) and the pipeline that labels positions with a rollout, with a
+«Максимум» against «Максимум» game and with a search's value
+(`src/rules/battle/max_ai/value/gen.rs`). Nothing in `plan`, `auto_step`, the search or the
+game is changed: the module is compiled for the tests alone. From M2 the net goes behind a
+`MaxBudget` field, off unless set; the root keeps its exact rollouts (the Safety floor).
+Replays never re-derive a recorded «Максимум» move (`rules::recording::play`: the record's
+code is played back), and the quick battle and the bench use node budgets, so whatever the
+net computes must be the same on x86 and ARM: integers only.
+
 ---
 Verify every `path`, symbol and test named in the battle flow docs (run from the repo root):
 
