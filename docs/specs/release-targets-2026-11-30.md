@@ -87,6 +87,7 @@ VERIFY this on the first dispatch run.
 | `linux` | `razdor` (mode 755), `LICENSE`, `.itch.toml` |
 | `mac` | `razdor` (the universal binary, mode 755), `LICENSE`, `.itch.toml` |
 | `android` | `razdor.apk` |
+| `ios` | `razdor.ipa` (unsigned, for sideloading; itch has no iOS tag, so it is a plain download) |
 
 - Each push: `butler push <folder> indicozy/razdor:<channel> --userversion $V --if-changed`.
 - `.itch.toml` has one `play` action per platform. The Linux and mac binaries need their execute bit inside the
@@ -96,6 +97,10 @@ VERIFY this on the first dispatch run.
   it in the folders.
 - Android: butler may zip a bare `.apk` (forum report, butler 15.21). Test on a hidden channel (A5). If it zips
   it, the Android file is uploaded on the web by hand at each release, and the skill says so.
+- iOS (owner, 2026-11-30): the same unsigned `.ipa` as GitHub, for sideloading (AltStore, SideStore,
+  Sideloadly; signed with the player's own Apple ID, re-signed every 7 days with a free one). The page links a new
+  wiki page "Установка на iPhone/iPad" (ru and en). The VPS mirror excludes `.ipa`, so iOS downloads come from
+  GitHub and itch only. If butler zips the `.ipa`, that is acceptable (the zip holds the `.ipa`); the page says so.
 - Payments: none. The page stays in draft until the owner publishes it. Its text is Russian with an English part,
   goes through the humanizer, and is approved by the owner.
 - Rollback: butler cannot delete a build. A rollback pushes the previous version again (`--userversion
@@ -235,7 +240,7 @@ archive is unpacked on desktop (`gdrive`, `platform::unpack_dir`); it must not b
 - `docs/OPEN_QUESTIONS.md`: the itch install marker, the Android apk on butler, the menu-art zip.
 - `changelog/unreleased.md`: «Раздор теперь есть на itch.io.» and «Загрузки быстрее: если GitHub качает
   медленно, игра переходит на наше зеркало.» (humanizer first).
-- Wiki (ru and en): install page gets itch.io; README gets the itch link.
+- Wiki (ru and en): install page gets itch.io; a new page on sideloading the iOS build; README gets the itch link.
 
 ## Implementation plan (Haiku agents, one worktree each, onto this branch)
 
