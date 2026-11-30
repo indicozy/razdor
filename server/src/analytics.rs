@@ -694,7 +694,8 @@ fn battle_list_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 }
 
 /// `GET /v1/battles` (admin token): every battle, in `(received_at, id)` order, paged by keyset.
-/// Query: `after` (the previous page's `next`, `<received_at>:<id>`), `limit` (default 1000, 1..=5000),
+/// Query: `after` (the previous page's `next`, `<received_at>:<id>`) or `since` (a battle id: the battles
+/// received after it; unknown id 404; not with `after`), `limit` (default 1000, 1..=5000),
 /// `game` (exact), `manual=1` (no autobattle tag), `pending=1` (no verdict, not quarantined).
 pub async fn battles_list(
     State(st): State<AppState>,
@@ -712,17 +713,36 @@ pub async fn battles_list(
             .map_err(|_| ApiError::BadRequest("limit must be a whole number".into()))?
             .clamp(1, 5000),
     };
-    let mut conds: Vec<String> = Vec::new();
-    let mut binds: Vec<SqlValue> = Vec::new();
-    if let Some(after) = q.get("after") {
+    if q.contains_key("since") && q.contains_key("after") {
+        return Err(ApiError::BadRequest("since and after cannot be used together".into()));
+    }
+    // The keyset start: `after` as given, or `since` (a battle id) looked up to its received_at.
+    let cursor: Option<(i64, String)> = if let Some(since) = q.get("since") {
+        let lookup = since.clone();
+        let at = st
+            .stats
+            .read(move |c| {
+                Ok(c.query_row("SELECT received_at FROM battles WHERE id = ?1", params![lookup], |r| r.get::<_, i64>(0))
+                    .optional()?)
+            })
+            .await?;
+        Some((at.ok_or(ApiError::NotFound("no such battle"))?, since.clone()))
+    } else if let Some(after) = q.get("after") {
         let bad = || ApiError::BadRequest("after must be <received_at>:<id>".into());
         let (at, id) = after.split_once(':').ok_or_else(bad)?;
         let at: i64 = at.parse().map_err(|_| bad())?;
         if id.is_empty() {
             return Err(bad());
         }
+        Some((at, id.to_string()))
+    } else {
+        None
+    };
+    let mut conds: Vec<String> = Vec::new();
+    let mut binds: Vec<SqlValue> = Vec::new();
+    if let Some((at, id)) = cursor {
         binds.push(SqlValue::Integer(at));
-        binds.push(SqlValue::Text(id.to_string()));
+        binds.push(SqlValue::Text(id));
         conds.push("(received_at > ?1 OR (received_at = ?1 AND id > ?2))".into());
     }
     if let Some(game) = q.get("game") {

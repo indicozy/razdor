@@ -511,6 +511,15 @@ async fn the_battle_list_pages_filters_and_refuses_bad_input() {
     let pending = call(&app, "GET", "/v1/battles?pending=1", &token, vec![]).await.json();
     assert_eq!(pending["rows"].as_array().map(Vec::len), Some(3));
 
+    // since=<battle id>: the battles received after it, the same as after=<its received_at>:<id>.
+    let all_ids: Vec<String> = all["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
+    let since = call(&app, "GET", &format!("/v1/battles?since={}", all_ids[0]), &token, vec![]).await.json();
+    let since_ids: Vec<String> = since["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(since_ids, all_ids[1..].to_vec());
+    assert_eq!(call(&app, "GET", "/v1/battles?since=no-such-battle", &token, vec![]).await.status, StatusCode::NOT_FOUND);
+    let both = format!("/v1/battles?since={}&after={next}", all_ids[0]);
+    assert_eq!(call(&app, "GET", &both, &token, vec![]).await.status, StatusCode::BAD_REQUEST);
+
     // A bad cursor and a bad limit are 400s.
     assert_eq!(call(&app, "GET", "/v1/battles?after=nonsense", &token, vec![]).await.status, StatusCode::BAD_REQUEST);
     assert_eq!(call(&app, "GET", "/v1/battles?limit=many", &token, vec![]).await.status, StatusCode::BAD_REQUEST);
