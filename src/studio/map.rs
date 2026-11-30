@@ -90,7 +90,8 @@ impl MapView {
     pub fn compile(&mut self, pkg: &Package, install: &DtInstall, lang: &str) -> Vec<Diagnostic> {
         let Some(map) = self.map.clone() else { return Vec::new() };
         match compile::compile(pkg, install, lang, &map) {
-            Ok(compiled) => {
+            Ok(mut compiled) => {
+                compile::keep_object_text(pkg, &mut compiled, &map);
                 self.serial += 1;
                 self.items += 1;
                 self.good = Some(Good { map, compiled, serial: self.serial, items: self.items });

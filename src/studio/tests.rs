@@ -1789,7 +1789,10 @@ mod object_patch {
             let c = crate::rules::content::Content::builtin();
             let picture: &dyn Fn(u32) -> Option<usize> = &|id| Some(id as usize * 10);
             let base = compile::Base { units: &c.units, items: &c.items, picture };
-            compile::compile_with(&self.package(), &base, "en", &self.map).unwrap_or_else(|r| panic!("{}", r.to_text()))
+            let pkg = self.package();
+            let mut c = compile::compile_with(&pkg, &base, "en", &self.map).unwrap_or_else(|r| panic!("{}", r.to_text()));
+            compile::keep_object_text(&pkg, &mut c, &self.map);
+            c
         }
     }
 
@@ -2106,4 +2109,64 @@ fn place_on_a_real_map() {
     let errors: Vec<_> = problems.iter().filter(|d| d.severity == Sev::Error).collect();
     assert!(errors.is_empty(), "{errors:?}");
     let _ = fs::remove_dir_all(&dest);
+}
+
+/// Timing probe on a real map (`RAZDOR_STUDIO_PKG`: a copy of a package folder; run with `--ignored
+/// --nocapture`): a marquee delete of about 50 tables, its undo and redo, then a cut and its undo.
+/// Prints the time of each step and the bytes the history keeps for the delete.
+#[test]
+#[ignore]
+fn marquee_delete_and_cut_timing_on_a_real_map() {
+    use crate::studio::geometry::CellRect;
+    use crate::studio::select::Mask;
+    use std::time::Instant;
+    let pkg = std::env::var("RAZDOR_STUDIO_PKG").expect("RAZDOR_STUDIO_PKG");
+    let mut ws = Workspace::open(Path::new(&pkg)).expect("package");
+    let map = fs::read_dir(Path::new(&pkg).join("maps")).unwrap().next().unwrap().unwrap().file_name().to_string_lossy().into_owned();
+    let i = ws.open_terrain(&map).unwrap();
+    let (w, h) = (ws.terrains[i].terrain.width, ws.terrains[i].terrain.height);
+    let file = format!("maps/{map}/map.toml");
+    let text = ws.text_of(&file).unwrap();
+    let cells: Vec<(i64, i64)> = ed::spans(&file, &text).unwrap().into_iter().filter_map(|(_, r)| brush::cell_of_fragment(&text[r])).collect();
+    let c = cells[cells.len() / 2];
+    let count = |sel: &Mask| ed::spans(&file, &text).unwrap().into_iter().filter(|(l, r)| l.kind != Kind::Hero && brush::cell_of_fragment(&text[r.clone()]).is_some_and(|(x, y)| sel.get(x, y))).count();
+    let mut r = 1i64;
+    let sel = loop {
+        let sel = Mask::of_rect(w, h, CellRect { x0: (c.0 - r) as i32, y0: (c.1 - r) as i32, x1: (c.0 + r) as i32, y1: (c.1 + r) as i32 });
+        if count(&sel) >= 50 || r > 500 {
+            break sel;
+        }
+        r += 1;
+    };
+    let target = region::Target::all();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("selection: radius {r}, {} tables", count(&sel));
+    let t = Instant::now();
+    region::copy_selection(&mut ws, &map, &sel, &target).unwrap();
+    eprintln!("copy (spans read): {:.1} ms", ms(t));
+    let t = Instant::now();
+    region::copy_selection(&mut ws, &map, &sel, &target).unwrap();
+    eprintln!("copy (spans cached): {:.1} ms", ms(t));
+    let t = Instant::now();
+    ws.with_spans(&file, |spans| spans.iter().filter(|(_, r)| brush::cell_of_fragment(&text[r.clone()]).is_some()).count()).unwrap();
+    eprintln!("cell of each table (toml parse per table, cached spans): {:.1} ms", ms(t));
+    let kept = ws.history.kept_bytes();
+    let t = Instant::now();
+    let n = region::clear(&mut ws, &map, &sel, &target, "delete").unwrap();
+    eprintln!("delete {n} tables: {:.1} ms, history keeps +{} bytes", ms(t), ws.history.kept_bytes() - kept);
+    let t = Instant::now();
+    ws.undo().unwrap();
+    eprintln!("undo of delete: {:.1} ms", ms(t));
+    assert_eq!(ws.text_of(&file).unwrap(), text, "undo restores the text exactly");
+    let t = Instant::now();
+    ws.redo().unwrap();
+    eprintln!("redo of delete: {:.1} ms", ms(t));
+    ws.undo().unwrap();
+    let t = Instant::now();
+    region::cut(&mut ws, &map, &sel, &target).unwrap();
+    eprintln!("cut: {:.1} ms", ms(t));
+    let t = Instant::now();
+    ws.undo().unwrap();
+    eprintln!("undo of cut: {:.1} ms", ms(t));
+    assert_eq!(ws.text_of(&file).unwrap(), text, "undo of the cut restores the text exactly");
 }

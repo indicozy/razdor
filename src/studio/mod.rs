@@ -469,12 +469,26 @@ impl Workspace {
             },
         };
         // Table edits go in one splice (the burn of a big map: one text, not one copy per edit); the
-        // others, and any batch the splice does not take, edit by edit.
+        // others, and any batch the splice does not take, edit by edit. A batch of removals is one
+        // pass over the text too (`remove_all_in_place`).
         let mut text = before.clone();
-        match edit::edit_batch_in_place(&before, &mut spans, &edits) {
+        let removed: Vec<Locator> = edits.iter().filter_map(|e| if let Edit::Remove { at } = e { Some(at.clone()) } else { None }).collect();
+        let batch = if removed.len() == edits.len() {
+            edit::remove_all_in_place(&before, &mut spans, &removed)
+        } else {
+            edit::edit_batch_in_place(&before, &mut spans, &edits)
+        };
+        match batch {
             Some((after, shifts)) => {
                 if let Some(rows) = rows.as_mut() {
-                    shift_rows_changed(Arc::make_mut(rows), &shifts);
+                    if removed.len() == edits.len() {
+                        // The removals' shifts go one by one, as the edits one by one would move the rows.
+                        for shift in &shifts {
+                            shift_rows(Arc::make_mut(rows), shift);
+                        }
+                    } else {
+                        shift_rows_changed(Arc::make_mut(rows), &shifts);
+                    }
                 }
                 text = after;
             }
@@ -733,13 +747,7 @@ impl Workspace {
                 self.terrains[i].set_rect(*x, *y, *w, *h, codes);
                 Ok(())
             }
-            Change::Group(members) => {
-                if undo {
-                    members.iter().rev().try_for_each(|c| self.apply_change(c, true))
-                } else {
-                    members.iter().try_for_each(|c| self.apply_change(c, false))
-                }
-            }
+            Change::Group(members) => self.apply_members(members, undo),
             Change::File { path, before, after } => {
                 let bytes = if undo { before } else { after };
                 match bytes {
@@ -749,6 +757,35 @@ impl Workspace {
                 self.refresh_entries()
             }
         }
+    }
+
+    /// Applies a group's members: undo from the last to the first, redo from the first to the last. A
+    /// text that several members change is put in once, as its first member's before (undo) or its
+    /// last member's after (redo): the same text the one-by-one order ends with.
+    fn apply_members(&mut self, members: &[Change], undo: bool) -> Result<(), String> {
+        let mut finals: HashMap<&str, &str> = HashMap::new();
+        for c in members {
+            if let Change::Text { path, before, after } = c {
+                if undo {
+                    finals.entry(path.as_str()).or_insert(before.as_str());
+                } else {
+                    finals.insert(path.as_str(), after.as_str());
+                }
+            }
+        }
+        let order: Vec<&Change> = if undo { members.iter().rev().collect() } else { members.iter().collect() };
+        for c in order {
+            match c {
+                Change::Text { path, .. } => {
+                    if let Some(text) = finals.remove(path.as_str()) {
+                        let i = self.open_doc(path)?;
+                        self.docs[i].text = text.to_string();
+                    }
+                }
+                other => self.apply_change(other, undo)?,
+            }
+        }
+        Ok(())
     }
 
     /// Removes a file of the package (and its folder when that is left empty). Refused for a

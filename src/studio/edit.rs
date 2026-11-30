@@ -290,12 +290,18 @@ fn find_span(text: &str, at: &Locator) -> Result<Range<usize>, String> {
 /// The text without the lines of `r`: from the line of its start through the line of its end. A blank
 /// line that stood above the table and one below it are not both kept.
 fn remove_lines(text: &str, r: Range<usize>) -> String {
+    let lines = removed_lines(text, r);
+    format!("{}{}", &text[..lines.start], &text[lines.end..])
+}
+
+/// The byte range [`remove_lines`] takes out for the table range `r`.
+fn removed_lines(text: &str, r: Range<usize>) -> Range<usize> {
     let start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
     let mut end = line_end(text, r.end);
     if text[..start].ends_with("\n\n") && text[end..].starts_with('\n') {
         end += 1;
     }
-    format!("{}{}", &text[..start], &text[end..])
+    start..end
 }
 
 /// The text with `fragment` appended after the last table of the kind of `at` (after its line, and
@@ -482,6 +488,36 @@ fn remove_fast(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, at: &Locato
 
 /// The key an edit sets or removes, which the table must have already (a new key is appended by
 /// `toml_edit` at the end of the table, a layout the fast path does not reproduce).
+/// Removes several tables of one text in one pass: the same text, the same spans and the same `Shift`s
+/// as [`edit_in_place`] gives for an `Edit::Remove` of each table in the order given, but the text is
+/// edited in place (no copy per table). `None` (and `spans` unchanged) when one of the tables is the
+/// hero or is not found: the caller then goes table by table.
+pub fn remove_all_in_place(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, ats: &[Locator]) -> Option<(String, Vec<Shift>)> {
+    if ats.iter().any(|at| at.kind == Kind::Hero) {
+        return None;
+    }
+    let mut work = spans.clone();
+    let mut text = text.to_string();
+    let mut shifts = Vec::with_capacity(ats.len());
+    for at in ats {
+        let i = span_index(&work, at)?;
+        let (index, r) = (work[i].0.index, work[i].1.clone());
+        let lines = removed_lines(&text, r.clone());
+        let delta = lines.len() as isize;
+        text.replace_range(lines, "");
+        work.remove(i);
+        shift_from(&mut work, r.end, -delta);
+        for (l, _) in work.iter_mut() {
+            if l.kind == at.kind && l.index > index {
+                l.index -= 1;
+            }
+        }
+        shifts.push(Shift::Removed { kind: at.kind, index });
+    }
+    *spans = work;
+    Some((text, shifts))
+}
+
 fn key_of(edit: &Edit) -> Option<&str> {
     match edit {
         Edit::SetCell { .. } => Some("cell"),
@@ -846,6 +882,32 @@ mod tests {
         assert_eq!(got, want);
         assert_eq!(cached, spans(file, &got).unwrap(), "the spans of the new text");
         assert_eq!(shifts.len(), 3, "one shift per changed table");
+    }
+
+    #[test]
+    fn removing_many_tables_in_one_pass_is_the_text_of_the_removals_one_by_one() {
+        // Blank lines above and below, comment lines, odd spacing, a table at the end of the file.
+        let text = "title = \"x\"\n\n# first\n[[object]]\nkind = \"trees\"   # odd spacing\ncell=[1,2]\n\n\n[[object]]\nkind = \"hills\"\ncell = [3, 4]\n# between\n[[object]]\n  kind = \"trees\"\n  cell = [5, 6]\n\n[[object]]\nkind = \"fires\"\ncell = [7, 8]\n\n# tail\n";
+        let file = "maps/x/map.toml";
+        let obj = |i| Locator { file: file.into(), kind: Kind::Object, id: None, index: i };
+        // Last to first, as the studio removes a marquee's tables; some sets skip a table in between.
+        for doomed in [vec![3, 2, 0], vec![1], vec![3, 1, 0], vec![2, 1]] {
+            let ats: Vec<Locator> = doomed.iter().map(|&i| obj(i)).collect();
+            let want = ats.iter().fold(text.to_string(), |t, at| apply_to_text(&t, &Edit::Remove { at: at.clone() }).unwrap());
+            let (mut step_text, mut step_spans, mut step_shifts) = (text.to_string(), spans(file, text).unwrap(), Vec::new());
+            for at in &ats {
+                let (t, shift) = edit_in_place(&step_text, &mut step_spans, &Edit::Remove { at: at.clone() }).expect("the fast path takes it");
+                step_text = t;
+                step_shifts.push(shift);
+            }
+            let mut got_spans = spans(file, text).unwrap();
+            let (got, shifts) = remove_all_in_place(text, &mut got_spans, &ats).expect("the batch takes these tables");
+            assert_eq!(got, want, "the text of the removals made one by one");
+            assert_eq!(got, step_text);
+            assert_eq!(shifts, step_shifts, "the same shifts");
+            assert_eq!(got_spans, step_spans, "the same spans");
+            assert_eq!(got_spans, spans(file, &got).unwrap(), "the spans of the new text");
+        }
     }
 
     #[test]

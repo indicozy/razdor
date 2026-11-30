@@ -65,7 +65,8 @@ pub struct Compiled {
     pub objects: ObjectOrder,
 }
 
-/// The `[[object]]` rows of a compiled map: the text they were compiled from, the index of each row
+/// The `[[object]]` rows of a compiled map: the text they were compiled from (studio only, see
+/// [`keep_object_text`]), the index of each row
 /// (file order) in `scenario.objects`, and whether the objects are sorted (a hand-written package's
 /// are, an imported one keeps the file order). The studio's canvas edits follow this order to change
 /// the scenario's objects as a new compile would (`studio::objects`).
@@ -160,7 +161,6 @@ fn compile_map(pkg: &Package, base: &Base, lang: &str, map_id: &str) -> Result<C
     let map = pkg.maps.get(map_id).ok_or_else(|| one_error(format!("no map `{map_id}` in the package: its maps are {}", list(pkg.maps.keys()))))?;
     let spec = map.spec.as_ref().ok_or_else(|| one_error(format!("maps/{map_id}/map.toml does not parse")))?;
     let (scenario, rows) = scenario_of(pkg, &units, &texts, &map.file, map_id, spec)?;
-    let text = pkg.files.get(&map.file).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
     let sorted = pkg.manifest.as_ref().and_then(|m| m.imported_from.as_deref()).is_none();
     // The ids a trigger's name resolves to: the map's armies and buildings in file order (the
     // scenario's ids: army `i + 1`, building `i + 1`), the package's own units and items.
@@ -171,7 +171,16 @@ fn compile_map(pkg: &Package, base: &Base, lang: &str, map_id: &str) -> Result<C
         buildings: spec.building.iter().enumerate().map(|(i, b)| (b.get_ref().id.clone(), (i + 1) as u16)).collect(),
         battles: spec.army.iter().enumerate().filter_map(|(i, a)| a.get_ref().battle.as_ref().map(|r| ((i + 1) as u8, r.clone()))).collect(),
     };
-    Ok(Compiled { scenario, units: out_units, items: out_items, pictures, names, objects: ObjectOrder { text, rows, sorted } })
+    // The text is left out: only the studio reads it (see `keep_object_text`).
+    Ok(Compiled { scenario, units: out_units, items: out_items, pictures, names, objects: ObjectOrder { text: String::new(), rows, sorted } })
+}
+
+/// Puts the text of map `map_id`'s file into `compiled.objects.text`: the studio's canvas edits
+/// compare and follow it. A compile leaves it out (the game does not need a copy of the map file).
+pub fn keep_object_text(pkg: &Package, compiled: &mut Compiled, map_id: &str) {
+    if let Some(map) = pkg.maps.get(map_id) {
+        compiled.objects.text = pkg.files.get(&map.file).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    }
 }
 
 /// The names of one compiled map's ids: what a package's triggers and dialogs refer to, resolved

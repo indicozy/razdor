@@ -96,19 +96,22 @@ pub fn copy(ws: &mut Workspace, map: &str, rect: CellRect) -> Result<Clip, Strin
     let codes = ws.terrains[i].rect(r.x0 as u32, r.y0 as u32, w, h);
     let file = format!("maps/{map}/map.toml");
     let text = ws.text_of(&file)?;
-    let mut tables = Vec::new();
-    for (loc, range) in edit::spans(&file, &text)? {
-        if loc.kind == Kind::Hero {
-            continue;
+    let tables = ws.with_spans(&file, |spans| {
+        let mut tables = Vec::new();
+        for (loc, range) in spans {
+            if loc.kind == Kind::Hero {
+                continue;
+            }
+            let fragment = &text[range.clone()];
+            let Some((x, y)) = cell_of_fragment(fragment) else { continue };
+            if !r.contains(x as i32, y as i32) {
+                continue;
+            }
+            let Some(text) = retarget(fragment, (x - i64::from(r.x0), y - i64::from(r.y0)), None) else { continue };
+            tables.push(ClipTable { kind: loc.kind, text: tidy(&text) });
         }
-        let fragment = &text[range];
-        let Some((x, y)) = cell_of_fragment(fragment) else { continue };
-        if !r.contains(x as i32, y as i32) {
-            continue;
-        }
-        let Some(text) = retarget(fragment, (x - i64::from(r.x0), y - i64::from(r.y0)), None) else { continue };
-        tables.push(ClipTable { kind: loc.kind, text: tidy(&text) });
-    }
+        tables
+    })?;
     Ok(Clip { w, h, codes, tables, mask: None })
 }
 
@@ -131,19 +134,22 @@ pub fn copy_selection(ws: &mut Workspace, map: &str, sel: &Mask, target: &Target
     }
     let file = format!("maps/{map}/map.toml");
     let text = ws.text_of(&file)?;
-    let mut tables = Vec::new();
-    for (loc, range) in edit::spans(&file, &text)? {
-        if !target.allows(loc.kind) {
-            continue;
+    let tables = ws.with_spans(&file, |spans| {
+        let mut tables = Vec::new();
+        for (loc, range) in spans {
+            if !target.allows(loc.kind) {
+                continue;
+            }
+            let fragment = &text[range.clone()];
+            let Some((x, y)) = cell_of_fragment(fragment) else { continue };
+            if !sel.get(x, y) {
+                continue;
+            }
+            let Some(text) = retarget(fragment, (x - i64::from(r.x0), y - i64::from(r.y0)), None) else { continue };
+            tables.push(ClipTable { kind: loc.kind, text: tidy(&text) });
         }
-        let fragment = &text[range];
-        let Some((x, y)) = cell_of_fragment(fragment) else { continue };
-        if !sel.get(x, y) {
-            continue;
-        }
-        let Some(text) = retarget(fragment, (x - i64::from(r.x0), y - i64::from(r.y0)), None) else { continue };
-        tables.push(ClipTable { kind: loc.kind, text: tidy(&text) });
-    }
+        tables
+    })?;
     Ok(Clip { w, h, codes, tables, mask: Some(mask) })
 }
 
@@ -258,22 +264,24 @@ fn clear_inner(ws: &mut Workspace, map: &str, sel: &Mask, target: &Target) -> Re
         }
     }
     let text = ws.text_of(&file)?;
+    let mut doomed: Vec<(usize, Locator)> = ws.with_spans(&file, |spans| {
+        let mut doomed = Vec::new();
+        for (loc, range) in spans {
+            if !target.allows(loc.kind) {
+                continue;
+            }
+            let Some((x, y)) = cell_of_fragment(&text[range.clone()]) else { continue };
+            if sel.get(x, y) && target.cell_ok(x, y) {
+                doomed.push((range.start, loc.clone()));
+            }
+        }
+        doomed
+    })?;
     // Removed last to first in the file, so each table's position is still right when it is removed.
-    let mut doomed: Vec<(usize, Locator)> = Vec::new();
-    for (loc, range) in edit::spans(&file, &text)? {
-        if !target.allows(loc.kind) {
-            continue;
-        }
-        let Some((x, y)) = cell_of_fragment(&text[range.clone()]) else { continue };
-        if sel.get(x, y) && target.cell_ok(x, y) {
-            doomed.push((range.start, loc));
-        }
-    }
     doomed.sort_by_key(|d| std::cmp::Reverse(d.0));
     let n = doomed.len();
-    for (_, at) in doomed {
-        ws.apply(Edit::Remove { at })?;
-    }
+    // One batch: one pass over the text and one undo member (see `Workspace::apply_all`).
+    ws.apply_all("delete", doomed.into_iter().map(|(_, at)| Edit::Remove { at }).collect())?;
     Ok(n)
 }
 

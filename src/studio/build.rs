@@ -96,7 +96,10 @@ pub fn run_fast(job: Job) -> Result<Fast, String> {
     }
     let (package, _) = Package::parse(files);
     let compiled = match (&job.map, &job.install) {
-        (Some(map), Some(install)) => Some(compile::compile_drawn(&package, install, &job.lang, map)),
+        (Some(map), Some(install)) => Some(compile::compile_drawn(&package, install, &job.lang, map).map(|mut c| {
+            compile::keep_object_text(&package, &mut c, map);
+            c
+        })),
         _ => None,
     };
     let spans = job.map.as_ref().map(|map| map_spans(&package, map, &parsed));

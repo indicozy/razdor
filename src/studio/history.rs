@@ -113,3 +113,19 @@ impl History {
         self.undo.len()
     }
 }
+
+impl History {
+    /// The bytes of the texts the history keeps (undo and redo), for the studio's timing probes.
+    #[cfg(test)]
+    pub fn kept_bytes(&self) -> usize {
+        fn bytes(c: &Change) -> usize {
+            match c {
+                Change::Text { before, after, .. } => before.len() + after.len(),
+                Change::Cells { before, after, .. } => before.len() + after.len(),
+                Change::Group(v) => v.iter().map(bytes).sum(),
+                Change::File { before, after, .. } => before.as_ref().map_or(0, Vec::len) + after.as_ref().map_or(0, Vec::len),
+            }
+        }
+        self.undo.iter().chain(&self.redo).map(|s| bytes(&s.change)).sum()
+    }
+}
