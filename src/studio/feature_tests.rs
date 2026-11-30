@@ -621,6 +621,10 @@ fn drive(rig: &mut Rig) {
         // table that moved into its place.
         let per_cell: Vec<Edit> = cells.iter().flat_map(|&c| brush::hill_erase_edits(&r.file, &r.rows(), c)).collect();
         assert!(per_cell.len() > edits.len(), "a hill is under several cells of the stroke");
+        let right = edits.iter().try_fold(r.text(), |t, e| ed::apply_to_text(&t, e)).unwrap();
+        let wrong = per_cell.iter().try_fold(r.text(), |t, e| ed::apply_to_text(&t, e));
+        assert!(wrong.as_ref() != Ok(&right), "a removal per cell is not the erase");
+        println!("{}: a removal per covered cell {}", r.map, if wrong.is_ok() { "removes other objects" } else { "is refused" });
         r.commit("erase", edits, Vec::new())
     });
     assert_eq!(rig.count(Kind::Object), objects - 2);
@@ -788,15 +792,18 @@ fn drive(rig: &mut Rig) {
     assert_eq!(counts(rig), [had[0], had[1] + 1, had[2], had[3]]);
 
     // --- Burn everything: the live trees die, the ground above the water is scorched. ---
-    let started = std::time::Instant::now();
+    let mut burn = std::time::Duration::ZERO;
     rig.step("burn everything", |r| {
         let edits = brush::burn_tree_edits(&r.file, &r.rows());
         let codes = r.codes();
         let cells = brush::burn_cells(&codes, w);
         assert!(!edits.is_empty() && !cells.is_empty());
-        r.commit("burn everything", edits, cells)
+        let started = std::time::Instant::now();
+        let shown = r.commit("burn everything", edits, cells);
+        burn = started.elapsed();
+        shown
     });
-    println!("burn everything on {}: {} objects, {:?} with its checks", rig.map, rig.count(Kind::Object), started.elapsed());
+    println!("burn everything on {}: {} objects, the commit takes {burn:?}", rig.map, rig.count(Kind::Object));
     assert!(rig.rows().iter().all(|r| r.kind != "trees"), "no live tree is left");
     println!("{}: {} steps had their object edits shown at once", rig.map, rig.patched);
     assert!(rig.compiled().is_none() || rig.patched >= 8, "the object edits are shown at once: {}", rig.patched);
@@ -937,6 +944,24 @@ fn every_edit_kind_keeps_the_text_right_for_any_line_ends() {
         Edit::Remove { at: at(Kind::Object, None, 1) },
     ];
     for (name, start) in line_ending_fixtures() {
+        // Each edit alone on the text as it was read (a full-path edit prints the text with Unix line
+        // ends and a last line break, so only the first edit of a chain sees the other two).
+        for (n, edit) in edits.iter().enumerate() {
+            let full = ed::apply_to_text(&start, edit).unwrap_or_else(|e| panic!("{name}, edit {n} alone: {e}"));
+            assert!(ed::parse_error(&full).is_none(), "{name}, edit {n} alone: the text does not parse");
+            let mut cached = ed::spans(file, &start).unwrap();
+            let fast = ed::edit_in_place(&start, &mut cached, edit);
+            if matches!(edit, Edit::Insert { .. } | Edit::Remove { .. }) {
+                assert!(fast.is_some(), "{name}, edit {n} alone: an insert or a removal takes the fast path");
+            }
+            if let Some((fast, _)) = fast {
+                assert_eq!(fast, full, "{name}, edit {n} alone: the fast path's text");
+                assert_eq!(cached, ed::spans(file, &full).unwrap(), "{name}, edit {n} alone: the spans");
+            }
+            let lone = full.replace("\r\n", "").matches(['\r', '\n']).count();
+            assert!(name != "windows" || lone == 0 || !full.contains('\r') || matches!(edit, Edit::Insert { .. }), "{name}, edit {n} alone: mixed line ends");
+        }
+        // All of them one after another.
         let mut text = start.clone();
         let mut cached = ed::spans(file, &text).unwrap();
         for (n, edit) in edits.iter().enumerate() {
@@ -948,11 +973,6 @@ fn every_edit_kind_keeps_the_text_right_for_any_line_ends() {
             }
             assert_eq!(cached, ed::spans(file, &full).unwrap(), "{name}, edit {n}: the spans");
             text = full;
-        }
-        // Each table keeps the line ends of its file: no edit leaves a lone `\n` in a Windows text.
-        if name == "windows" {
-            let lone = text.replace("\r\n", "").matches('\n').count();
-            println!("windows line ends: {lone} lone line breaks after the edits");
         }
         let parsed: toml::Table = text.parse().unwrap();
         assert_eq!(parsed["army"].as_array().unwrap().len(), 1, "{name}");
@@ -979,4 +999,38 @@ fn a_build_of_an_open_map_keeps_its_table_spans() {
     assert_eq!(ws.spans(file).unwrap(), ed::spans(file, &text).unwrap(), "the workspace's spans after the build");
     let second = ws.place("main", Place::Building { kind: "village", cell: (20, 20) }).unwrap().unwrap();
     assert_ne!(first, second, "the second building has its own id");
+}
+
+/// What an edit costs right after a build of an open map (the window's state after every edit), on
+/// the map of `STUDIO_FEATURE_PKG`: a move through the spans the build handed over, and the object
+/// rows a brush asks for. Prints the times.
+#[test]
+#[ignore = "needs a real package: see the STUDIO_FEATURE_* variables"]
+fn perf_edit_after_a_build() {
+    let (Ok(pkg), Ok(tmp)) = (std::env::var("STUDIO_FEATURE_PKG"), std::env::var("STUDIO_FEATURE_TMP")) else {
+        println!("STUDIO_FEATURE_PKG and STUDIO_FEATURE_TMP are not set");
+        return;
+    };
+    let scratch = Scratch::new(Some(Path::new(&tmp)), "perf");
+    let root = scratch.0.join("pkg");
+    copy_dir(Path::new(&pkg), &root);
+    let mut ws = Workspace::open(&root).unwrap();
+    ws.rebuild().unwrap();
+    let map = map::map_ids(&ws.package().unwrap()).into_iter().next().unwrap();
+    let file = format!("maps/{map}/map.toml");
+    let hero = Locator { file: file.clone(), kind: Kind::Hero, id: None, index: 0 };
+    ws.apply(Edit::SetCell { at: hero.clone(), cell: (3, 3) }).unwrap();
+    ws.object_rows(&file).unwrap();
+    for round in 0..3 {
+        let fast = build::run_fast(ws.job(Some(map.clone()), "en", None)).unwrap();
+        ws.install_fast(fast).unwrap();
+        let started = std::time::Instant::now();
+        ws.apply(Edit::SetCell { at: hero.clone(), cell: (4 + round, 4) }).unwrap();
+        let moved = started.elapsed();
+        let fast = build::run_fast(ws.job(Some(map.clone()), "en", None)).unwrap();
+        ws.install_fast(fast).unwrap();
+        let started = std::time::Instant::now();
+        let rows = ws.object_rows(&file).unwrap().len();
+        println!("after a build: a move {moved:?}, the object rows ({rows}) {:?}", started.elapsed());
+    }
 }

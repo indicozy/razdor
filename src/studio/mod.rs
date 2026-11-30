@@ -356,7 +356,10 @@ impl Workspace {
         if let Some(ms) = spans.as_mut() {
             if let Some(text) = ms.text.take() {
                 let file = format!("maps/{}/map.toml", ms.map);
-                self.spans_cache.borrow_mut().insert(file, SpanCache { text, spans: ms.spans.clone(), rows: None });
+                // The object rows read for this very text are kept (a build of the text a brush works on).
+                let mut cache = self.spans_cache.borrow_mut();
+                let rows = cache.get(&file).filter(|c| c.text == text).and_then(|c| c.rows.clone());
+                cache.insert(file, SpanCache { text, spans: ms.spans.clone(), rows });
             }
         }
         Some(Installed { map: fast.map, compiled: fast.compiled, spans })
