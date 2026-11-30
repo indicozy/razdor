@@ -35,6 +35,8 @@ mobile support; there is no roadmap and nothing else is started unless the owner
 - Off-screen screens and profiling: the `offscreen-snapshot` skill.
 - Phone screens (every text measured in sp, every touch target in dp, small and crowded ones
   listed; specs on request): the `mobile-ui` skill.
+- A new icon or sprite in the original's look (local Qwen-Image candidates, cut to DT's size and
+  palette): the `icon-gen` skill. Ask the owner before using it.
 - New look for a screen (HTML mockups first, then built on `src/ui/flex.rs`, the taffy layer): the
   `ui-design` skill.
 - Player wiki (Starlight in `wiki/`, published to https://indicozy.github.io/razdor/wiki/ by
