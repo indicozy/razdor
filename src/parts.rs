@@ -89,7 +89,10 @@ pub trait RangeNet: Sync {
     /// other reply (a 200, a 429, a refused status) leaves no file. `progress` gets the bytes of this
     /// request so far (written to the file); `cancelled` is asked as it goes, and true stops the
     /// request with an error.
-    fn range(&self, url: &str, path: &Path, start: u64, end: u64, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<RangeReply, String>;
+    /// `floor` is the request's speed floor (bytes a second, see `mirror::SLOW_BYTES_PER_SEC`), already
+    /// divided among the pieces in flight; None for no floor.
+    #[allow(clippy::too_many_arguments)]
+    fn range(&self, url: &str, path: &Path, start: u64, end: u64, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<RangeReply, String>;
     /// Waits `how_long` before the next try of a piece; returns early when `stopped` is true. A test
     /// gives a fake that records the wait instead.
     fn wait(&self, how_long: Duration, stopped: &dyn Fn() -> bool) {
@@ -281,6 +284,8 @@ struct Ctx<'a> {
     url: &'a str,
     dest: &'a Path,
     pieces: Vec<Piece>,
+    /// Each piece's request speed floor (see [`RangeNet::range`]); None for no floor.
+    floor: Option<u64>,
     /// Set by a cancel or a failed piece: every request stops.
     stop: AtomicBool,
     failure: Mutex<Option<String>>,
@@ -329,18 +334,21 @@ fn tuning() -> Tuning {
 
 /// [`fetch`] with the hedging given (the tests use shorter times).
 pub fn fetch_tuned(net: &dyn RangeNet, url: &str, dest: &Path, cap: u64, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool, tune: Tuning) -> Result<Parted, String> {
-    fetch_sized(net, url, dest, cap, None, progress, cancelled, tune)
+    fetch_sized(net, url, dest, cap, None, None, progress, cancelled, tune)
 }
 
-/// [`fetch`] for a file whose size the caller knows (the catalog's): a size of [`MIN_SIZE`] or less, or
-/// over `cap`, is one stream at once, with no probe request.
-pub fn fetch_known(net: &dyn RangeNet, url: &str, dest: &Path, cap: u64, known: u64, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<Parted, String> {
-    fetch_sized(net, url, dest, cap, Some(known), progress, cancelled, tuning())
-}
-
-/// [`fetch_tuned`] with the size the caller may know (`known`, see [`fetch_known`]).
+/// [`fetch`] for a big download (`update::download_parted`): the size the caller may know (`known`: a
+/// size of [`MIN_SIZE`] or less, or over `cap`, is one stream at once, with no probe request) and the
+/// speed floor of the whole download (`floor`, split among the pieces, see [`RangeNet::range`]).
 #[allow(clippy::too_many_arguments)]
-pub fn fetch_sized(net: &dyn RangeNet, url: &str, dest: &Path, cap: u64, known: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool, tune: Tuning) -> Result<Parted, String> {
+pub fn fetch_known(net: &dyn RangeNet, url: &str, dest: &Path, cap: u64, known: Option<u64>, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<Parted, String> {
+    fetch_sized(net, url, dest, cap, known, floor, progress, cancelled, tuning())
+}
+
+/// [`fetch_tuned`] with the size the caller may know (`known`, see [`fetch_known`]) and the speed floor
+/// (`floor`, see [`fetch_known`]).
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_sized(net: &dyn RangeNet, url: &str, dest: &Path, cap: u64, known: Option<u64>, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool, tune: Tuning) -> Result<Parted, String> {
     if let Some(size) = known {
         if size <= MIN_SIZE || size > cap {
             return Ok(Parted::Single);
@@ -359,6 +367,7 @@ pub fn fetch_sized(net: &dyn RangeNet, url: &str, dest: &Path, cap: u64, known: 
         url,
         dest,
         pieces: ranges.iter().map(|&(start, end)| Piece::new(start, end)).collect(),
+        floor: floor.map(|f| crate::mirror::per_connection(f, ranges.len() as u64)),
         stop: AtomicBool::new(false),
         failure: Mutex::new(None),
     };
@@ -388,7 +397,7 @@ fn probe(net: &dyn RangeNet, url: &str, dest: &Path, cancelled: &dyn Fn() -> boo
     let file = sibling(dest, "probe");
     let mut waits = 0usize;
     loop {
-        let answer = net.range(url, &file, 0, 0, &|_| {}, cancelled);
+        let answer = net.range(url, &file, 0, 0, None, &|_| {}, cancelled);
         let _ = fs::remove_file(&file);
         match answer {
             Ok(RangeReply { status: 206, total: Some(total), .. }) => {
@@ -553,7 +562,7 @@ fn hedge_run(ctx: &Ctx, i: usize, from: u64, file: &Path) {
     let p = &ctx.pieces[i];
     let want = p.end - from + 1;
     let stopped = || ctx.stopped() || p.hedge_stop.load(Ordering::SeqCst);
-    let result = ctx.net.range(ctx.url, file, from, p.end, &|n| set_hedge_got(p, n), &stopped);
+    let result = ctx.net.range(ctx.url, file, from, p.end, ctx.floor, &|n| set_hedge_got(p, n), &stopped);
     let whole = matches!(result, Ok(RangeReply { status: 206, .. })) && file_len(file) == want;
     let mut life = p.lock();
     life.hedge = Hedge::Done;
@@ -659,7 +668,7 @@ fn primary(ctx: &Ctx, i: usize) -> Result<(), String> {
             (from, file)
         };
         let want = p.end - from + 1;
-        let result = ctx.net.range(ctx.url, &file, from, p.end, &|n| set_primary_got(p, n), &stopped);
+        let result = ctx.net.range(ctx.url, &file, from, p.end, ctx.floor, &|n| set_primary_got(p, n), &stopped);
         let last = match result {
             Ok(RangeReply { status: 206, .. }) => {
                 let len = file_len(&file);
@@ -834,7 +843,7 @@ mod tests {
     }
 
     impl RangeNet for Fake {
-        fn range(&self, _url: &str, path: &Path, start: u64, end: u64, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<RangeReply, String> {
+        fn range(&self, _url: &str, path: &Path, start: u64, end: u64, _floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<RangeReply, String> {
             self.log.lock().unwrap().push((start, end));
             let total = self.body.len() as u64;
             if !self.ranges {
@@ -1156,7 +1165,7 @@ mod tests {
         let dir = scratch("known-small");
         let dest = dir.join("small.bin");
         let net = Fake::new(body(10 * MIB as usize));
-        assert_eq!(fetch_sized(&net, URL, &dest, u64::MAX, Some(1000), &|_| {}, &no_cancel, QUICK), Ok(Parted::Single));
+        assert_eq!(fetch_sized(&net, URL, &dest, u64::MAX, Some(1000), None, &|_| {}, &no_cancel, QUICK), Ok(Parted::Single));
         assert!(net.log.lock().unwrap().is_empty(), "no probe: the caller's one stream takes the file");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1166,7 +1175,7 @@ mod tests {
         let dir = scratch("known-cap");
         let dest = dir.join("big.bin");
         let net = Fake::new(body(10 * MIB as usize));
-        assert_eq!(fetch_sized(&net, URL, &dest, MIB, Some(10 * MIB), &|_| {}, &no_cancel, QUICK), Ok(Parted::Single));
+        assert_eq!(fetch_sized(&net, URL, &dest, MIB, Some(10 * MIB), None, &|_| {}, &no_cancel, QUICK), Ok(Parted::Single));
         assert!(net.log.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1176,7 +1185,7 @@ mod tests {
         let dir = scratch("known-big");
         let dest = dir.join("big.zip");
         let net = Fake::new(body(10 * MIB as usize)).with(0, vec![Act::Status(429)]);
-        assert_eq!(fetch_sized(&net, URL, &dest, u64::MAX, Some(10 * MIB), &|_| {}, &no_cancel, QUICK), Err("the server answered HTTP 429 to the range probe".to_string()));
+        assert_eq!(fetch_sized(&net, URL, &dest, u64::MAX, Some(10 * MIB), None, &|_| {}, &no_cancel, QUICK), Err("the server answered HTTP 429 to the range probe".to_string()));
         assert_eq!(net.requests_for(0), 1, "the probe is asked once: the next mirror is asked");
         assert!(net.waits.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
@@ -1334,7 +1343,7 @@ mod tests {
         // 1. The hub and the updates' path: `download_to`.
         let first = dir.join("first.bin");
         let started = Instant::now();
-        crate::update::download_to(&url, &first, 60, u64::MAX).expect("the download");
+        crate::update::download_to(&url, &first, 60, u64::MAX, None).expect("the download");
         let secs = started.elapsed().as_secs_f64();
         assert_eq!(fs::read(&first).unwrap(), data, "the joined file is the file");
         println!("e2e: download_to {size} bytes in {secs:.2} s ({:.0} KB/s)", size as f64 / secs / 1024.0);
@@ -1343,7 +1352,7 @@ mod tests {
         let second = dir.join("second.bin");
         let last = AtomicU64::new(0);
         let started = Instant::now();
-        let code = crate::update::download_watched(&url, &second, 0, 60, &|n| last.store(n, Ordering::SeqCst), &|| false).expect("the download");
+        let code = crate::update::download_watched(&url, &second, 0, 60, None, &|n| last.store(n, Ordering::SeqCst), &|| false).expect("the download");
         let secs = started.elapsed().as_secs_f64();
         assert_eq!(code, 200);
         assert_eq!(fs::read(&second).unwrap(), data);
@@ -1357,7 +1366,7 @@ mod tests {
         let third = dir.join("third.bin");
         let seen = AtomicU64::new(0);
         let started = Instant::now();
-        let result = crate::update::download_watched(&url, &third, 0, 60, &|n| seen.store(n, Ordering::SeqCst), &|| seen.load(Ordering::SeqCst) >= 2 * MIB);
+        let result = crate::update::download_watched(&url, &third, 0, 60, None, &|n| seen.store(n, Ordering::SeqCst), &|| seen.load(Ordering::SeqCst) >= 2 * MIB);
         println!("e2e: cancel after {:.2} s: {result:?}", started.elapsed().as_secs_f64());
         assert!(result.is_err());
         assert!(!third.exists());
@@ -1394,7 +1403,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{}/blob.bin", server.1);
         let out = dir.join("out.bin");
         let started = Instant::now();
-        crate::update::download_to(&url, &out, 120, u64::MAX).expect("the download");
+        crate::update::download_to(&url, &out, 120, u64::MAX, None).expect("the download");
         let secs = started.elapsed().as_secs_f64();
         assert_eq!(fs::read(&out).unwrap(), data, "the joined file is the file");
         println!("e2e: slow tail, hedge {}: {size} bytes in {secs:.2} s", if HEDGE_OFF.load(Ordering::SeqCst) { "off" } else { "on" });

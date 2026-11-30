@@ -389,11 +389,17 @@ fn curl_program() -> PathBuf {
 /// HTTP error status by itself (see [`curl`]).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn curl_base(url: &str) -> Command {
+    curl_floored(url, None)
+}
+
+/// [`curl_base`] for a download with a speed floor (`floor`, see [`stall_args`]); None is no floor.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn curl_floored(url: &str, floor: Option<u64>) -> Command {
     let mut c = Command::new(curl_program());
     // The tests' range server is plain HTTP on 127.0.0.1; the app asks https only.
     let proto = if cfg!(test) { "=http,https" } else { "=https" };
     c.args(["-sSL", "--proto", proto, "-A", concat!("razdor/", env!("CARGO_PKG_VERSION"))]);
-    c.args(stall_args(url));
+    c.args(stall_args(url, floor));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -415,9 +421,24 @@ fn curl(url: &str) -> Command {
 /// than one byte a second for as long (`mirror::stall_seconds`: 10 s for the own server, else
 /// [`STALL_SECONDS`]). Curl then exits with code 28 ([`curl_why`]).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn stall_args(url: &str) -> Vec<String> {
+fn stall_args(url: &str, floor: Option<u64>) -> Vec<String> {
     let s = mirror::stall_seconds(url).to_string();
-    ["--connect-timeout", &s, "--speed-limit", "1", "--speed-time", &s].iter().map(|a| a.to_string()).collect()
+    // A big download with a speed floor (`mirror::speed_floor`) is cut sooner, under the floor for
+    // `SLOW_SECONDS`, so it moves to the next host. The phones take no floor (see `download_one`).
+    let (limit, time) = match floor {
+        Some(bytes) => (bytes.to_string(), mirror::SLOW_SECONDS.to_string()),
+        None => ("1".to_string(), s.clone()),
+    };
+    ["--connect-timeout", &s, "--speed-limit", &limit, "--speed-time", &time].iter().map(|a| a.to_string()).collect()
+}
+
+/// A transfer curl cut for being too slow under a floor (exit 28 with a floor): the host goes last for
+/// big downloads ([`mirror::slowed`]). Called before the failure is noted; the reason stays a stall.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn note_slow(url: &str, floor: Option<u64>, status: std::process::ExitStatus) {
+    if floor.is_some() && status.code() == Some(28) {
+        mirror::slowed(url);
+    }
 }
 
 /// Why a `curl` run failed: a stall (exit code 28: a timeout or a transfer too slow) is
@@ -916,21 +937,24 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 /// Downloads `url` into the file `path`, streamed, following redirects: in pieces when the server
 /// answers ranges (`parts`), else as one stream of at most `max_bytes` (curl stops there on the
 /// desktop; the phones take what the system's downloader gives).
-pub(crate) fn download_to(url: &str, path: &Path, seconds: u32, max_bytes: u64) -> Result<(), String> {
-    download_known(url, path, seconds, max_bytes, None)
+/// `floor` is the speed floor of a big download (`mirror::speed_floor` for its address; None for small
+/// files and the last address).
+pub(crate) fn download_to(url: &str, path: &Path, seconds: u32, max_bytes: u64, floor: Option<u64>) -> Result<(), String> {
+    download_known(url, path, seconds, max_bytes, None, floor)
 }
 
 /// [`download_to`] for a file whose size the caller knows (the catalog's): a small one is one stream,
 /// with no range probe (see `parts::fetch_known`).
-pub(crate) fn download_known(url: &str, path: &Path, seconds: u32, max_bytes: u64, known: Option<u64>) -> Result<(), String> {
-    download_parted(url, path, seconds, max_bytes, known, &|_: u64| {}, &|| false, || download_one(url, path, seconds, max_bytes).map(|()| 200)).map(|_| ())
+pub(crate) fn download_known(url: &str, path: &Path, seconds: u32, max_bytes: u64, known: Option<u64>, floor: Option<u64>) -> Result<(), String> {
+    download_parted(url, path, seconds, max_bytes, known, floor, &|_: u64| {}, &|| false, || download_one(url, path, seconds, max_bytes, floor).map(|()| 200)).map(|_| ())
 }
 
 /// One stream into `path`, the whole file: `curl` on the desktop (a failed status is its error).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn download_one(url: &str, path: &Path, seconds: u32, max_bytes: u64) -> Result<(), String> {
+fn download_one(url: &str, path: &Path, seconds: u32, max_bytes: u64, floor: Option<u64>) -> Result<(), String> {
     mirror::wait_host(url, &|| false);
-    let out = curl(url)
+    // `-f`: a failed status is the error (see `curl`).
+    let out = curl_floored(url, floor).arg("-f")
         // curl's size limit is a signed 64-bit number.
         .args(["--max-time", &seconds.to_string(), "--max-filesize", &max_bytes.min(i64::MAX as u64).to_string(), "-o"])
         .arg(path)
@@ -942,19 +966,21 @@ fn download_one(url: &str, path: &Path, seconds: u32, max_bytes: u64) -> Result<
         return Ok(());
     }
     let why = curl_why(out.status, &String::from_utf8_lossy(&out.stderr));
+    note_slow(url, floor, out.status);
     mirror::note_failure(url, &why, None);
     Err(why)
 }
 
-/// Android: the system's downloader (a refused status is `HTTP <code>`).
+/// Android: the system's downloader (a refused status is `HTTP <code>`). No speed floor here: the
+/// phones' program and game downloads keep their read timeout (`phone.rs`), as before B3.
 #[cfg(target_os = "android")]
-fn download_one(url: &str, path: &Path, seconds: u32, _max_bytes: u64) -> Result<(), String> {
+fn download_one(url: &str, path: &Path, seconds: u32, _max_bytes: u64, _floor: Option<u64>) -> Result<(), String> {
     phone::download(url, path, seconds)
 }
 
-/// iOS: the body (`NSData`), then written.
+/// iOS: the body (`NSData`), then written. No speed floor (see the Android one).
 #[cfg(target_os = "ios")]
-fn download_one(url: &str, path: &Path, seconds: u32, _max_bytes: u64) -> Result<(), String> {
+fn download_one(url: &str, path: &Path, seconds: u32, _max_bytes: u64, _floor: Option<u64>) -> Result<(), String> {
     let body = phone::get(url, seconds)?;
     std::fs::write(path, body).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -963,12 +989,9 @@ fn download_one(url: &str, path: &Path, seconds: u32, _max_bytes: u64) -> Result
 /// they are joined, else `single` (one stream, with its own status). A failed piece is the error.
 #[cfg(not(target_os = "ios"))]
 #[allow(clippy::too_many_arguments)]
-fn download_parted(url: &str, path: &Path, seconds: u32, cap: u64, known: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool, single: impl FnOnce() -> Result<u16, String>) -> Result<u16, String> {
+fn download_parted(url: &str, path: &Path, seconds: u32, cap: u64, known: Option<u64>, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool, single: impl FnOnce() -> Result<u16, String>) -> Result<u16, String> {
     let net = Ranged { seconds };
-    let joined = match known {
-        Some(size) => parts::fetch_known(&net, url, path, cap, size, progress, cancelled)?,
-        None => parts::fetch(&net, url, path, cap, progress, cancelled)?,
-    };
+    let joined = parts::fetch_known(&net, url, path, cap, known, floor, progress, cancelled)?;
     match joined {
         parts::Parted::Joined => Ok(200),
         parts::Parted::Single => single(),
@@ -978,7 +1001,7 @@ fn download_parted(url: &str, path: &Path, seconds: u32, cap: u64, known: Option
 /// iOS takes one stream: its download is one `NSData` call, with no range to ask for.
 #[cfg(target_os = "ios")]
 #[allow(clippy::too_many_arguments)]
-fn download_parted(_: &str, _: &Path, _: u32, _: u64, _: Option<u64>, _: &dyn Fn(u64), _: &dyn Fn() -> bool, single: impl FnOnce() -> Result<u16, String>) -> Result<u16, String> {
+fn download_parted(_: &str, _: &Path, _: u32, _: u64, _: Option<u64>, _: Option<u64>, _: &dyn Fn(u64), _: &dyn Fn() -> bool, single: impl FnOnce() -> Result<u16, String>) -> Result<u16, String> {
     single()
 }
 
@@ -990,8 +1013,8 @@ struct Ranged {
 
 #[cfg(not(target_os = "ios"))]
 impl parts::RangeNet for Ranged {
-    fn range(&self, url: &str, path: &Path, start: u64, end: u64, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<parts::RangeReply, String> {
-        range_request(url, path, start, end, self.seconds, progress, cancelled)
+    fn range(&self, url: &str, path: &Path, start: u64, end: u64, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<parts::RangeReply, String> {
+        range_request(url, path, start, end, self.seconds, floor, progress, cancelled)
     }
 }
 
@@ -999,9 +1022,10 @@ impl parts::RangeNet for Ranged {
 /// the file's size come from curl's write-out. A 200 is an answer, not an error: the server ignored
 /// the range, and curl stops at `--max-filesize` (exit 63) before it takes the whole file.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn range_request(url: &str, path: &Path, start: u64, end: u64, seconds: u32, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<parts::RangeReply, String> {
+#[allow(clippy::too_many_arguments)]
+fn range_request(url: &str, path: &Path, start: u64, end: u64, seconds: u32, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<parts::RangeReply, String> {
     mirror::wait_host(url, cancelled);
-    let mut cmd = curl_base(url);
+    let mut cmd = curl_floored(url, floor);
     cmd.args(["--max-time", &seconds.to_string(), "--max-filesize", &(end - start + 1).to_string()])
         .args(["-r", &format!("{start}-{end}"), "-w", "%{http_code} %header{content-range}|%header{retry-after}", "-o"])
         .arg(path)
@@ -1015,7 +1039,10 @@ fn range_request(url: &str, path: &Path, start: u64, end: u64, seconds: u32, pro
     }
     match reply {
         Some(reply) if status.success() || (status.code() == Some(63) && reply.status == 200) => Ok(reply),
-        _ => Err(curl_why(status, &err)),
+        _ => {
+            note_slow(url, floor, status);
+            Err(curl_why(status, &err))
+        }
     }
 }
 
@@ -1035,7 +1062,7 @@ fn parse_range_reply(out: &str) -> Option<parts::RangeReply> {
 
 /// The phone's range request: the system's downloader, watched (`watched`).
 #[cfg(target_os = "android")]
-fn range_request(url: &str, path: &Path, start: u64, end: u64, seconds: u32, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<parts::RangeReply, String> {
+fn range_request(url: &str, path: &Path, start: u64, end: u64, seconds: u32, _floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<parts::RangeReply, String> {
     mirror::wait_host(url, cancelled);
     watched(path, progress, cancelled, || phone::download_range(url, path, start, end, seconds))
 }
@@ -1046,11 +1073,11 @@ fn range_request(url: &str, path: &Path, start: u64, end: u64, seconds: u32, pro
 /// `progress` gets the file's size so far (the sum of the pieces), and `cancelled` is asked every
 /// fraction of a second; true stops the transfer at once (an error, the file kept). Returns the HTTP
 /// status (the body is written whatever it is: the caller checks it; a pieced file is 200).
-pub(crate) fn download_watched(url: &str, path: &Path, from: u64, seconds: u32, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
+pub(crate) fn download_watched(url: &str, path: &Path, from: u64, seconds: u32, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
     if from > 0 {
-        return stream_watched(url, path, from, seconds, progress, cancelled);
+        return stream_watched(url, path, from, seconds, floor, progress, cancelled);
     }
-    download_parted(url, path, seconds, u64::MAX, None, progress, cancelled, || stream_watched(url, path, 0, seconds, progress, cancelled))
+    download_parted(url, path, seconds, u64::MAX, None, floor, progress, cancelled, || stream_watched(url, path, 0, seconds, floor, progress, cancelled))
 }
 
 /// The size of the file at `path` (0 when there is none yet).
@@ -1095,8 +1122,8 @@ fn run_watched(mut cmd: Command, path: &Path, progress: &dyn Fn(u64), cancelled:
 /// One stream of `url` into `path` from byte `from` (desktop: `curl`, watched; a partial file is
 /// continued with `-C`). Returns the HTTP status (see `download_watched`).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn stream_watched(url: &str, path: &Path, from: u64, seconds: u32, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
-    let mut cmd = curl_base(url);
+fn stream_watched(url: &str, path: &Path, from: u64, seconds: u32, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
+    let mut cmd = curl_floored(url, floor);
     cmd.args(["--retry", "2", "--max-time", &seconds.to_string(), "-w", "%{http_code}", "-o"]).arg(path);
     if from > 0 {
         cmd.args(["-C", &from.to_string()]);
@@ -1104,6 +1131,7 @@ fn stream_watched(url: &str, path: &Path, from: u64, seconds: u32, progress: &dy
     cmd.arg(url);
     let (status, out, err) = run_watched(cmd, path, progress, cancelled)?;
     if !status.success() {
+        note_slow(url, floor, status);
         return Err(curl_why(status, &err));
     }
     Ok(out.trim().parse().unwrap_or(0))
@@ -1112,11 +1140,11 @@ fn stream_watched(url: &str, path: &Path, from: u64, seconds: u32, progress: &dy
 /// One stream of `url` into `path` (phones and iOS): the system's downloader cannot continue a file,
 /// so only from 0. A refused status comes back as its code (see `watched`).
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn stream_watched(url: &str, path: &Path, from: u64, seconds: u32, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
+fn stream_watched(url: &str, path: &Path, from: u64, seconds: u32, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
     if from > 0 {
         return Err("the phone's downloader cannot continue a file".into());
     }
-    match watched(path, progress, cancelled, || download_one(url, path, seconds, u64::MAX).map(|()| 200)) {
+    match watched(path, progress, cancelled, || download_one(url, path, seconds, u64::MAX, floor).map(|()| 200)) {
         Ok(code) => Ok(code),
         Err(e) => match e.strip_prefix("HTTP ").and_then(|code| code.trim().parse().ok()) {
             Some(code) => Ok(code),
@@ -1263,11 +1291,13 @@ fn install_now(r: &Release) -> Result<bool, String> {
     let want = expected_sum(&sums, r.member.as_deref().unwrap_or(&r.asset))?;
     let part = part_path(&program, asset);
     let bytes = match &r.member {
-        None => mirror::first_ok("release file", &mirror::expand(&r.program_url, mirror::Prefer::GitHub)[..], |u| download_to(u, &part, 900, archive::MAX_MEMBER)).and_then(|()| std::fs::read(&part).map_err(|e| format!("{}: {e}", part.display()))),
+        // A big download: the desktop's copy in order from GitHub, a slow host gives way at 200 KB/s
+        // (`mirror::speed_floor`). The phones take the other branch (no floor, see `download_one`).
+        None => mirror::first_ok_floor("release file", &mirror::expand(&r.program_url, mirror::Prefer::GitHub)[..], |u, floor| download_to(u, &part, 900, archive::MAX_MEMBER, floor)).and_then(|()| std::fs::read(&part).map_err(|e| format!("{}: {e}", part.display()))),
         Some(member) => {
             // The archive is kept beside the program only while its member is taken out of it.
             let zip = program.with_file_name(format!(".{asset}.zip.update"));
-            let got = mirror::first_ok("release file", &mirror::expand(&r.program_url, mirror::Prefer::GitHub)[..], |u| download_to(u, &zip, 900, archive::MAX_MEMBER)).and_then(|()| archive::member(&zip, member));
+            let got = mirror::first_ok_floor("release file", &mirror::expand(&r.program_url, mirror::Prefer::GitHub)[..], |u, floor| download_to(u, &zip, 900, archive::MAX_MEMBER, floor)).and_then(|()| archive::member(&zip, member));
             let _ = std::fs::remove_file(&zip);
             got
         }
@@ -1413,6 +1443,23 @@ mod tests {
             let at = args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag} is missing: {args:?}"));
             assert_eq!(args[at + 1], value, "{flag}");
         }
+    }
+
+    /// A big download with a floor is cut under it for `SLOW_SECONDS`; without one the stall stays
+    /// (1 byte a second for the address's stall time). The last address has no floor.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_big_download_is_cut_under_its_floor_and_others_keep_the_stall() {
+        let url = "https://github.com/indicozy/razdor/releases/download/v1/x";
+        let args = |floor| -> Vec<String> { curl_floored(url, floor).get_args().map(|a| a.to_string_lossy().into_owned()).collect() };
+        let value = |args: &[String], flag: &str| args[args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag}: {args:?}")) + 1].clone();
+        let floored = args(Some(mirror::SLOW_BYTES_PER_SEC));
+        assert_eq!(value(&floored, "--speed-limit"), (200 * 1024).to_string());
+        assert_eq!(value(&floored, "--speed-time"), "20");
+        assert_eq!(value(&floored, "--connect-timeout"), mirror::stall_seconds(url).to_string(), "the connect timeout stays");
+        let plain = args(None);
+        assert_eq!(value(&plain, "--speed-limit"), "1");
+        assert_eq!(value(&plain, "--speed-time"), mirror::stall_seconds(url).to_string());
     }
 
     #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]

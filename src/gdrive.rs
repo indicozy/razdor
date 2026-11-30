@@ -68,8 +68,9 @@ pub trait Net {
     }
     /// `url` into `path` from byte `from` on (`from` 0 writes the file from its start). `progress`
     /// gets the file's size so far, and `cancelled` is asked as it goes (true: stop, with an error).
+    /// `floor` is the speed floor of this address (see `mirror::speed_floor`); None for the last one.
     /// Returns the HTTP status.
-    fn get(&self, url: &str, path: &Path, from: u64, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String>;
+    fn get(&self, url: &str, path: &Path, from: u64, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String>;
 }
 
 /// The real network: `update::download_watched`.
@@ -80,8 +81,8 @@ impl Net for Http {
         !cfg!(any(target_os = "android", target_os = "ios"))
     }
 
-    fn get(&self, url: &str, path: &Path, from: u64, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
-        crate::update::download_watched(url, path, from, SECONDS, progress, cancelled)
+    fn get(&self, url: &str, path: &Path, from: u64, floor: Option<u64>, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
+        crate::update::download_watched(url, path, from, SECONDS, floor, progress, cancelled)
     }
 }
 
@@ -172,8 +173,10 @@ pub fn download_game(net: &dyn Net, archive: &Archive, dest: &Path, progress: &P
             }
         }
     }
-    for link in crate::mirror::order(&links) {
-        match download_from(net, link, archive, &part, progress) {
+    let tried = crate::mirror::order(&links);
+    let count = tried.len();
+    for (index, link) in tried.into_iter().enumerate() {
+        match download_from(net, link, archive, &part, progress, crate::mirror::speed_floor(index, count)) {
             Ok(()) => {
                 crate::diag!("game download: from {link}");
                 fs::rename(&part, dest).map_err(|e| Failure::Failed(e.to_string()))?;
@@ -193,14 +196,14 @@ pub fn download_game(net: &dyn Net, archive: &Archive, dest: &Path, progress: &P
 /// The file from one address into `part`, verified: a partial copy is continued when the network
 /// can (a resume); if the result does not verify after a resume, it is downloaded again from the
 /// start once. A result that does not verify is removed and reported ([`CHANGED`]).
-fn download_from(net: &dyn Net, url: &str, archive: &Archive, part: &Path, progress: &Progress) -> Result<(), Failure> {
+fn download_from(net: &dyn Net, url: &str, archive: &Archive, part: &Path, progress: &Progress, floor: Option<u64>) -> Result<(), Failure> {
     let mut from = if net.resumes() { fs::metadata(part).map(|m| m.len()).unwrap_or(0) } else { 0 };
     if from == 0 {
         let _ = fs::remove_file(part);
     }
     loop {
         let resumed = from > 0;
-        fetch(net, url, part, from, progress)?;
+        fetch(net, url, part, from, floor, progress)?;
         match verify(archive, part) {
             Ok(()) => return Ok(()),
             Err(why) => {
@@ -218,7 +221,7 @@ fn download_from(net: &dyn Net, url: &str, archive: &Archive, part: &Path, progr
 
 /// The file from `url` into `part`, from byte `from`: a refusal or a missing range restarts the file
 /// from its start once. `part` holds the body on success.
-fn fetch(net: &dyn Net, url: &str, part: &Path, from: u64, progress: &Progress) -> Result<(), Failure> {
+fn fetch(net: &dyn Net, url: &str, part: &Path, from: u64, floor: Option<u64>, progress: &Progress) -> Result<(), Failure> {
     let cancelled = || progress.cancelled();
     let mut from = from;
     let mut restarted = false;
@@ -226,7 +229,7 @@ fn fetch(net: &dyn Net, url: &str, part: &Path, from: u64, progress: &Progress) 
         if cancelled() {
             return Err(Failure::Cancelled);
         }
-        let status = match net.get(url, part, from, &|n| progress.bytes.store(n, Ordering::Relaxed), &cancelled) {
+        let status = match net.get(url, part, from, floor, &|n| progress.bytes.store(n, Ordering::Relaxed), &cancelled) {
             Ok(status) => status,
             Err(why) => {
                 if cancelled() {
@@ -332,7 +335,7 @@ mod tests {
             self.resumes
         }
 
-        fn get(&self, url: &str, path: &Path, from: u64, progress: &dyn Fn(u64), _cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
+        fn get(&self, url: &str, path: &Path, from: u64, _floor: Option<u64>, progress: &dyn Fn(u64), _cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
             self.requests.borrow_mut().push((url.to_string(), from));
             let reply = self.replies.borrow_mut().pop().ok_or("no scripted answer left")?;
             match reply {

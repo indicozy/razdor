@@ -1426,7 +1426,7 @@ impl Hub {
         crate::mirror::retrying(rel, || {
             let _ = std::fs::remove_file(dest);
             match self.root()? {
-                Root::Url(u) => crate::update::download_known(&resolve(&u, rel), dest, 900, max_bytes, size),
+                Root::Url(u) => crate::update::download_known(&resolve(&u, rel), dest, 900, max_bytes, size, None),
                 Root::Dir(d) => std::fs::copy(folder_file(&d, rel)?, dest).map(|_| ()).map_err(|e| format!("{rel}: {e}")),
             }
         })
@@ -1463,9 +1463,9 @@ impl Hub {
             self.download(&f.path, dest, max_bytes, size)?;
             return check(dest);
         }
-        mirror::first_ok(&f.path, &file_addresses(f), |url| {
+        mirror::first_ok_floor(&f.path, &file_addresses(f), |url, floor| {
             let _ = std::fs::remove_file(dest);
-            crate::update::download_known(url, dest, 900, max_bytes, size)?;
+            crate::update::download_known(url, dest, 900, max_bytes, size, floor)?;
             check(dest)
         })
     }
@@ -1724,11 +1724,11 @@ impl Hub {
         // `path` is the wrapping zip; a mirror is a copy of the file itself (the bare file, checked by its own
         // size and SHA-256), so the mirrors are tried with `bare_from`, never as a zip.
         let result = if mirrored(f) {
-            mirror::first_ok(&f.path, &file_addresses(f), |url| {
-                if url == f.path { self.wrapped_from(f, url, &zip, true) } else { bare_from(f, url, &bare) }
+            mirror::first_ok_floor(&f.path, &file_addresses(f), |url, floor| {
+                if url == f.path { self.wrapped_from(f, url, &zip, true, floor) } else { bare_from(f, url, &bare, floor) }
             })
         } else {
-            self.wrapped_from(f, &f.path, &zip, false)
+            self.wrapped_from(f, &f.path, &zip, false, None)
         };
         let _ = std::fs::remove_file(&zip);
         let _ = std::fs::remove_file(&bare);
@@ -1742,10 +1742,10 @@ impl Hub {
     /// The file's bytes from the wrapping zip at `url` (`f.path`): downloaded to `zip`, checked against the
     /// archive's size and SHA-256, and its member taken out (the file's own check is the caller's). `direct`
     /// (the mirrored case) is one attempt with no retry, so a throttled address gives way to the next at once.
-    fn wrapped_from(&self, f: &FileRef, url: &str, zip: &Path, direct: bool) -> Result<Vec<u8>, String> {
+    fn wrapped_from(&self, f: &FileRef, url: &str, zip: &Path, direct: bool, floor: Option<u64>) -> Result<Vec<u8>, String> {
         let _ = std::fs::remove_file(zip);
         if direct {
-            crate::update::download_known(url, zip, 900, MAX_ARCHIVE_DOWNLOAD, f.archive_size)?;
+            crate::update::download_known(url, zip, 900, MAX_ARCHIVE_DOWNLOAD, f.archive_size, floor)?;
         } else {
             self.download(url, zip, MAX_ARCHIVE_DOWNLOAD, f.archive_size)?;
         }
@@ -1926,9 +1926,9 @@ fn check_sum(path: &Path, size: u64, sha256: &str, what: &str) -> Result<(), Str
 
 /// A wrapped file's mirror: the file itself at `url` (a bare copy, not the zip), downloaded to `bare` and checked
 /// against the file's own size and SHA-256. One attempt; the caller tries the next address on a failure.
-fn bare_from(f: &FileRef, url: &str, bare: &Path) -> Result<Vec<u8>, String> {
+fn bare_from(f: &FileRef, url: &str, bare: &Path, floor: Option<u64>) -> Result<Vec<u8>, String> {
     let _ = std::fs::remove_file(bare);
-    crate::update::download_known(url, bare, 900, MAX_ARCHIVE_DOWNLOAD, Some(f.size))?;
+    crate::update::download_known(url, bare, 900, MAX_ARCHIVE_DOWNLOAD, Some(f.size), floor)?;
     Hub::check_file(bare, f)?;
     std::fs::read(bare).map_err(|e| format!("{url}: {e}"))
 }

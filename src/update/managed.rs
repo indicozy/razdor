@@ -46,10 +46,12 @@ fn marker(program: &Path, _env: &Env) -> bool {
     program.parent().is_some_and(|folder| folder.join("razdor-managed").is_file())
 }
 
-/// A `.itch` folder in the program's folder or one of its two parents. The itch app's receipt
-/// folder: UNCONFIRMED on a real itch install (VERIFY), so this may need another folder name.
+/// A `.itch` folder in the program's folder or its parent. The itch app puts its receipt folder at the
+/// install folder's root, so two levels is the most that is checked: a folder deeper up (a home folder
+/// holding a `.itch`, say) must not manage every game under it. UNCONFIRMED on a real itch install
+/// (VERIFY), so this may need another folder name.
 fn itch(program: &Path, _env: &Env) -> bool {
-    program.ancestors().skip(1).take(3).any(|folder| folder.join(".itch").is_dir())
+    program.ancestors().skip(1).take(2).any(|folder| folder.join(".itch").is_dir())
 }
 
 /// `steam_appid.txt` next to the program, or Steam's `SteamAppId` variable with the program
@@ -115,20 +117,28 @@ mod tests {
     }
 
     #[test]
-    fn an_itch_folder_in_the_program_folder_or_up_to_two_parents_manages_it() {
+    fn an_itch_folder_in_the_program_folder_or_its_parent_manages_it() {
         let s = Scratch::new("itch");
         let program = s.program("a/b/game");
         assert_eq!(managed_by_in(&program, &vars(&[])), None);
-        fs::create_dir_all(s.0.join("a/.itch")).unwrap();
-        assert_eq!(managed_by_in(&program, &vars(&[])), Some("itch"), "two levels up is still checked");
-        fs::remove_dir_all(s.0.join("a/.itch")).unwrap();
+        fs::create_dir_all(s.0.join("a/b/.itch")).unwrap();
+        assert_eq!(managed_by_in(&program, &vars(&[])), Some("itch"), "the parent folder is checked");
+        fs::remove_dir_all(s.0.join("a/b/.itch")).unwrap();
         fs::create_dir_all(s.0.join("a/b/game/.itch")).unwrap();
         assert_eq!(managed_by_in(&program, &vars(&[])), Some("itch"), "the program's own folder counts");
     }
 
     #[test]
-    fn an_itch_folder_three_levels_up_does_not_manage_it() {
+    fn an_itch_folder_two_levels_above_the_program_folder_does_not_manage_it() {
         let s = Scratch::new("itch-far");
+        let program = s.program("a/b/game");
+        fs::create_dir_all(s.0.join("a/.itch")).unwrap();
+        assert_eq!(managed_by_in(&program, &vars(&[])), None, "a/ is the grandparent: not checked");
+    }
+
+    #[test]
+    fn an_itch_folder_three_levels_up_does_not_manage_it() {
+        let s = Scratch::new("itch-deeper");
         let program = s.program("a/b/c/game");
         fs::create_dir_all(s.0.join("a/.itch")).unwrap();
         assert_eq!(managed_by_in(&program, &vars(&[])), None);
