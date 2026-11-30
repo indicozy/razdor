@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-Razdor programs are published in the releases on [GitHub](https://github.com/indicozy/razdor/releases). Each system needs its own file. The game also needs your own copy of *Discord Times*: see [Game installation](/razdor/wiki/en/start/install-game/). Without it, the main menu explains that a copy of the game is needed.
+Razdor programs are published in the releases on [GitHub](https://github.com/indicozy/razdor/releases). The same files are also on [itch.io](https://indicozy.itch.io/razdor). Each system needs its own file. The game also needs your own copy of *Discord Times*: see [Game installation](/razdor/wiki/en/start/install-game/). Without it, the main menu explains that a copy of the game is needed.
 
 ![Razdor main menu](../../../../assets/shots/title.webp)
 

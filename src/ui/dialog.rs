@@ -632,6 +632,12 @@ const CAPTION_GAP: f32 = 7.0;
 const FLOAT_W_GAP: f32 = 14.0;
 const FLOAT_GAP: f32 = 8.0;
 
+/// The height (screen px) of the text scrolled off its box's top: its first `first` lines (`line`
+/// each) and first `first` markup rows (`row_heights`, in order). A floating picture moves up by it.
+fn scrolled_height(first: usize, lines: usize, line: f32, row_heights: impl Iterator<Item = f32>) -> f32 {
+    lines.min(first) as f32 * line + row_heights.take(first).sum::<f32>()
+}
+
 /// Whether row `i` (its top `i * line` under the text's top, screen px) is beside a floating
 /// picture whose block is `float_h` original px tall.
 fn float_beside(i: usize, line: f32, float_h: f32, o: f32) -> bool {
@@ -1103,42 +1109,50 @@ fn draw_content(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Option<Clos
     }
     // A floating picture sits at the text's left, under the box's top (`float`); else as before.
     let pic_x = |pw: f32| if float.is_some() { x + (f.box_x + 20.0) * o } else { x + picture_x(stacked, f.w, pw) * o };
-    let pic_y = if float.is_some() { top + EVENT_PAD * o } else { top + o };
-    match &d.picture {
-        Some(Picture::Unit(u)) => {
-            // Left of the text box, as the original's portrait (the box starts at 19 +
-            // picture + 14); stacked, centred above it.
-            let (pw, _) = side.unwrap_or((UNIT_BUST, UNIT_BUST));
-            let r = Rect::new(pic_x(pw), pic_y, pw * o, pw * o);
-            assets.draw_portrait(*u, Team::Player, r);
-            chrome::silver_frame(r, 1.5 * o);
+    let pic_y0 = if float.is_some() { top + EVENT_PAD * o } else { top + o };
+    // The picture and its caption, `dy` below their place. A floating picture scrolls with its text
+    // (Razdor's phone layout, not in the original): it is drawn after the text's first line is known.
+    let draw_picture = |dy: f32| {
+        let pic_y = pic_y0 + dy;
+        match &d.picture {
+            Some(Picture::Unit(u)) => {
+                // Left of the text box, as the original's portrait (the box starts at 19 +
+                // picture + 14); stacked, centred above it.
+                let (pw, _) = side.unwrap_or((UNIT_BUST, UNIT_BUST));
+                let r = Rect::new(pic_x(pw), pic_y, pw * o, pw * o);
+                assets.draw_portrait(*u, Team::Player, r);
+                chrome::silver_frame(r, 1.5 * o);
+            }
+            Some(Picture::Image(tex)) => {
+                let (tw, th) = side.expect("picture dimensions");
+                let r = Rect::new(pic_x(tw), pic_y, tw * o, th * o);
+                draw_texture_ex(tex, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), ..Default::default() });
+                draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * o, MARBLE_EDGE);
+            }
+            Some(Picture::Still(tex)) => {
+                let (pw, ph) = side.unwrap_or((tex.width(), tex.height()));
+                chrome::tex(tex, Rect::new(pic_x(pw), pic_y, pw * o, ph * o), WHITE)
+            }
+            Some(Picture::Side(tex)) => {
+                let (pw, ph) = side.unwrap_or((tex.width(), tex.height()));
+                let r = Rect::new(pic_x(pw), pic_y, pw * o, ph * o);
+                chrome::tex(tex, r, WHITE);
+                draw_rectangle_lines(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0, 1.0, WHITE);
+            }
+            None => {}
         }
-        Some(Picture::Image(tex)) => {
-            let (tw, th) = side.expect("picture dimensions");
-            let r = Rect::new(pic_x(tw), pic_y, tw * o, th * o);
-            draw_texture_ex(tex, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), ..Default::default() });
-            draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * o, MARBLE_EDGE);
+        // The leader's caption under the picture, centred on it, in the window's cream (`Dialog::caption`).
+        if let (Some((pw, ph)), false) = (side, caption.is_empty()) {
+            let cx = pic_x(pw) + pw * o / 2.0;
+            let mut by = pic_y + ph * o + CAPTION_GAP * o + EVENT_BASELINE * t;
+            for l in &caption {
+                super::dt_font::with_original_face(super::dt_font::Face::Subtitle, || chrome::shadow_centered(l, cx, by, caption_size, CAPTION_INK));
+                by += line;
+            }
         }
-        Some(Picture::Still(tex)) => {
-            let (pw, ph) = side.unwrap_or((tex.width(), tex.height()));
-            chrome::tex(tex, Rect::new(pic_x(pw), pic_y, pw * o, ph * o), WHITE)
-        }
-        Some(Picture::Side(tex)) => {
-            let (pw, ph) = side.unwrap_or((tex.width(), tex.height()));
-            let r = Rect::new(pic_x(pw), pic_y, pw * o, ph * o);
-            chrome::tex(tex, r, WHITE);
-            draw_rectangle_lines(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0, 1.0, WHITE);
-        }
-        None => {}
-    }
-    // The leader's caption under the picture, centred on it, in the window's cream (`Dialog::caption`).
-    if let (Some((pw, ph)), false) = (side, caption.is_empty()) {
-        let cx = pic_x(pw) + pw * o / 2.0;
-        let mut by = pic_y + ph * o + CAPTION_GAP * o + EVENT_BASELINE * t;
-        for l in &caption {
-            super::dt_font::with_original_face(super::dt_font::Face::Subtitle, || chrome::shadow_centered(l, cx, by, caption_size, CAPTION_INK));
-            by += line;
-        }
+    };
+    if float.is_none() {
+        draw_picture(0.0);
     }
     // The text box: under the picture when stacked (`f.top`), else where the picture's rows put it.
     cy += pic_h + f.top * o;
@@ -1148,6 +1162,14 @@ fn draw_content(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Option<Clos
         chrome::text_box(tb);
     }
     let first = scrolled(d, total, shown, tb, o);
+    if float.is_some() {
+        // A floating picture moves up with the text's rows scrolled off (Razdor's phone layout, not in
+        // the original), and is clipped to the box: a picture scrolled out above it is not drawn. The
+        // clip ends before the text.
+        let moved = scrolled_height(first, lines.len(), line, rows.iter().map(&row_h));
+        let _clip = super::widgets::Clip::new(tb);
+        draw_picture(-moved);
+    }
     let shown_h = lines.iter().skip(first).take(shown).map(|_| line).sum::<f32>() + rows.iter().skip(first).take(shown).map(row_h).sum::<f32>();
     // A floating picture's text starts at the box's top; else the text is centred in the box.
     let mut ty = match float {
@@ -1750,6 +1772,15 @@ mod tests {
 
     /// A floating picture: the box is as tall as the text or the picture's block, whichever is taller,
     /// and the rows from under the block (its gap included) are the full width again.
+    #[test]
+    fn a_floating_picture_moves_up_by_the_text_scrolled_off_the_box() {
+        assert_eq!(scrolled_height(0, 3, 19.0, std::iter::empty()), 0.0, "nothing scrolled");
+        assert_eq!(scrolled_height(2, 3, 19.0, std::iter::empty()), 38.0, "two lines");
+        assert_eq!(scrolled_height(3, 0, 19.0, [19.0, 8.0, 19.0].into_iter()), 46.0, "three rows of 19, 8 and 19");
+        assert_eq!(scrolled_height(1, 0, 19.0, [19.0, 8.0].into_iter()), 19.0, "one row");
+        assert_eq!(scrolled_height(5, 0, 19.0, [19.0, 8.0].into_iter()), 27.0, "clamped to the rows there are");
+    }
+
     #[test]
     fn a_floating_picture_sits_in_the_box_and_narrows_only_the_rows_beside_it() {
         let short = float_frame(19.0, 133.0, 0.0, EVENT_MAX_BOX, EVENT_W);

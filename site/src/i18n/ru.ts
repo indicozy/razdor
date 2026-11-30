@@ -12,6 +12,7 @@ export const ru = {
     wiki: "Вики",
     discord: "Discord",
     github: "GitHub",
+    itch: "itch.io",
     badges: "Значки",
   },
   nav: {
@@ -126,6 +127,9 @@ export const ru = {
     olderTitle: "Старые версии",
     olderText: "Все выпуски и прежние версии лежат на странице выпусков GitHub.",
     olderLink: "Все выпуски на GitHub",
+    itchTitle: "Razdor на itch.io",
+    itchText: "Те же файлы Razdor лежат и на itch.io. Скачать их можно бесплатно.",
+    itchLink: "Razdor на itch.io",
   },
   community: {
     h1: "Сообщество",
@@ -244,6 +248,7 @@ export const ru = {
     linkGithub: "GitHub",
     linkWiki: "Вики",
     linkThorny: "Thorny Times в Steam",
+    linkItch: "Razdor на itch.io",
     popupTitle: "Thorny Times",
     popupText: "Новая игра авторов «Времён раздора».",
     popupSteam: "Страница в Steam",

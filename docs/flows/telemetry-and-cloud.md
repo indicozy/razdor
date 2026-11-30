@@ -25,6 +25,7 @@ strips `/api`, so the routes are `/v1/...` on the service) and listens on 127.0.
 | `POST /v1/battles` | a battle record, framed | none |
 | `POST /v1/verdicts` | the verifier's verdict on a battle | admin token |
 | `GET /v1/battles/pending` | battles not judged yet | admin token |
+| `GET /v1/battles` | all battles, paged (after\|since, limit, game, manual, pending) | admin token |
 | `GET /v1/battles/{id}` | one battle's metadata and record, framed | admin token |
 | `POST /v1/install/delete` | «Удалить мои данные» | none (the install id) |
 | `POST /v1/account` | a new account; the answer carries its key. A body with a `key` the device brings answers with that key's account, created only once (idempotent) | none |
@@ -41,6 +42,10 @@ strips `/api`, so the routes are `/v1/...` on the service) and listens on 127.0.
 | `GET /healthz` | `ok` | none |
 | `GET /admin`, `POST /admin/login`, `POST /admin/unban` | the dashboard (password, cookie session): overview cards with week-over-week changes, health badges, charts with release marks (`?days=7\|30\|90`), sortable maps and FPS tables, crash groups with a "new" tag and crashes per 100 players; works on phones and in dark mode | password |
 | `GET /admin/api/summary.json` | the dashboard's numbers as JSON (`?days=` as above) | admin token or session |
+
+The admin listing `GET /v1/battles` pages by keyset on `(received_at, id)`: `limit` defaults to 1000 (at most
+5000), each page's `next` is the cursor `<received_at>:<id>` for `after`, and it is null on a short page. `since=<battle id>`
+starts after that battle instead (unknown id 404; not together with `after`).
 
 Framed bodies (`razdor_wire::frame`): a `u32` length, a JSON header, the raw bytes.
 
@@ -253,8 +258,22 @@ The record is packed and read back in the tests (`file::read_cut`), and the
 capture is tested with synthetic starts (`hook::tap_tests`). The verifier (`razdor-verify`, `telemetry::verify`)
 replays a battle on the owner's install: its test plays a real battle and checks the honest record, a changed
 result and an illegal act (it needs `RAZDOR_DT_DIR`). It reads the battle as `GET /v1/battles/{id}` returns it;
-the server checked the record's hash on ingest, so the verifier does not. `tools/stats/verify_battles.py` runs it
-on the pending battles and posts the verdicts. Open points:
+the server checked the record's hash on ingest, so the verifier does not. The battle screen records a computer turn
+it plays itself as `HeroAutoStep` (not only the player's acts), so the verifier accepts `HeroAutoStep` on either
+side (`try_apply_battle`; the other acts still need the player's turn). The replay runs under the record's own
+experimental rules (`header.experimental`, applied to the install's content), not the install's defaults. The
+formation is the record's (`BattleStart::formation_cols`, recorded from 2026-12); a record from before it has none,
+and the adapter (`formations_to_try`) tries the install's formation and then the other one, or wide alone when a
+player's unit or bench cell is in column 4 or 5. A battle that has a unit the verifier's install lacks (a mod not
+identified as one) is `unverified`, not suspicious. `tools/stats/verify_battles.py` runs it
+on the pending battles (all pages of `GET /v1/battles?pending=1`, or `--limit N`) and posts the `ok` verdicts;
+a `suspicious` verdict is printed and left pending unless `--post-suspicious` is given.
+
+The decision analysis (`razdor-decisions`, `telemetry::decisions`, driven by `tools/stats/battle_decisions.py`)
+replays the same battles and, for each decision the player made by hand, gives the original AI's and «Максимум»'s
+choice in that position, whether the player's act matches either, and the three positions' rollout scores.
+It writes one JSONL row per decision and a Markdown summary. It is analysis only: no rule, AI, record or
+server change, no posts, and the output stays in a private folder. Open points:
 `mod_hash` is always none (the client keeps no hub mod hash); the reload tag is set when a save is loaded
 while a battle is open; whether the battle screen can load a save at all was not checked, so the tag may never be sent;
 the hour cap counts only the items queued for one send time (boundary plus offset), so backlog from earlier hours that retries into

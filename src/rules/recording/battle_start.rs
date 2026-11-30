@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::rules::ai;
 use crate::rules::battle::{patch_globals, set_patch_globals, Battle, MaxStakes, PatchGlobals, Team};
 use crate::rules::content::Content;
-use crate::rules::formation::Slot;
+use crate::rules::formation::{Formation, Slot};
 use crate::rules::game::{troop_unit, Foe, Game};
 use crate::rules::units::Unit;
 
@@ -45,6 +45,19 @@ pub struct BattleStart {
     /// The game day the battle began in (`Clock::day_index`); none in a record made before it.
     #[serde(default)]
     pub day: u64,
+    /// The battle formation's column count (`Formation::cols`: 6 wide, 4 vanilla); none in a record
+    /// made before 2026-12, which did not record it (the verifier's adapter reads those).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formation_cols: Option<u8>,
+}
+
+/// The formation a recorded column count names: the two the install can pick. None for any other.
+pub(crate) fn formation_of_cols(cols: u8) -> Option<Formation> {
+    match cols {
+        6 => Some(Formation::WIDE),
+        4 => Some(Formation::VANILLA),
+        _ => None,
+    }
 }
 
 impl Game {
@@ -97,6 +110,7 @@ impl Game {
             patch: patch_globals(),
             max_stakes: MaxStakes::Campaign,
             day: self.clock.day_index(),
+            formation_cols: Some(self.content.formation.cols),
         }
     }
 }
@@ -106,6 +120,11 @@ impl BattleStart {
     /// thread's patch globals to the start's (a battle reads them as they are when it begins).
     pub fn rebuild(&self, content: Arc<Content>) -> Battle {
         set_patch_globals(self.patch);
+        // The battle's formation is the recorded one (a record without it keeps the content's).
+        let content = match self.formation_cols.and_then(formation_of_cols) {
+            Some(f) if f != content.formation => Arc::new(content.with_formation(f)),
+            _ => content,
+        };
         let player: Vec<(usize, &Unit)> = self.player.iter().map(|(i, u)| (*i, u)).collect();
         let mut b = Battle::new(content, &player, &self.enemy, self.attacker);
         if self.bare_enemy {
@@ -276,6 +295,21 @@ pub(crate) mod tests {
         old.as_object_mut().unwrap().remove("max_stakes");
         let old: BattleStart = serde_json::from_value(old).unwrap();
         assert_eq!((old.day, old.max_stakes), (0, MaxStakes::Campaign));
+        // The formation is recorded; a record from before it has none, and writes none back.
+        assert_eq!(start.formation_cols, Some(g.content.formation.cols), "the battle records its formation");
+        let mut none = start.clone();
+        none.formation_cols = None;
+        let none_text = serde_json::to_string(&none).unwrap();
+        assert!(!none_text.contains("formation_cols"), "no field for a record without the formation");
+        let none_back: BattleStart = serde_json::from_str(&none_text).unwrap();
+        assert_eq!(none_back, none);
+        let mut without = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        without.as_object_mut().unwrap().remove("formation_cols");
+        let without: BattleStart = serde_json::from_value(without).unwrap();
+        assert_eq!(without.formation_cols, None, "an old record reads with no formation");
+        assert_eq!(formation_of_cols(4), Some(Formation::VANILLA));
+        assert_eq!(formation_of_cols(6), Some(Formation::WIDE));
+        assert_eq!(formation_of_cols(5), None);
         // A battle fought for a quick fight («Свой бой») gets its stakes back from the record.
         let mut quick = start.clone();
         quick.max_stakes = MaxStakes::Quick;

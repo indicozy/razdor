@@ -579,3 +579,5 @@ for doc in sys.argv[1:]:
 print('\n'.join(f'{d}: {s}' for d, s in sorted(bad)) or 'all references found')
 EOF
 ```
+
+The decision analysis (`telemetry::decisions`, `razdor-decisions`) compares the player's hand decisions in recorded battles with this AI and «Максимум» in the same positions; analysis only, see `telemetry-and-cloud.md`.

@@ -75,7 +75,10 @@ pub fn router(state: AppState) -> Router {
         .route(paths::PERF, post(analytics::perf).layer(DefaultBodyLimit::max(limits::MAX_PERF_BODY)))
         .route(paths::CRASH, post(analytics::crash).layer(DefaultBodyLimit::max(limits::MAX_CRASH_BODY)))
         .route(paths::CRASH_SAVE, post(analytics::crash_save).layer(DefaultBodyLimit::max(save_body)))
-        .route(paths::BATTLES, post(analytics::battles).layer(DefaultBodyLimit::max(battle_body)))
+        .route(
+            paths::BATTLES,
+            post(analytics::battles).layer(DefaultBodyLimit::max(battle_body)).get(analytics::battles_list),
+        )
         .route(paths::VERDICTS, post(analytics::verdict).layer(small))
         .route("/v1/battles/pending", get(analytics::battles_pending))
         .route("/v1/battles/{id}", get(analytics::battle_get))

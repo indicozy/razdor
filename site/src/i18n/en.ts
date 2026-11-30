@@ -14,6 +14,7 @@ export const en: typeof ru = {
     wiki: "Wiki",
     discord: "Discord",
     github: "GitHub",
+    itch: "itch.io",
     badges: "Badges",
   },
   nav: {
@@ -128,6 +129,9 @@ export const en: typeof ru = {
     olderTitle: "Older versions",
     olderText: "All releases and earlier versions are on the GitHub releases page.",
     olderLink: "All releases on GitHub",
+    itchTitle: "Razdor on itch.io",
+    itchText: "The same Razdor files are also on itch.io. They are free to download.",
+    itchLink: "Razdor on itch.io",
   },
   community: {
     h1: "Community",
@@ -246,6 +250,7 @@ export const en: typeof ru = {
     linkGithub: "GitHub",
     linkWiki: "Wiki",
     linkThorny: "Thorny Times on Steam",
+    linkItch: "Razdor on itch.io",
     popupTitle: "Thorny Times",
     popupText: "A new game by the authors of Discord Times.",
     popupSteam: "Steam page",

@@ -488,7 +488,7 @@ impl Battle {
 
     /// `side`'s score of the battle as it stands: a win or loss, then the worth left of each
     /// side, `side`'s minus the other's.
-    fn max_eval(&self, side: Team) -> i64 {
+    pub(crate) fn max_eval(&self, side: Team) -> i64 {
         let won = match self.outcome() {
             Outcome::Ongoing => 0,
             Outcome::Victory if side == Team::Player => WIN,

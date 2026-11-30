@@ -462,6 +462,8 @@ fn word(i: usize, label: &str, c: Vec2, hover: bool, k: f32) {
 
 /// The Razdor players' Discord server, as the site links it (where the community shares the game).
 pub(super) const DISCORD_INVITE: &str = "https://discord.gg/wmMksmWFDM";
+/// Razdor's free itch.io page (the game's own page there, opened from the main menu on desktop).
+pub(super) const ITCH_PAGE: &str = "https://indicozy.itch.io/razdor";
 /// The illustrated install guide on the website (the pages of the gh-pages branch of the repo),
 /// in Russian and in English: the not-found block's «How to install» picks by the interface language.
 const INSTALL_GUIDE_RU: &str = "https://indicozy.github.io/razdor/install.html";
@@ -1257,7 +1259,8 @@ fn sideways_promo(k: f32, dp: f32, promo: &super::ads::Promo) {
 }
 
 /// The links in the landscape corners, over the original's version line: the custom battle, the
-/// maps and mods and the Discord at the left, the Mods link at the right (the mod played, or
+/// maps and mods and the Discord at the left, the itch.io page too on desktop only (phones keep
+/// their tiles), the Mods link at the right (the mod played, or
 /// «Моды»; where the language link was, 2026-11-13). «Редактор» opens Razdor Studio on every build (feature `studio`);
 /// the old `.DTm` editor stays unlinked. Returns what was picked.
 fn corner_links(k: f32, mods: &[(String, razdor::hub::Text)], mod_choice: Option<&super::new_game::ModChoice>) -> Option<Pick> {
@@ -1286,6 +1289,14 @@ fn corner_links(k: f32, mods: &[(String, razdor::hub::Text)], mod_choice: Option
     // too (`open_link` hands it to the system's browser there).
     if link("Discord", x, y, false, size) {
         open_link(DISCORD_INVITE);
+    }
+    // The itch.io page is desktop only: phones keep their four tiles (a fifth made the tile labels
+    // too small, under 12 sp, and the corner links there crowd).
+    if super::display::dp_px().is_none() {
+        x += measure("Discord", size).width + 28.0 * k;
+        if link("itch.io", x, y, false, size) {
+            open_link(ITCH_PAGE);
+        }
     }
     // The Mods link, right-aligned in the corner: the mod played (its list on a click), or «Моды».
     let label = mods_label(mod_choice);

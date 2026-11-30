@@ -44,6 +44,7 @@
 //! `RAZDOR_TEXT_SIZE=<1|1.25|1.5>` sets the text size and `RAZDOR_LARGE_WINDOWS=1` turns the large
 //! pop-up message windows on (the original's size and off otherwise; the saved settings are ignored).
 //! `RAZDOR_SCENE_SCROLL=<px>` starts a scrolled list (the phone's options, the F1 list) that far down.
+//! `RAZDOR_SCENE_EVENT_SCROLL=<rows>` starts the event window's text that many rows down (with `event:`).
 //! `RAZDOR_DP=<f32>` is a phone's density (screen px per dp): the phone layout of the pop-ups and
 //! the event window (their size in dp, the window's width following the screen), on the desktop.
 //! `RAZDOR_TOUCHPAD=1` turns the touchpad mode on (also off the phone: `touchpad::allow_offscreen`), so its cursor shows in a snapshot.
@@ -1279,6 +1280,15 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             }
             if let Ok(v) = std::env::var("RAZDOR_SCENE_LEFT") {
                 d.left = v.split(',').filter_map(|p| p.trim().parse::<u32>().ok()).map(razdor::rules::content::UnitId).collect();
+            }
+            // `RAZDOR_SCENE_EVENT_SCROLL=<rows>`: the event text starts scrolled that many rows down
+            // (a floating picture moves with it on a phone upright).
+            if let Some(rows) = std::env::var("RAZDOR_SCENE_EVENT_SCROLL").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+                d.scroll.set(rows);
+            }
+            // `RAZDOR_SCENE_EVENT_TEXT=<markup>`: the event's text is that (a longer one, to scroll it).
+            if let (Some(text), Some(_)) = (std::env::var("RAZDOR_SCENE_EVENT_TEXT").ok(), d.marked.as_ref()) {
+                d.marked = Some(text);
             }
             app.dialogs.push_back(d);
             // `RAZDOR_SCENE_MEET=<army id>`: the event as met on that army, through the outcome the

@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS battles (
 );
 CREATE INDEX IF NOT EXISTS battles_install ON battles(install_id, received_at);
 CREATE INDEX IF NOT EXISTS battles_time ON battles(install_id, started_at, ended_at);
+CREATE INDEX IF NOT EXISTS battles_received ON battles(received_at, id);
 
 CREATE TABLE IF NOT EXISTS bans (
     kind TEXT NOT NULL,
