@@ -398,7 +398,11 @@ pub fn try_apply_battle(b: &mut Battle, a: &BattleAct) -> Result<(), String> {
             b.auto_step();
         }
         BattleAct::HeroAutoStep => {
-            player_turn(b)?;
+            // The screen records the computer's turn it plays itself as this act (`play.rs`,
+            // `plays_turn`), so it is legal on either side: it is the battle AI's move for the unit
+            // to act, the same as `AutoStep`. Only the player's own acts need `player_turn`.
+            ongoing(b)?;
+            b.active().ok_or("no unit is to act")?;
             b.hero_auto_step();
         }
         BattleAct::HeroAutoPlay => {
@@ -930,4 +934,63 @@ fn every_entry_point_that_changes_the_game_records_or_is_listed() {
         }
     }
     assert!(missing.is_empty(), "neither recorded nor listed as not a player's action:\n{}", missing.join("\n"));
+}
+
+#[cfg(test)]
+mod try_apply_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::rules::content::Content;
+    use crate::rules::game::Foe;
+    use crate::rules::recording::battle_start::tests::{base, biggest, fresh};
+
+    /// The battle's state as far as the tests look: each fighter's HP, the round and the unit to act.
+    fn fingerprint(b: &Battle) -> (Vec<i32>, u32, Option<usize>) {
+        (b.fighters.iter().map(|f| f.hp).collect(), b.round, b.active())
+    }
+
+    /// The first army fight of the biggest map, begun, stopped at an enemy's turn (the first one
+    /// the fight gives). `None` without the install.
+    fn enemy_turn() -> Option<Battle> {
+        let dt = base()?;
+        let c = Arc::new(Content::from_dt(&dt));
+        let (m, s) = biggest(&dt);
+        for i in 0..s.armies.len().min(8) {
+            let mut g = fresh(&c, &m, &s);
+            g.foe = Some(Foe::Army(i));
+            let mut b = g.start_battle();
+            if b.is_deploying() {
+                b.begin();
+            }
+            for _ in 0..2000 {
+                if b.outcome() != Outcome::Ongoing {
+                    break;
+                }
+                let Some(id) = b.active() else { break };
+                if b.fighters[id].team == Team::Enemy {
+                    return Some(b);
+                }
+                b.pass();
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_computer_turn_recorded_as_hero_auto_step_is_accepted() {
+        let Some(mut b) = enemy_turn() else { return };
+        let before = fingerprint(&b);
+        assert_eq!(try_apply_battle(&mut b, &BattleAct::HeroAutoStep), Ok(()));
+        assert_ne!(fingerprint(&b), before, "the enemy's turn was played");
+    }
+
+    #[test]
+    fn the_player_acts_are_still_refused_on_a_computer_turn() {
+        let Some(mut b) = enemy_turn() else { return };
+        let before = fingerprint(&b);
+        assert_eq!(try_apply_battle(&mut b, &BattleAct::Pass), Err("not the player's turn".into()));
+        assert_eq!(try_apply_battle(&mut b, &BattleAct::ActWith { target: 0, kind: 0 }), Err("not the player's turn".into()));
+        assert_eq!(fingerprint(&b), before, "a refused act changes nothing");
+    }
 }

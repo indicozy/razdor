@@ -253,8 +253,11 @@ The record is packed and read back in the tests (`file::read_cut`), and the
 capture is tested with synthetic starts (`hook::tap_tests`). The verifier (`razdor-verify`, `telemetry::verify`)
 replays a battle on the owner's install: its test plays a real battle and checks the honest record, a changed
 result and an illegal act (it needs `RAZDOR_DT_DIR`). It reads the battle as `GET /v1/battles/{id}` returns it;
-the server checked the record's hash on ingest, so the verifier does not. `tools/stats/verify_battles.py` runs it
-on the pending battles and posts the verdicts. Open points:
+the server checked the record's hash on ingest, so the verifier does not. The battle screen records a computer turn
+it plays itself as `HeroAutoStep` (not only the player's acts), so the verifier accepts `HeroAutoStep` on either
+side (`try_apply_battle`; the other acts still need the player's turn). `tools/stats/verify_battles.py` runs it
+on the pending battles (all pages of `GET /v1/battles?pending=1`, or `--limit N`) and posts the `ok` verdicts;
+a `suspicious` verdict is printed and left pending unless `--post-suspicious` is given. Open points:
 `mod_hash` is always none (the client keeps no hub mod hash); the reload tag is set when a save is loaded
 while a battle is open; whether the battle screen can load a save at all was not checked, so the tag may never be sent;
 the hour cap counts only the items queued for one send time (boundary plus offset), so backlog from earlier hours that retries into

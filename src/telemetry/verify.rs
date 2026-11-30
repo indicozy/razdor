@@ -200,9 +200,10 @@ mod tests {
     }
 
     /// Plays a real battle of the biggest map's first army fight as the playback would: the player's
-    /// acts are recorded (`Begin`, then each accepted act or a pass), the enemy's turns are not.
-    /// Returns the battle's start and its acts.
-    fn played(c: &Arc<Content>, dt: &crate::dt::install::DtInstall) -> Option<(BattleStart, Vec<BattleAct>, BattleOutcome)> {
+    /// acts are recorded (`Begin`, then each accepted act or a pass). The enemy's turns are not
+    /// recorded, unless `screen_shape`: then each is recorded as the battle screen records a computer
+    /// turn it plays itself, a `HeroAutoStep` that plays it. Returns the battle's start and its acts.
+    fn played(c: &Arc<Content>, dt: &crate::dt::install::DtInstall, screen_shape: bool) -> Option<(BattleStart, Vec<BattleAct>, BattleOutcome)> {
         let (m, s) = biggest(dt);
         for i in 0..s.armies.len().min(8) {
             let mut g0: Game = fresh(c, &m, &s);
@@ -220,7 +221,12 @@ mod tests {
                 }
                 let Some(id) = live.active() else { break };
                 if live.fighters[id].team == Team::Enemy {
-                    live.ai_step();
+                    if screen_shape {
+                        acts.push(BattleAct::HeroAutoStep);
+                        live.hero_auto_step();
+                    } else {
+                        live.ai_step();
+                    }
                     continue;
                 }
                 let target = (0..live.fighters.len()).find(|&t| live.act(t).is_ok());
@@ -263,7 +269,7 @@ mod tests {
     fn a_played_battle_verifies_and_its_tampered_copies_do_not() {
         let Some(dt) = base() else { return };
         let c = Arc::new(Content::from_dt(&dt));
-        let (start, acts, result) = played(&c, &dt).expect("a battle of the biggest map ends");
+        let (start, acts, result) = played(&c, &dt, false).expect("a battle of the biggest map ends");
         assert!(!acts.is_empty());
 
         // The honest record: every act legal, the result the battle's own.
@@ -283,6 +289,16 @@ mod tests {
             Verdict::Suspicious(r) => assert!(r.contains("illegal"), "{r}"),
             other => panic!("an illegal act must be suspicious, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_record_with_the_computer_turns_as_the_screen_records_them_verifies() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let (start, acts, result) = played(&c, &dt, true).expect("a battle of the biggest map ends");
+        // The screen's shape: the computer's turns are HeroAutoStep entries among the player's acts.
+        assert!(acts.iter().any(|a| matches!(a, BattleAct::HeroAutoStep)), "the enemy's turns are recorded");
+        assert_eq!(verify(&fetched(&start, &acts, result), c), Verdict::Ok);
     }
 
     #[test]
