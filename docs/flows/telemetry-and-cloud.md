@@ -258,8 +258,16 @@ The record is packed and read back in the tests (`file::read_cut`), and the
 capture is tested with synthetic starts (`hook::tap_tests`). The verifier (`razdor-verify`, `telemetry::verify`)
 replays a battle on the owner's install: its test plays a real battle and checks the honest record, a changed
 result and an illegal act (it needs `RAZDOR_DT_DIR`). It reads the battle as `GET /v1/battles/{id}` returns it;
-the server checked the record's hash on ingest, so the verifier does not. `tools/stats/verify_battles.py` runs it
-on the pending battles and posts the verdicts.
+the server checked the record's hash on ingest, so the verifier does not. The battle screen records a computer turn
+it plays itself as `HeroAutoStep` (not only the player's acts), so the verifier accepts `HeroAutoStep` on either
+side (`try_apply_battle`; the other acts still need the player's turn). The replay runs under the record's own
+experimental rules (`header.experimental`, applied to the install's content), not the install's defaults. The
+formation is the record's (`BattleStart::formation_cols`, recorded from 2026-12); a record from before it has none,
+and the adapter (`formations_to_try`) tries the install's formation and then the other one, or wide alone when a
+player's unit or bench cell is in column 4 or 5. A battle that has a unit the verifier's install lacks (a mod not
+identified as one) is `unverified`, not suspicious. `tools/stats/verify_battles.py` runs it
+on the pending battles (all pages of `GET /v1/battles?pending=1`, or `--limit N`) and posts the `ok` verdicts;
+a `suspicious` verdict is printed and left pending unless `--post-suspicious` is given.
 
 The decision analysis (`razdor-decisions`, `telemetry::decisions`, driven by `tools/stats/battle_decisions.py`)
 replays the same battles and, for each decision the player made by hand, gives the original AI's and «Максимум»'s
