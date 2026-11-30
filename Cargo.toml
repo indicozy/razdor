@@ -40,6 +40,10 @@ serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 sha2 = "0.10.9"
 # The `.rzpack` package format (`pack`): its manifest, texts and content files.
 toml = { version = "0.9", features = ["serde"] }
+# Format-preserving TOML for the studio's writes (`studio::edit`): comments, order and layout survive.
+toml_edit = "0.25"
+# Line diffs of a file changed on disk (`studio::reconcile`).
+similar = "3.2"
 # The clock (`Instant`, `SystemTime`): std's on every native target; on wasm32 the browser's, where std's panics.
 web-time = "1.1"
 # The system language (`ui::language`): the first start picks Russian or English from it. Pinned:

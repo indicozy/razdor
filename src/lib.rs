@@ -29,3 +29,5 @@ pub mod cloud;
 pub mod archive;
 pub mod parts;
 pub mod editor;
+// The Studio's pure core (no UI): the package folder as the studio works on it.
+pub mod studio;
