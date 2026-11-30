@@ -44,6 +44,7 @@ use razdor::i18n::{n_, tr};
 use razdor::pack::diag::{Diagnostic, Severity};
 use razdor::pack::load::{line_of, Package};
 use razdor::studio::build::{Job, MapSpans};
+use razdor::studio::brush::BRUSH_SIZES;
 use razdor::studio::map::{choose_map, map_of_file, marks, selection_of, targets, MapView, Selection};
 use razdor::studio::worker::{Done, Gate, Worker};
 use razdor::studio::{is_text, unified, Installed, Reconcile, Workspace};
@@ -301,7 +302,45 @@ impl StudioScreen {
         })
     }
 
-    // Not ported yet (rzpack slice 2): the snapshot's preselect / stale / conflict / mine
+    /// Shows map `map` and selects `army` on it, for the snapshot's `studio:<folder>:<map>:<army>`.
+    /// `opts`: `drawer` (the bottom drawer open), `scale=<pct>` (the interface scale), `tool=<name>`
+    /// (the Map tab's tool, lowercase: `select`, `army`, `terrain`, ...) and `brush=<n>` (a
+    /// `BRUSH_SIZES` value). Any other option is an error.
+    pub fn preselect(&mut self, map: Option<&str>, army: Option<&str>, opts: &[&str]) -> Result<(), String> {
+        self.snapshot = true;
+        if let Some(id) = map {
+            // The package is built in the background, so the map is looked for in the folder.
+            if !self.ws.root.join("maps").join(id).join("map.toml").is_file() {
+                return Err(format!("no map {id} in the package"));
+            }
+            switch_map(&mut self.maps, &mut self.canvas, &mut self.selection, id);
+        }
+        if let Some(id) = army {
+            self.selection = Some(Selection::Army(id.to_string()));
+        }
+        // The first frames wait for the build of what is shown (the snapshot's picture is of it).
+        self.wait_build = true;
+        for opt in opts {
+            match opt.split_once('=') {
+                None if *opt == "drawer" => self.drawer_open = true,
+                Some(("scale", v)) => self.scale_override = Some(v.parse().map_err(|_| format!("bad scale {v}"))?),
+                Some(("brush", v)) => {
+                    let size: u32 = v.parse().map_err(|_| format!("bad brush {v}"))?;
+                    if !BRUSH_SIZES.contains(&size) {
+                        return Err(format!("bad brush {v}"));
+                    }
+                    self.canvas.brush = size;
+                }
+                Some(("tool", v)) => {
+                    let tool = tool_named(v).ok_or_else(|| format!("unknown tool {v}"))?;
+                    self.set_tool(tool);
+                }
+                _ => return Err(format!("unknown studio option {opt}")),
+            }
+        }
+        Ok(())
+    }
+
 
     /// One frame: the timers and the outside changes, the finished rebuilds (or, for a snapshot, the
     /// one it waits for), the egui interface, then the map drawn into the Map tab's rectangle, then
@@ -1690,5 +1729,28 @@ pub fn requested() -> Option<Result<PathBuf, String>> {
         Some(f) => Ok(PathBuf::from(f)),
         None if Path::new(DEFAULT_PACKAGE).is_dir() => Ok(PathBuf::from(DEFAULT_PACKAGE)),
         None => Err(format!("--studio: name a package folder ({DEFAULT_PACKAGE} is not here)")),
+    })
+}
+
+/// The Map tab's tool called `name` (the snapshot's `tool=` option, lowercase).
+fn tool_named(name: &str) -> Option<Tool> {
+    Some(match name {
+        "select" => Tool::Select,
+        "army" => Tool::Army,
+        "point" => Tool::Point,
+        "object" => Tool::Object,
+        "building" => Tool::Building,
+        "terrain" => Tool::Terrain,
+        "hills" => Tool::Hills,
+        "forests" => Tool::Forests,
+        "fill" => Tool::Fill,
+        "marquee" => Tool::Marquee,
+        "lasso" => Tool::Lasso,
+        "wand" => Tool::Wand,
+        "eraser" => Tool::Eraser,
+        "eyedrop" => Tool::Eyedrop,
+        "stamp" => Tool::Stamp,
+        "hand" => Tool::Hand,
+        _ => return None,
     })
 }

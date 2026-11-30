@@ -777,6 +777,15 @@ impl App {
         self.screen = Screen::Studio;
     }
 
+    /// Shows map `map` and selects `army` in the open studio, for the snapshot (`ui::snapshot`).
+    #[cfg(feature = "studio")]
+    pub fn studio_preselect(&mut self, map: Option<&str>, army: Option<&str>, opts: &[&str]) -> Result<(), String> {
+        match self.studio.as_mut() {
+            Some(studio) => studio.preselect(map, army, opts),
+            None => Err("the studio is not open".into()),
+        }
+    }
+
     /// A frame of the studio: the start page while no package folder is open, else the studio.
     /// Leaving it goes back to the main menu.
     #[cfg(feature = "studio")]
