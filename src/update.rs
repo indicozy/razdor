@@ -21,9 +21,15 @@
 //! A program under a `target` folder (a `cargo` build) checks nothing, unless
 //! `RAZDOR_UPDATE_AS=<X.Y.Z>` is set: it then counts as that version, to try the whole flow
 //! against the real releases.
+//!
+//! An install managed by another launcher (an itch app, Steam, Flatpak, Snap, a `razdor-managed`
+//! file) checks nothing (`managed_by`).
 
+mod managed;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod phone;
+
+pub use managed::managed_by;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -345,6 +351,12 @@ pub fn enabled() -> bool {
     }
     if std::env::var_os("RAZDOR_UPDATE_AS").is_some() || crate::platform::MOBILE {
         return true;
+    }
+    // After the override above, so a tester can still force the flow on a managed install.
+    if let Some(launcher) = managed_by() {
+        static NOTED: OnceLock<()> = OnceLock::new();
+        NOTED.get_or_init(|| crate::diag!("update: managed by {launcher}, skipped"));
+        return false;
     }
     program().is_some_and(|p| !p.components().any(|c| c.as_os_str() == "target"))
 }
