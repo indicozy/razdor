@@ -148,6 +148,8 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
         if libc::statvfs(c.as_ptr(), &mut s) != 0 {
             return Err(io::Error::last_os_error());
         }
+        // The field types differ between platforms (u64 on 64-bit Linux, u32 or c_ulong elsewhere): keep the casts.
+        #[allow(clippy::unnecessary_cast)]
         Ok(s.f_bavail as u64 * s.f_frsize as u64)
     }
 }
