@@ -1491,6 +1491,9 @@ impl<'a> Search<'a> {
     }
 }
 
+/// The «Максимум» lab (`razdor-maxlab`): recorded battle starts replayed with the search at a node budget.
+pub mod lab;
+
 #[cfg(test)]
 mod tests;
 

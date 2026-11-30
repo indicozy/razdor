@@ -1,0 +1,344 @@
+//! The «Максимум» lab (`razdor-maxlab`, `docs/flows/battle-ai.md` §8): two diagnostics on the
+//! recorded battle starts. Analysis only: nothing here changes the game, the AI, a record or a
+//! setting.
+//!
+//! - `fallback` ([`fallback`]): a battle with «Максимум» on the enemy side is replayed with its
+//!   recorded «Максимум» moves, as the playback plays them (`play.rs`, `recorded_max_move`); the
+//!   rest of the battle is the verifier's replay. At each recorded decision the search runs at a
+//!   node budget, and the row says what the search chose, what the original AI chose, whether the
+//!   search sees a loss (value at most −2³⁹) and so whether the Campaign fallback to the original
+//!   applies (`MaxStakes::Campaign`, the game's). The search runs twice: once as the game plays it
+//!   (Campaign, the reported choice), once with `MaxStakes::Quick`, whose value is the search's own
+//!   before the fallback (the two differ only on a lost position or a proven win).
+//! - `h2h` ([`head_to_head`]): each start is played to its end from the start, configuration `a`
+//!   on one side and `b` on the other, one game per orientation. `orig` is the original AI's
+//!   `auto_step`; `max:N` is «Максимум» at a node budget of N.
+//!
+//! Budgets are node limits at the game's depth ([`budget`]), no clock and one thread, so the rows
+//! repeat exactly on every machine.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use razdor_wire::frame;
+use serde_json::{json, Map, Value};
+
+use super::*;
+use crate::rules::battle::AUTO_PLAY_STEPS;
+use crate::rules::content::Content;
+use crate::rules::recording::actions::{try_apply_battle, BattleAct};
+use crate::rules::recording::battle_start::BattleStart;
+use crate::rules::recording::file::read_cut;
+use crate::rules::recording::play::plays_turn;
+use crate::rules::recording::stream::{Entry, EngineInput, Input, MaxCode, PlayerAction};
+use crate::telemetry::verify::{candidate_setups, result_of, Claim, Verdict};
+
+/// The most battle AI steps one enemy run may take (as the verifier's).
+const MAX_ENEMY_STEPS: usize = 10_000;
+
+/// The node budget a lab run uses when none is given: the bench's 600 positions.
+pub const DEFAULT_NODES: u64 = 600;
+
+/// The decision budget for `nodes` positions: the game's depth (`MaxBudget::GAME`), a node limit in
+/// place of the clock, one thread (as `telemetry::decisions::budget`).
+pub fn budget(nodes: u64) -> MaxBudget {
+    MaxBudget::fixed(MaxBudget::GAME.max_depth, nodes)
+}
+
+/// A line of the head-to-head: the original AI, or «Максимум» at a node budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Config {
+    Original,
+    Max(u64),
+}
+
+impl Config {
+    /// `orig` or `max:<nodes>` (nodes above zero).
+    pub fn parse(s: &str) -> Result<Config, String> {
+        if s == "orig" {
+            return Ok(Config::Original);
+        }
+        s.strip_prefix("max:")
+            .and_then(|n| n.parse::<u64>().ok())
+            .filter(|&n| n > 0)
+            .map(Config::Max)
+            .ok_or_else(|| format!("a configuration is `orig` or `max:<nodes>`, not `{s}`"))
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Config::Original => "orig".into(),
+            Config::Max(n) => format!("max:{n}"),
+        }
+    }
+}
+
+/// A battle file opened for the lab: its metadata, its claim, the start, the record's entries, and
+/// the first content the verifier would try (`candidate_setups`: the record's experiments and
+/// formation).
+struct Opened {
+    meta: Value,
+    claim: Claim,
+    start: BattleStart,
+    entries: Vec<Entry>,
+    content: Arc<Content>,
+}
+
+fn open(fetched: &[u8], content: &Arc<Content>) -> Result<Opened, String> {
+    let (meta, record) = frame::decode::<Value>(fetched).map_err(|e| format!("not a battle: {e:?}"))?;
+    let claim = Claim::from_meta(&meta)?;
+    if claim.game != "dt" || claim.mod_hash.is_some() {
+        return Err("a mod's battle: the lab replays the base game only".into());
+    }
+    let (header, start, entries) = read_cut(record).map_err(|e| format!("the record does not read: {e}"))?;
+    if header.rules != claim.rules {
+        return Err("the record's rules are not the metadata's".into());
+    }
+    let setups = candidate_setups(&header, &start, content).map_err(reason)?;
+    let content = setups.into_iter().next().ok_or("no formation to try")?;
+    Ok(Opened { meta, claim, start, entries, content })
+}
+
+/// The reason a battle cannot be replayed, from the verifier's verdict.
+fn reason(verdict: Verdict) -> String {
+    match verdict {
+        Verdict::Ok => "the battle replays".into(),
+        Verdict::Suspicious(r) | Verdict::Unverified(r) => r,
+    }
+}
+
+/// Whether the record has «Максимум» on the enemy side (its start, or a recorded move).
+pub fn has_max(start: &BattleStart, entries: &[Entry]) -> bool {
+    start.max_ai || entries.iter().any(|e| matches!(e.input, Input::Engine(EngineInput::Max { .. })))
+}
+
+/// The record's player acts (`Battle`), in order.
+fn battle_acts(entries: &[Entry]) -> Vec<&BattleAct> {
+    entries
+        .iter()
+        .filter_map(|e| match &e.input {
+            Input::Player(PlayerAction::Battle(a)) => Some(a),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `fallback` diagnostic for one battle file. `Ok(None)` when the record has no «Максимум» on
+/// the enemy side (no rows); otherwise one row per recorded «Максимум» decision, in order.
+pub fn fallback(fetched: &[u8], content: &Arc<Content>, nodes: u64) -> Result<Option<Vec<Value>>, String> {
+    let o = open(fetched, content)?;
+    if !has_max(&o.start, &o.entries) {
+        return Ok(None);
+    }
+    let codes: HashMap<(u32, u32), MaxCode> = o
+        .entries
+        .iter()
+        .filter_map(|e| match &e.input {
+            Input::Engine(EngineInput::Max { battle, decision, code }) => Some(((*battle, *decision), *code)),
+            _ => None,
+        })
+        .collect();
+    let mut context = Map::new();
+    context.insert("battle".into(), o.meta.get("id").cloned().unwrap_or(Value::Null));
+    for key in ["map", "rules", "winner", "turns"] {
+        context.insert(key.into(), o.meta.get(key).cloned().unwrap_or(Value::Null));
+    }
+    context.insert("formation_cols".into(), json!(o.content.formation.cols));
+    let mut run = Fallback { codes, budget: budget(nodes), context, rows: Vec::new(), unrecorded: 0 };
+    let acts = battle_acts(&o.entries);
+    let mut b = o.start.rebuild(o.content.clone());
+    for (i, act) in acts.iter().enumerate() {
+        // A battle recorded before the deployment step has no `Begin`: its first action began it.
+        let legacy = b.is_deploying() && !matches!(act, BattleAct::Begin | BattleAct::MoveCard { .. } | BattleAct::SitOut { .. });
+        if legacy {
+            b.begin();
+            run.enemy(&mut b, Some(act))?;
+        }
+        try_apply_battle(&mut b, act).map_err(|e| format!("act {} ({act:?}) is illegal: {e}", i + 1))?;
+        run.enemy(&mut b, acts.get(i + 1).copied())?;
+    }
+    let replays = result_of(&b).is_ok_and(|got| got == o.claim.outcome);
+    for row in run.rows.iter_mut() {
+        row["replays_to_result"] = json!(replays);
+        row["unrecorded_turns"] = json!(run.unrecorded);
+    }
+    Ok(Some(run.rows))
+}
+
+/// The state of one `fallback` replay.
+struct Fallback {
+    codes: HashMap<(u32, u32), MaxCode>,
+    budget: MaxBudget,
+    context: Map<String, Value>,
+    rows: Vec<Value>,
+    /// Enemy turns with no recorded move, played by the original AI (the verifier's way).
+    unrecorded: u32,
+}
+
+impl Fallback {
+    /// The enemy's turns up to the player's turn or the end, as the verifier's `run_enemy`, except
+    /// that a «Максимум» turn with a recorded move is that move (its row is taken before it).
+    fn enemy(&mut self, b: &mut Battle, next: Option<&BattleAct>) -> Result<(), String> {
+        let claimed = next.is_some_and(plays_turn);
+        for _ in 0..MAX_ENEMY_STEPS {
+            if b.outcome() != Outcome::Ongoing {
+                return Ok(());
+            }
+            let Some(id) = b.active() else { return Ok(()) };
+            if b.fighters[id].team != Team::Enemy {
+                return Ok(());
+            }
+            let key = (b.ordinal, b.decisions);
+            match self.codes.get(&key).copied() {
+                Some(code) => self.recorded(b, key.1, code)?,
+                None if claimed => return Ok(()),
+                None => {
+                    self.unrecorded += 1;
+                    b.ai_step();
+                }
+            }
+        }
+        Err("the battle does not end".into())
+    }
+
+    /// One recorded «Максимум» decision: the search's row, then the recorded move is played.
+    fn recorded(&mut self, b: &mut Battle, decision: u32, code: MaxCode) -> Result<(), String> {
+        let campaign = b.max_choice(self.budget).ok_or("no unit is to act")?;
+        let mut quick = b.clone();
+        quick.set_max_stakes(MaxStakes::Quick);
+        let pre = quick.max_choice(self.budget).ok_or("no unit is to act")?;
+        let recorded = MaxMove::from_code(code).ok_or("a recorded move this build does not know")?;
+        let sees_loss = pre.value <= -(WIN / 2);
+        let mut row = self.context.clone();
+        let fields = [
+            ("decision", json!(decision)),
+            ("round", json!(b.round)),
+            ("recorded", json!(format!("{:?}", recorded.code()))),
+            ("choice", json!(format!("{:?}", campaign.choice.code()))),
+            ("original", json!(format!("{:?}", campaign.original.code()))),
+            ("value", json!(campaign.value)),
+            ("original_value", json!(campaign.original_value)),
+            ("pre_value", json!(pre.value)),
+            ("sees_loss", json!(sees_loss)),
+            ("fallback_applied", json!(sees_loss)),
+            ("choice_is_original", json!(campaign.choice == campaign.original)),
+            ("recorded_eq_choice", json!(recorded == campaign.choice)),
+            ("recorded_eq_original", json!(recorded == campaign.original)),
+            ("depth", json!(campaign.depth)),
+            ("settled", json!(campaign.settled)),
+            ("nodes", json!(campaign.nodes)),
+        ];
+        for (k, v) in fields {
+            row.insert(k.into(), v);
+        }
+        self.rows.push(Value::Object(row));
+        b.decisions += 1;
+        b.play_max_move(recorded);
+        Ok(())
+    }
+}
+
+/// The `h2h` games of one battle file: two games, one per orientation (`a` on the enemy's side and
+/// `other` on the player's, then the reverse). Each row is one game, from the side `a` plays.
+pub fn head_to_head(fetched: &[u8], content: &Arc<Content>, a: Config, other: Config) -> Result<Vec<Value>, String> {
+    let o = open(fetched, content)?;
+    let battle_id = o.meta.get("id").cloned().unwrap_or(Value::Null);
+    let mut rows = Vec::with_capacity(2);
+    for side in [Team::Enemy, Team::Player] {
+        let g = play_game(&o, side, a, other);
+        let side_name = if side == Team::Player { "player" } else { "enemy" };
+        rows.push(json!({
+            "battle": battle_id,
+            "config": a.label(),
+            "opponent": other.label(),
+            "side": side_name,
+            "winner": g.winner,
+            "won": g.winner == side_name,
+            "turns": g.turns,
+            "turn_limit": g.turn_limit,
+            "kept": g.kept,
+            "taken": g.taken,
+            "nodes": g.nodes,
+        }));
+    }
+    Ok(rows)
+}
+
+/// One finished game.
+struct Game {
+    winner: &'static str,
+    turns: u32,
+    turn_limit: bool,
+    /// The worth `side` keeps and the worth it takes, in permille (as the bench counts them).
+    kept: i64,
+    taken: i64,
+    nodes: u64,
+}
+
+/// One game from the start: `a` plays `side`, `other` the opposite side.
+fn play_game(o: &Opened, side: Team, a: Config, other: Config) -> Game {
+    let mut b = o.start.rebuild(o.content.clone());
+    if b.is_deploying() {
+        b.begin();
+    }
+    let tables = MaxTables::default();
+    let mut nodes = 0u64;
+    for _ in 0..AUTO_PLAY_STEPS {
+        if b.outcome() != Outcome::Ongoing {
+            break;
+        }
+        let Some(id) = b.active() else { break };
+        match if b.fighters[id].team == side { a } else { other } {
+            Config::Max(n) => {
+                let Some(r) = b.max_choice_with(budget(n), Some(&tables), None) else { break };
+                nodes += r.nodes;
+                b.play_max_move(r.choice);
+            }
+            Config::Original => {
+                b.auto_step();
+            }
+        }
+    }
+    let winner = match b.outcome() {
+        Outcome::Victory => "player",
+        Outcome::Defeat => "enemy",
+        Outcome::Ongoing => "none",
+    };
+    let other_side = if side == Team::Player { Team::Enemy } else { Team::Player };
+    Game {
+        winner,
+        turns: b.round,
+        turn_limit: b.end_reason() == Some(EndReason::TurnLimit),
+        kept: (worth_left(&b, side) * 1000.0).round() as i64,
+        taken: 1000 - (worth_left(&b, other_side) * 1000.0).round() as i64,
+        nodes,
+    }
+}
+
+/// The share (0..1) of `team`'s worth left at the end of its worth at the start, as the bench
+/// counts it (`max_ai/tests.rs`'s `worth_left`).
+fn worth_left(b: &Battle, team: Team) -> f64 {
+    let worth = |alive: bool| -> f64 {
+        b.fighters
+            .iter()
+            .filter(|f| f.team == team && (!alive || (f.alive() && !f.surrendered)))
+            .map(|f| f.tactical.max(1) as f64 * if alive { f.hp as f64 / f.max_hp().max(1) as f64 } else { 1.0 })
+            .sum()
+    };
+    worth(true) / worth(false).max(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configurations_parse_and_name_themselves() {
+        assert_eq!(Config::parse("orig"), Ok(Config::Original));
+        assert_eq!(Config::parse("max:600"), Ok(Config::Max(600)));
+        assert_eq!(Config::Max(4800).label(), "max:4800");
+        assert!(Config::parse("max:0").is_err());
+        assert!(Config::parse("max:").is_err());
+        assert!(Config::parse("greedy").is_err());
+    }
+}
