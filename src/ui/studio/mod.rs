@@ -191,6 +191,9 @@ pub struct StudioScreen {
     /// The build thread, and the generations: the last asked, the last applied (per stage).
     worker: Option<Worker>,
     gen: u64,
+    /// The oldest generation whose results still match the window: an optimistic edit (a canvas edit
+    /// shown before its rebuild) makes every job asked before it out of date.
+    edit_gen: u64,
     applied: Gate,
     /// The table spans of the shown map's `map.toml`, with the generation of the build they are of.
     map_spans: Option<(u64, MapSpans)>,
@@ -272,6 +275,7 @@ impl StudioScreen {
             install: None,
             worker: Some(Worker::start()),
             gen: 0,
+            edit_gen: 0,
             applied: Gate::default(),
             map_spans: None,
             want_build: true,
@@ -362,11 +366,14 @@ impl StudioScreen {
     }
 
     /// A canvas edit, undo or redo: the rebuild is asked at once (the worker keeps only the newest).
+    /// The edit is shown at once, so the results of the jobs asked so far (older than the next one)
+    /// are not applied: they would show the terrain from before the edit.
     fn touch_now(&mut self) {
         let now = Instant::now();
         self.debounce = None;
         self.burst = Some(now);
         self.want_build = true;
+        self.edit_gen = self.gen + 1;
     }
 
     /// Asks for a rebuild now (the save, the map switch, the check).
@@ -409,6 +416,11 @@ impl StudioScreen {
     /// Applies one finished stage. Returns whether it ends the wait for the build asked last (its
     /// slow stage, or a fast stage that was not taken or failed).
     fn apply_done(&mut self, done: Done) -> bool {
+        // A result older than the last optimistic edit is out of date: the job of the edit (or a newer
+        // one) brings its own. Not applied, and it does not end the wait for the build asked last.
+        if done_gen(&done) < self.edit_gen {
+            return false;
+        }
         match done {
             Done::Fast(gen, Ok(fast)) => {
                 let taken = self.apply_fast(gen, *fast);
@@ -642,6 +654,7 @@ impl StudioScreen {
             focus_map: false,
             changed: false,
             edited: false,
+            shown_map: false,
         };
         let mut drawer_open = self.drawer_open;
         let mut drawer = self.drawer;
@@ -662,7 +675,7 @@ impl StudioScreen {
             .show_close_buttons(false)
             .show_leaf_close_all_buttons(false)
             .show(ctx, &mut viewer);
-        let (open, focus_map, changed, edited) = (viewer.open.take(), viewer.focus_map, viewer.changed, viewer.edited);
+        let (open, focus_map, changed, edited, shown_map) = (viewer.open.take(), viewer.focus_map, viewer.changed, viewer.edited, viewer.shown_map);
         if let Some(id) = strip_cmd {
             self.run_command(id, prefs);
         }
@@ -671,6 +684,9 @@ impl StudioScreen {
         }
         if edited {
             self.touch_now();
+        }
+        if shown_map {
+            self.reload();
         }
         if let Some(path) = open {
             self.open_file(&path);
@@ -1330,6 +1346,8 @@ struct Viewer<'a> {
     changed: bool,
     /// The canvas changed the package in this frame (the rebuild is asked at once).
     edited: bool,
+    /// The map picker showed another map in this frame (the rebuild is asked at once).
+    shown_map: bool,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -1590,6 +1608,13 @@ fn show_dir(ui: &mut Ui, dir: &Dir, open: &mut Option<String>) {
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The generation a finished stage was asked with.
+fn done_gen(done: &Done) -> u64 {
+    match done {
+        Done::Fast(gen, _) | Done::Slow(gen, _) => *gen,
+    }
 }
 
 /// `--studio [<package folder>]` on the command line: the folder to open. The example package

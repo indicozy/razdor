@@ -154,7 +154,6 @@ pub struct Canvas {
     pub ppp: f32,
     pub(super) hover: Option<(i32, i32)>,
     overview: Overview,
-    overview_serial: u64,
     /// The move in progress, or the one applied and not compiled yet.
     pub moving: Option<Move>,
     /// The tool the bar picked.
@@ -255,7 +254,6 @@ impl Default for Canvas {
             ppp: 1.0,
             hover: None,
             overview: Overview::default(),
-            overview_serial: 0,
             moving: None,
             tool: Tool::Select,
             brush: 1,
@@ -357,9 +355,10 @@ impl Canvas {
 
 // Not ported yet (rzpack slice 2): the snapshot's preselect / stale / conflict / mine
 
-pub fn switch_map(maps: &mut MapView, canvas: &mut Canvas, selection: &mut Option<Selection>, id: &str) {
-    if maps.map.as_deref() != Some(id) {
-        maps.show(id);
+/// Shows map `id` on the Map tab, clearing the canvas's per-map state. Returns whether the shown map
+/// changed: the caller asks for a rebuild then (the new map is compiled by it).
+pub fn switch_map(maps: &mut MapView, canvas: &mut Canvas, selection: &mut Option<Selection>, id: &str) -> bool {
+    if maps.show(id) {
         canvas.fit = true;
         canvas.hover = None;
         canvas.moving = None;
@@ -373,7 +372,9 @@ pub fn switch_map(maps: &mut MapView, canvas: &mut Canvas, selection: &mut Optio
         canvas.marks.clear();
         canvas.unreached.clear();
         *selection = None;
+        return true;
     }
+    false
 }
 
 
@@ -801,14 +802,18 @@ impl Viewer<'_> {
                 if let Some(cells) = &paint_cells {
                     let code = canvas.code;
                     let Some(map_id) = self.maps.map.clone() else { return };
+                    // A frame of a held stroke that changes no cell asks for no rebuild.
+                    let changed = selection::changes_any(&mut *self.ws, &map_id, cells, code);
                     match self.ws.paint(&map_id, cells, code) {
                         Ok(()) => {
-                            for &(x, y) in cells {
-                                if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
-                                    painted.push((x as u32, y as u32, code));
+                            if changed {
+                                for &(x, y) in cells {
+                                    if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
+                                        painted.push((x as u32, y as u32, code));
+                                    }
                                 }
+                                self.edited = true;
                             }
-                            self.edited = true;
                         }
                         Err(e) => self.log.push(e),
                     }
@@ -1364,7 +1369,9 @@ impl Viewer<'_> {
                 }
             });
             if let Some(id) = picked {
-                switch_map(self.maps, self.canvas, self.selection, &id);
+                if switch_map(self.maps, self.canvas, self.selection, &id) {
+                    self.shown_map = true;
+                }
             }
         });
     }
@@ -1666,10 +1673,6 @@ fn site_has(site: &Site, (x, y): (i32, i32)) -> bool {
 /// egui pass and before egui is drawn over it. The minimap's picture and frame are drawn here too.
 pub fn draw(canvas: &mut Canvas, maps: &MapView, pkg: Option<&Package>, selection: Option<&Selection>, art: Option<&DtArt>) {
     let Some(good) = maps.current() else { return };
-    if canvas.overview_serial != good.serial {
-        canvas.overview = Overview::default();
-        canvas.overview_serial = good.serial;
-    }
     let tex = canvas.overview.texture(&good.compiled.scenario, good.serial);
     let spec = pkg.and_then(|p| p.maps.get(&good.map)).and_then(|m| m.spec.as_ref());
     if let (Some(mini), Some(tex)) = (canvas.mini, tex.as_ref()) {
@@ -1883,7 +1886,7 @@ fn scissor(clip: Option<mq::Rect>) {
 
 #[cfg(test)]
 mod tests {
-    use super::ZOOM_PER_NOTCH;
+    use super::*;
 
     #[test]
     fn one_notch_zooms_by_the_notch_factor() {
@@ -1894,5 +1897,16 @@ mod tests {
     #[test]
     fn nine_notches_cover_the_canvas_zoom_range() {
         assert!(ZOOM_PER_NOTCH.powi(9) >= super::super::canvas::ZOOM_MAX / super::super::canvas::ZOOM_MIN);
+    }
+
+    #[test]
+    fn switch_map_reports_only_a_map_change() {
+        let mut maps = MapView::default();
+        let mut canvas = Canvas::default();
+        let mut selection = None;
+        assert!(switch_map(&mut maps, &mut canvas, &mut selection, "a"), "the first map is a change");
+        assert!(!switch_map(&mut maps, &mut canvas, &mut selection, "a"), "the same map is not");
+        assert!(switch_map(&mut maps, &mut canvas, &mut selection, "b"));
+        assert_eq!(maps.map.as_deref(), Some("b"));
     }
 }

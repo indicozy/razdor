@@ -67,24 +67,23 @@ pub struct Good {
 pub struct MapView {
     pub map: Option<String>,
     pub good: Option<Good>,
-    /// Set when the map must be compiled again (opened, switched, saved, checked).
-    pub stale: bool,
     serial: u64,
 }
 
 impl MapView {
-    /// Shows map `id`; the next compile is for it. Nothing happens when it is already shown.
-    pub fn show(&mut self, id: &str) {
-        if self.map.as_deref() != Some(id) {
-            self.map = Some(id.to_string());
-            self.stale = true;
+    /// Shows map `id`; the next compile is for it. Returns whether the shown map changed (nothing
+    /// happens when it is already shown).
+    pub fn show(&mut self, id: &str) -> bool {
+        if self.map.as_deref() == Some(id) {
+            return false;
         }
+        self.map = Some(id.to_string());
+        true
     }
 
     /// Compiles the shown map on `install` (`lang` picks the texts). Returns the diagnostics of a
     /// failed compile, empty when it worked. A failed compile keeps the last good one.
     pub fn compile(&mut self, pkg: &Package, install: &DtInstall, lang: &str) -> Vec<Diagnostic> {
-        self.stale = false;
         let Some(map) = self.map.clone() else { return Vec::new() };
         match compile::compile(pkg, install, lang, &map) {
             Ok(compiled) => {
@@ -99,7 +98,6 @@ impl MapView {
     /// Takes a compile made elsewhere (the build thread's) of map `map`. Only the map shown is taken;
     /// a failed compile keeps the last good one and returns its diagnostics.
     pub fn install(&mut self, map: &str, compiled: Result<Compiled, Report>) -> Vec<Diagnostic> {
-        self.stale = false;
         if self.map.as_deref() != Some(map) {
             return Vec::new();
         }

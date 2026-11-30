@@ -180,6 +180,14 @@ fn clear_repaint(ws: &mut Workspace, maps: &mut MapView, map: &str, sel: &Mask, 
     }
 }
 
+/// Whether painting `code` on `cells` of map `map` changes at least one cell of its terrain (cells off
+/// the map change nothing).
+pub fn changes_any(ws: &mut Workspace, map: &str, cells: &[(i64, i64)], code: u8) -> bool {
+    let Ok(i) = ws.open_terrain(map) else { return false };
+    let t = &ws.terrains[i].terrain;
+    cells.iter().any(|&(x, y)| x >= 0 && y >= 0 && x < i64::from(t.width) && y < i64::from(t.height) && t.cells[(y as u32 * t.width + x as u32) as usize] != code)
+}
+
 /// Repaints the given cells of the map shown with the terrain the workspace holds for them.
 pub fn repaint_terrain(ws: &mut Workspace, maps: &mut MapView, map: &str, cells: &[(i64, i64)]) {
     let Ok(i) = ws.open_terrain(map) else { return };

@@ -96,34 +96,73 @@ impl Cam {
     }
 }
 
-/// A texture of the terrain, one texel per cell, rebuilt when the document changes. Used
+/// A texture of the terrain, one texel per cell, updated when the document changes. Used
 /// when zoomed far out, without art, and for the minimap.
 #[derive(Default)]
 pub struct Overview {
     key: Option<u64>,
     tex: Option<Texture2D>,
+    /// The size, codes and texels the texture shows (the codes and texels find the cells a change touched).
+    size: (u16, u16),
+    codes: Vec<u8>,
+    rgba: Vec<u8>,
 }
 
 impl Overview {
-    /// The texture of `s`, made again when `key` (the map's serial) changes.
+    /// The texture of `s`, updated when `key` (the map's serial) changes. A change rewrites the texels
+    /// of the cells whose code changed and uploads them again; the texture is made only the first time
+    /// or when the map's size changes.
     pub fn texture(&mut self, s: &Scenario, key: u64) -> Option<Texture2D> {
-        if self.key != Some(key) || self.tex.is_none() {
-            let (w, h) = (s.width().min(u16::MAX as u32) as u16, s.height().min(u16::MAX as u32) as u16);
-            if w == 0 || h == 0 || s.terrain.len() != w as usize * h as usize {
-                return None;
-            }
-            let mut rgba = Vec::with_capacity(s.terrain.len() * 4);
-            for &c in &s.terrain {
-                let col: [u8; 4] = surface_color(c).into();
-                rgba.extend_from_slice(&col);
-            }
-            let tex = Texture2D::from_rgba8(w, h, &rgba);
-            tex.set_filter(FilterMode::Nearest);
-            self.tex = Some(tex);
-            self.key = Some(key);
+        if self.key == Some(key) && self.tex.is_some() {
+            return self.tex.clone();
         }
+        let (w, h) = (s.width().min(u16::MAX as u32) as u16, s.height().min(u16::MAX as u32) as u16);
+        if w == 0 || h == 0 || s.terrain.len() != w as usize * h as usize {
+            return None;
+        }
+        match &self.tex {
+            Some(tex) if self.size == (w, h) => {
+                if patch_texels(&mut self.codes, &mut self.rgba, &s.terrain) {
+                    tex.update_from_bytes(u32::from(w), u32::from(h), &self.rgba);
+                }
+            }
+            _ => {
+                self.size = (w, h);
+                self.codes = s.terrain.clone();
+                self.rgba = texels_of(&s.terrain);
+                let tex = Texture2D::from_rgba8(w, h, &self.rgba);
+                tex.set_filter(FilterMode::Nearest);
+                self.tex = Some(tex);
+            }
+        }
+        self.key = Some(key);
         self.tex.clone()
     }
+}
+
+/// The RGBA texels of terrain codes, one per cell.
+fn texels_of(terrain: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(terrain.len() * 4);
+    for &c in terrain {
+        let col: [u8; 4] = surface_color(c).into();
+        rgba.extend_from_slice(&col);
+    }
+    rgba
+}
+
+/// Rewrites the texels of the cells whose code in `terrain` differs from `codes` (the codes `rgba`
+/// shows), keeping both in step. Returns whether any cell changed.
+fn patch_texels(codes: &mut [u8], rgba: &mut [u8], terrain: &[u8]) -> bool {
+    let mut changed = false;
+    for (i, (old, &c)) in codes.iter_mut().zip(terrain).enumerate() {
+        if *old != c {
+            *old = c;
+            let col: [u8; 4] = surface_color(c).into();
+            rgba[i * 4..i * 4 + 4].copy_from_slice(&col);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// A faction's colour on the canvas: player green, ally blue, neighbour yellow, enemy red.
@@ -340,6 +379,42 @@ pub fn draw_map_layers(s: &Scenario, art: Option<&DtArt>, cam: &Cam, overview: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patched_texels_equal_a_full_rebuild() {
+        // Terrain codes of a 40x25 map, then a few cells changed: the patch gives the texels of the change.
+        let mut terrain: Vec<u8> = (0..1000u32).map(|i| (i * 7 % 16) as u8).collect();
+        let mut codes = terrain.clone();
+        let mut rgba = texels_of(&terrain);
+        assert!(!patch_texels(&mut codes, &mut rgba, &terrain), "no change, nothing to patch");
+        for (i, c) in [(0usize, 3u8), (999, 9), (500, 0), (37, 15)] {
+            terrain[i] = c;
+        }
+        assert!(patch_texels(&mut codes, &mut rgba, &terrain));
+        assert_eq!(rgba, texels_of(&terrain));
+        assert_eq!(codes, terrain);
+    }
+
+    /// Timing of the CPU part of a terrain texture update on a 200x200 map (run with `--ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn overview_texel_timing_200x200() {
+        let mut terrain: Vec<u8> = (0..200u32 * 200).map(|i| (i * 7 % 16) as u8).collect();
+        let mut codes = terrain.clone();
+        let mut rgba = texels_of(&terrain);
+        let t = std::time::Instant::now();
+        for _ in 0..1000 {
+            let _ = texels_of(&terrain);
+        }
+        eprintln!("full texels 200x200: {:.3} ms per rebuild", t.elapsed().as_secs_f64() * 1000.0 / 1000.0);
+        let t = std::time::Instant::now();
+        for k in 0..1000usize {
+            let n = terrain.len();
+            terrain[(k * 37) % n] ^= 1;
+            patch_texels(&mut codes, &mut rgba, &terrain);
+        }
+        eprintln!("patch 1 changed cell, 200x200: {:.4} ms per frame", t.elapsed().as_secs_f64() * 1000.0 / 1000.0);
+    }
 
     #[test]
     fn camera_maps_cells_and_screen() {
