@@ -51,6 +51,12 @@ import mirror_sync as ms  # noqa: E402
 import update_check as uc  # noqa: E402
 
 REPO = uc.REPO
+# itch (the owner's project, spec A3): the channels a release is pushed to; `butler` cannot delete a build.
+ITCH_PROJECT = "indicozy/razdor"
+ITCH_CHANNELS = {  # channel: the versioned release file it holds (`{v}` = the version without the v)
+    "windows": "Razdor-{v}.exe", "linux": "razdor-{v}-linux", "mac": "razdor-{v}-macos",
+    "android": "razdor-{v}.apk", "ios": "razdor-{v}.ipa",
+}
 CONFIG_SRC = os.path.join(ROOT, "data", "remote", "config.json")
 MIRROR_SRC = os.path.join(ROOT, "src", "mirror.rs")
 REMOTE_CONFIG_SRC = os.path.join(ROOT, "src", "remote_config.rs")
@@ -206,7 +212,13 @@ def describe(p, feed_url):
         after = feed_bytes([{"tag_name": t} for t in p["feed_after"]]).decode().splitlines()
         lines += ["     " + ln for ln in difflib.unified_diff(before, after, "now", "after", lineterm="", n=1)][2:]
         lines.append("     then a commit on razdor-community main and a wait until the address serves it")
-    lines.append("3. config.json: no change made by a rollback (see the warnings above, if any)")
+    lines.append("3. itch (manual, not applied here: butler cannot delete a build, so the previous version is pushed again")
+    lines.append("   as a new build; the owner or the release skill runs these, folders as release.yml's itch job makes them):")
+    to_v = uc.vtag(p["to"])[1:]
+    for ch, fname in ITCH_CHANNELS.items():
+        lines.append(f"     gh release download {uc.vtag(p['to'])} --repo {REPO} --pattern '{fname.format(v=to_v)}' --dir dl/")
+        lines.append(f"     butler push itch/{ch} {ITCH_PROJECT}:{ch} --userversion {to_v}-rollback --if-changed")
+    lines.append("4. config.json: no change made by a rollback (see the warnings above, if any)")
     lines.append("Clients already on the bad release are not moved back: they get the next fixed release.")
     return "\n".join(lines)
 

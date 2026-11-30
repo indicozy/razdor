@@ -106,6 +106,14 @@ without an Android or iOS file gets no offer on that system.
 5. Commit `Razdor X.Y.Z`, push `main`, then `git tag vX.Y.Z` and push the tag.
 6. Watch the run (`gh run list`, `gh run watch <id> --exit-status`). If it fails, fix on main,
    move the tag only after disabling the release workflow, and tell the owner.
+   The run also has an `itch` and a `mirror` job (spec `docs/specs/release-targets-2026-11-30.md`, A1 to A3) and a
+   summary table in the run's summary page (target, version, status). They are continue-on-error: a failed target does not
+   fail the release, so read the table. Re-run one target alone against the existing release:
+   `gh workflow run release.yml -f tag=vX.Y.Z -f target=itch` (or `mirror`, or `all`). Test itch on a branch, never
+   on a release: `gh workflow run release.yml --ref <branch> -f target=itch-test` (it pushes the run's files to the
+   `-test` channels and publishes nothing). The five `-test` channels (windows-test, linux-test, mac-test,
+   android-test, ios-test) must exist and be hidden before that: the owner creates them once by hand on itch.io.
+   butler creates a missing channel as public, and the workflow passes no `--hidden`.
 6a2. Own mirror (the owner's decision, 2026-11-24: `razdor.indicozy.dev/hub/` is the second download source, after
    GitHub; the server pulls the files from GitHub every 15 minutes, `server/deploy/`). Once the GitHub release is
    published (after 6a too, when it ran): start the server's sync now and wait until its `status.json` lists the tag.
@@ -122,10 +130,9 @@ without an Android or iOS file gets no offer on that system.
    slow): tell the owner with the server's sync log (`journalctl -u razdor-mirror-sync`); the release stands, GitHub
    is still the first source. Exit 2: the tool could not run (no host, ssh refused): tell the owner, do not block the
    release. The mirror is never a reason to hold a release.
-6a3. GitVerse feed (the owner's decision, 2026-11-25): only when 6a2 exited 0, run `python3 -I tools/gitverse/publish_feed_entry.py --tag vX.Y.Z`
-   (with `--dry-run` first). It adds the release to `https://indicozy.gitverse.site/razdor-community/releases.json` with links to the own
-   mirror, for 1.6.0 copies that read GitVerse. When 6a2 did not finish, run it later, once the mirror lists the release. A failure is
-   reported to the owner and never holds the release.
+6a3. GitVerse feed: once, at the first release after 2026-11-30: `python3 -I tools/gitverse/publish_feed_entry.py --tag vX.Y.Z --github-links`
+   (with `--dry-run` first). Its links point at GitHub's release files, which keep every release; the own mirror keeps only 3.
+   After that GitVerse is no longer updated (owner, 2026-11-30). A failure is reported to the owner and never holds the release.
 6b. Update check (the owner's decision, 2026-11-15): after 6a (the GitHub Pages feed is read first from 1.5.x on, the owner's decision 2026-11-22),
    once the pipeline is green and the release is published,
    `$(ai-resources prefix) python3 -I tools/release/update_check.py <the list> --to vX.Y.Z` (the list is
@@ -214,6 +221,9 @@ kind "proactive", level "critical"); `--apply` is public, so it runs on the owne
    the GitHub release by hand. Then it starts the own download mirror's sync and waits until the mirror lists vPREV
    and no longer lists vBAD (`mirror_sync.py --tag vPREV --gone vBAD`). A mirror that does not confirm exits 2 with
    that command to run by hand, once the server is fixed; tell the owner. Also run `python3 -I tools/gitverse/publish_feed_entry.py --drop vBAD` (the GitVerse feed).
+2a. Itch (manual): the dry run also prints the itch steps: `butler` cannot delete a build, so the previous version is
+   pushed again as a new build (`--userversion vPREV-rollback`) to each channel. Run them after the same yes, with the
+   owner's or the release skill's hands, once the apply is done.
 3. Tell the owner at once (stolik, kind "proactive", one or two sentences): the bad release, the rollback's result
    and what it changed.
 4. Players already on the bad release are not moved back: the updaters never offer an older release. They get the
