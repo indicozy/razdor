@@ -308,6 +308,22 @@ fn insert_table(text: &str, at: &Locator, fragment: &str) -> Result<String, Stri
         return Err("the hero is not added: every map has one".to_string());
     }
     let all = spans(&at.file, text)?;
+    splice_table(text, &all, at, fragment).map(|s| s.text)
+}
+
+/// The text `insert_table` makes, from the spans of `text`, and where it put things: the offset
+/// `at_end` the fragment's text was spliced in at (in `text`), and `fragment_at` where the fragment
+/// starts in the new text.
+struct Splice {
+    text: String,
+    at_end: usize,
+    fragment_at: usize,
+}
+
+fn splice_table(text: &str, all: &[(Locator, Range<usize>)], at: &Locator, fragment: &str) -> Result<Splice, String> {
+    if at.kind == Kind::Hero {
+        return Err("the hero is not added: every map has one".to_string());
+    }
     let last = all.iter().filter(|(l, _)| l.kind == at.kind).map(|(_, r)| r.end).max();
     let mut pos = match last {
         Some(end) => {
@@ -333,6 +349,7 @@ fn insert_table(text: &str, at: &Locator, fragment: &str) -> Result<String, Stri
             out.push('\n');
         }
     }
+    let fragment_at = out.len();
     out.push_str(fragment);
     if !fragment.ends_with('\n') {
         out.push('\n');
@@ -342,7 +359,45 @@ fn insert_table(text: &str, at: &Locator, fragment: &str) -> Result<String, Stri
         out.push('\n');
     }
     out.push_str(rest);
-    Ok(out)
+    Ok(Splice { text: out, at_end: pos, fragment_at })
+}
+
+/// The one table a fragment holds, when it holds exactly one table of the kind of `at`: its id and
+/// its byte range in the fragment. `None` for any other fragment (it then takes the full path).
+fn fragment_table(at: &Locator, fragment: &str) -> Option<(Option<String>, Range<usize>)> {
+    match spans(&at.file, fragment).ok()?.as_slice() {
+        [(l, r)] if l.kind == at.kind => Some((l.id.clone(), r.clone())),
+        _ => None,
+    }
+}
+
+/// The insert of `edit` (an `Edit::Insert`) on a text whose spans are `spans` (the spans of `text`),
+/// without parsing the text: the same text `apply_to_text` gives, and `spans` moved to the new text
+/// (the tables after the splice shift, the new table is added). `Ok(None)` when the fast path does not
+/// take the edit (not an insert, the hero, a fragment that is not exactly one table of the kind); the
+/// caller then takes the full path, and `spans` is not changed.
+pub fn insert_in_place(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, edit: &Edit) -> Result<Option<String>, String> {
+    let Edit::Insert { at, fragment } = edit else { return Ok(None) };
+    if at.kind == Kind::Hero {
+        return Ok(None);
+    }
+    let Some((id, table)) = fragment_table(at, fragment) else { return Ok(None) };
+    let index = spans.iter().filter(|(l, _)| l.kind == at.kind).count();
+    let done = splice_table(text, spans, at, fragment)?;
+    let shift = done.text.len() - text.len();
+    for (_, r) in spans.iter_mut() {
+        if r.start >= done.at_end {
+            r.start += shift;
+            r.end += shift;
+        }
+    }
+    let new = (
+        Locator { file: at.file.clone(), kind: at.kind, id, index },
+        table.start + done.fragment_at..table.end + done.fragment_at,
+    );
+    let pos = spans.partition_point(|(_, r)| r.start < new.1.start);
+    spans.insert(pos, new);
+    Ok(Some(done.text))
 }
 
 /// The byte range of a table: from its header through the end of its last key or value. The

@@ -78,7 +78,8 @@ pub fn fragment(map: &str, place: Place, id: Option<&str>) -> String {
 pub fn place(ws: &mut Workspace, map: &str, what: Place) -> Result<Option<String>, String> {
     let file = format!("maps/{map}/map.toml");
     let kind = what.kind();
-    let taken: BTreeSet<String> = ws.spans(&file)?.into_iter().filter(|(l, _)| l.kind == kind).filter_map(|(l, _)| l.id).collect();
+    let taken: BTreeSet<String> =
+        ws.with_spans(&file, |spans| spans.iter().filter(|(l, _)| l.kind == kind).filter_map(|(l, _)| l.id.clone()).collect())?;
     let id = match what {
         Place::Building { kind: type_name, .. } => Some(unique_id(type_name, &taken)),
         Place::Army { .. } => Some(unique_id("army", &taken)),

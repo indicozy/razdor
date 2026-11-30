@@ -11,6 +11,8 @@
 //! a file changed on disk is reconciled with the open text (`reconcile`), and tables are added and
 //! removed (`place`).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -74,6 +76,9 @@ pub struct Workspace {
     pub stale: Vec<Stale>,
     /// The undo and redo stacks of the package.
     pub history: history::History,
+    /// The table spans of the TOML files read so far, each kept with the text it was read from (see
+    /// [`Workspace::with_spans`]).
+    spans_cache: RefCell<HashMap<String, SpanCache>>,
     /// The text burst being typed: its file and the file's text before the burst.
     burst: Option<(String, String)>,
     /// The paint stroke in progress: its terrain's path and the cells it touched, each with the
@@ -81,6 +86,13 @@ pub struct Workspace {
     stroke: Option<Stroke>,
     /// The changes of the operation in progress (`begin_group`): they become one undo step.
     group: Option<Vec<history::Change>>,
+}
+
+/// The table spans of one TOML file and the text they were read from: they hold for that text only.
+#[derive(Debug)]
+struct SpanCache {
+    text: String,
+    spans: Vec<(Locator, Range<usize>)>,
 }
 
 /// A paint stroke: the cells it touched and their codes before the stroke.
@@ -160,6 +172,7 @@ impl Workspace {
             package: None,
             stale: Vec::new(),
             history: history::History::default(),
+            spans_cache: RefCell::new(HashMap::new()),
             burst: None,
             stroke: None,
             group: None,
@@ -332,7 +345,15 @@ impl Workspace {
             return None;
         }
         self.package = Some(fast.package);
-        Some(Installed { map: fast.map, compiled: fast.compiled, spans: fast.spans })
+        let mut spans = fast.spans;
+        // The shown map's spans come with the text they were read from: a Place needs no parse.
+        if let Some(ms) = spans.as_mut() {
+            if let Some(text) = ms.text.take() {
+                let file = format!("maps/{}/map.toml", ms.map);
+                self.spans_cache.borrow_mut().insert(file, SpanCache { text, spans: ms.spans.clone() });
+            }
+        }
+        Some(Installed { map: fast.map, compiled: fast.compiled, spans })
     }
 
     /// Takes the checks' problems of a finished slow stage (the one of the fast stage taken last).
@@ -401,14 +422,38 @@ impl Workspace {
         let file = edit.locator().file.clone();
         let idx = self.open_doc(&file)?;
         let before = self.docs[idx].text.clone();
-        if let Some((line, message)) = edit::parse_error(&before) {
-            return Err(format!("stale: {file} line {line}: {message}"));
-        }
-        let after = edit::apply_to_text(&before, &edit)?;
+        let after = match self.insert_fast(&file, &before, &edit) {
+            Some(after) => after,
+            None => {
+                if let Some((line, message)) = edit::parse_error(&before) {
+                    return Err(format!("stale: {file} line {line}: {message}"));
+                }
+                edit::apply_to_text(&before, &edit)?
+            }
+        };
         let label = edit.label();
         self.docs[idx].text = after.clone();
         self.record(Step::text(file, before, after, label));
         Ok(())
+    }
+
+    /// An insert (see [`edit::insert_in_place`]) on the cached spans of `before`, which are read
+    /// (and kept) when they are not cached yet. `None` when the fast path does not take the edit,
+    /// or the text does not parse: the full path then decides, and names the line.
+    fn insert_fast(&mut self, file: &str, before: &str, edit: &Edit) -> Option<String> {
+        if !matches!(edit, Edit::Insert { .. }) {
+            return None;
+        }
+        let cached = self.spans_cache.borrow().get(file).is_some_and(|c| c.text == before);
+        if !cached {
+            let spans = edit::spans(file, before).ok()?;
+            self.spans_cache.borrow_mut().insert(file.to_string(), SpanCache { text: before.to_string(), spans });
+        }
+        let mut cache = self.spans_cache.borrow_mut();
+        let entry = cache.get_mut(file)?;
+        let after = edit::insert_in_place(before, &mut entry.spans, edit).ok()??;
+        entry.text = after.clone();
+        Some(after)
     }
 
     /// Applies table edits to one text file (a package file, opened if it is not) as one undo step
@@ -717,7 +762,22 @@ impl Workspace {
 
     /// The byte ranges of the map tables of a TOML file (see `studio::edit::spans`).
     pub fn spans(&self, path: &str) -> Result<Vec<(Locator, Range<usize>)>, String> {
-        edit::spans(path, &self.text_of(path)?)
+        self.with_spans(path, <[_]>::to_vec)
+    }
+
+    /// Calls `f` with the table spans of a TOML file. They are kept with the text they were read
+    /// from, and used while the file's text is that text (compared, so an edit or an undo that
+    /// changes the text reads them again): a Place of a big map then parses nothing. An error when
+    /// the text does not parse.
+    pub fn with_spans<R>(&self, path: &str, f: impl FnOnce(&[(Locator, Range<usize>)]) -> R) -> Result<R, String> {
+        let text = self.text_of(path)?;
+        let cached = self.spans_cache.borrow().get(path).is_some_and(|c| c.text == text);
+        if !cached {
+            let spans = edit::spans(path, &text)?;
+            self.spans_cache.borrow_mut().insert(path.to_string(), SpanCache { text, spans });
+        }
+        let cache = self.spans_cache.borrow();
+        Ok(f(&cache[path].spans))
     }
 
     /// The map table that holds byte `offset` of the file, if any.

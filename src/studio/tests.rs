@@ -1353,3 +1353,146 @@ fn the_workspace_takes_the_stale_list_of_the_build_and_keeps_the_last_good_packa
     assert!(ws.install_fast(good).is_some());
     assert!(ws.stale.is_empty());
 }
+
+
+/// The text and id `place` must give for `what`, computed the full way: every table parsed, the
+/// fragment spliced by `apply_to_text`.
+fn full_path_place(text: &str, map: &str, what: place::Place) -> (String, Option<String>) {
+    let file = format!("maps/{map}/map.toml");
+    let all = ed::spans(&file, text).unwrap();
+    let taken: std::collections::BTreeSet<String> = all.into_iter().filter(|(l, _)| l.kind == what.kind()).filter_map(|(l, _)| l.id).collect();
+    let id = match what {
+        place::Place::Building { kind, .. } => Some(place::unique_id(kind, &taken)),
+        place::Place::Army { .. } => Some(place::unique_id("army", &taken)),
+        place::Place::Point { .. } | place::Place::Object { .. } => None,
+    };
+    let fragment = place::fragment(map, what, id.as_deref());
+    let at = Locator { file, kind: what.kind(), id: id.clone(), index: 0 };
+    (ed::apply_to_text(text, &Edit::Insert { at, fragment }).unwrap(), id)
+}
+
+/// The places the studio makes: a lantern, objects of three kinds, a building and an army.
+fn every_place() -> Vec<place::Place<'static>> {
+    vec![
+        place::Place::Object { kind: "mountains", cell: (4, 4) },
+        place::Place::Point { cell: (7, 8) },
+        place::Place::Object { kind: "hills", cell: (5, 2) },
+        place::Place::Building { kind: "village", cell: (3, 3) },
+        place::Place::Object { kind: "stones", cell: (0, 9) },
+        place::Place::Army { model: "feudal", cell: (2, 2) },
+    ]
+}
+
+/// A big map's text: a hero, `n` objects of three kinds (some with a sprite, some after a blank
+/// line), a generated block with a building, an army whose troops span lines, and a point.
+fn big_map_text(n: usize) -> String {
+    let mut s = String::from("title = \"big\"\n# the map\n\n[hero]\ncell = [1, 2] # start\n\n");
+    for i in 0..n {
+        s.push_str(&format!("[[object]]\nkind = \"{}\"\ncell = [{}, {}]\n", ["trees", "hills", "stones"][i % 3], i % 200, i / 200));
+        if i % 7 == 0 {
+            s.push_str("sprite = 3 # a sprite\n");
+        }
+        if i % 50 == 0 {
+            s.push('\n');
+        }
+    }
+    s.push_str("\n# --- generated: buildings ---\n[[building]]\nid = \"village_1\"\ntype = \"village\"\n");
+    s.push_str("name = \"x.building.village_1.name\"\ncell = [5, 5]\nfaction = \"neighbour\"\n\n");
+    s.push_str("[[army]]\nid = \"army_1\"\nname = \"n\"\ncell = [6, 6]\nfaction = \"neighbour\"\nmodel = \"feudal\"\n");
+    s.push_str("troops = [\n    { unit = \"dt:militiaman\", level = 1, count = 3 },\n]\n# --- end generated ---\n\n");
+    s.push_str("[[point]]\ncell = [9, 9]\nradius = 3\nactive = true\n");
+    s
+}
+
+/// The map texts the fast insert is compared on: the example maps, and the shapes the splice has to
+/// get right (the end of the file, a generated block right after the last table, multi-line values,
+/// no trailing newline, tables of the kinds interleaved, no table of the kind at all).
+fn insert_fixtures() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let dir = example("pepelnaya-marka").join("maps");
+    for entry in fs::read_dir(&dir).unwrap() {
+        let map = entry.unwrap().file_name().into_string().unwrap();
+        let text = fs::read_to_string(dir.join(&map).join("map.toml")).unwrap();
+        out.push((map, text));
+    }
+    out.push(("big".into(), big_map_text(1500)));
+    out.push(("empty".into(), big_map_text(0)));
+    out.push(("bare".into(), big_map_text(40).trim_end().to_string()));
+    out.push(("gen-after-last".into(), big_map_text(30).replace("[[point]]", "# --- end generated ---\n[[point]]")));
+    out.push(("multi".into(), "[[object]]\nkind = \"a\"\ncell = [\n    1,\n    2,\n] # two lines\n  # a comment line\n\n[[building]]\nid = \"b\"\ncell = [1, 1]\n\n[hero]\ncell = [0, 0]\n[[object]]\nkind = \"c\"\ncell = [3, 3]\n# tail\n".into()));
+    out
+}
+
+#[test]
+fn the_fast_insert_gives_the_full_path_text_and_spans() {
+    for (map, text) in insert_fixtures() {
+        let file = format!("maps/{map}/map.toml");
+        let mut spans = ed::spans(&file, &text).unwrap();
+        let mut full = text.clone();
+        // Chained: each place is made on the text the last one left, as the window does.
+        for what in every_place().into_iter().chain(every_place()) {
+            let (want, id) = full_path_place(&full, &map, what);
+            let at = Locator { file: file.clone(), kind: what.kind(), id: id.clone(), index: 0 };
+            let fragment = place::fragment(&map, what, id.as_deref());
+            let got = ed::insert_in_place(&full, &mut spans, &Edit::Insert { at, fragment })
+                .unwrap()
+                .unwrap_or_else(|| panic!("{map}: the fast path refused {what:?}"));
+            assert_eq!(got, want, "{map}: {what:?}");
+            assert_eq!(spans, ed::spans(&file, &got).unwrap(), "{map}: spans after {what:?}");
+            full = want;
+        }
+    }
+}
+
+#[test]
+fn the_fast_insert_refuses_what_it_does_not_take() {
+    let text = big_map_text(3);
+    let file = BROD.to_string();
+    let mut spans = ed::spans(&file, &text).unwrap();
+    let hero = Locator { file: file.clone(), kind: Kind::Hero, id: None, index: 0 };
+    let hero_insert = Edit::Insert { at: hero, fragment: "[hero]\ncell = [1, 1]\n".into() };
+    assert_eq!(ed::insert_in_place(&text, &mut spans, &hero_insert).unwrap(), None);
+    let two_tables = Edit::Insert {
+        at: Locator { file: file.clone(), kind: Kind::Object, id: None, index: 0 },
+        fragment: "[[object]]\nkind = \"a\"\n[[object]]\nkind = \"b\"\n".into(),
+    };
+    assert_eq!(ed::insert_in_place(&text, &mut spans, &two_tables).unwrap(), None);
+    assert_eq!(spans, ed::spans(&file, &text).unwrap(), "a refused insert changes no span");
+}
+
+/// Places made through a workspace (a Place on a big map must not parse it) give the full path's
+/// text and ids, cached spans or not, and the cached spans are the spans of the text.
+#[test]
+fn places_through_the_workspace_match_the_full_path() {
+    for primed in [false, true] {
+        let copy = Copy::of("pepelnaya-marka");
+        let mut ws = Workspace::open(&copy.0).unwrap();
+        if primed {
+            let good = build::run_fast(ws.job(Some("brod".into()), "en", None)).unwrap();
+            assert!(ws.install_fast(good).is_some());
+        }
+        let mut want = ws.text_of(BROD).unwrap();
+        for what in every_place().into_iter().chain(every_place()) {
+            let (text, id) = full_path_place(&want, "brod", what);
+            assert_eq!(ws.place("brod", what).unwrap(), id, "primed {primed}: id of {what:?}");
+            assert_eq!(ws.text_of(BROD).unwrap(), text, "primed {primed}: text after {what:?}");
+            assert_eq!(ws.spans(BROD).unwrap(), ed::spans(BROD, &text).unwrap());
+            want = text;
+        }
+    }
+}
+
+#[test]
+fn a_primed_index_of_a_text_that_does_not_parse_is_not_used() {
+    let copy = Copy::of("pepelnaya-marka");
+    let broken = format!("{}\n[[object\n", fs::read_to_string(copy.0.join(BROD)).unwrap());
+    fs::write(copy.0.join(BROD), &broken).unwrap();
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let good = build::run_fast(ws.job(Some("brod".into()), "en", None)).unwrap();
+    let _ = ws.install_fast(good);
+    let err = ws.place("brod", every_place()[0]).unwrap_err();
+    assert!(err.starts_with("line "), "{err}");
+    assert_eq!(ws.text_of(BROD).unwrap(), broken, "nothing was appended");
+    let err = ws.apply(Edit::Insert { at: Locator { file: BROD.into(), kind: Kind::Object, id: None, index: 0 }, fragment: "[[object]]\n".into() }).unwrap_err();
+    assert!(err.starts_with("stale: maps/brod/map.toml line "), "{err}");
+}

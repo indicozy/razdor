@@ -57,6 +57,9 @@ pub struct MapSpans {
     /// The map the spans are of.
     pub map: String,
     pub spans: Vec<(Locator, Range<usize>)>,
+    /// The text the spans were read from, when it parses (`None` otherwise, and the spans are
+    /// empty). The window hands it to the workspace, which keeps the spans with their text.
+    pub text: Option<String>,
 }
 
 /// The slow stage of a rebuild: the checks' problems and the story cells the hero cannot reach.
@@ -117,13 +120,15 @@ pub fn unreached_stage(package: &Package, map: &str) -> Option<Vec<Site>> {
 /// The table spans of `map`'s `map.toml` as the package has it (the overlays over the disk).
 fn map_spans(package: &Package, map: &str) -> MapSpans {
     let file = format!("maps/{map}/map.toml");
-    let spans = package
+    let parsed = package
         .files
         .get(&file)
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| edit::spans(&file, text).ok())
-        .unwrap_or_default();
-    MapSpans { map: map.to_string(), spans }
+        .and_then(|text| edit::spans(&file, text).ok().map(|spans| (spans, text.to_string())));
+    match parsed {
+        Some((spans, text)) => MapSpans { map: map.to_string(), spans, text: Some(text) },
+        None => MapSpans { map: map.to_string(), spans: Vec::new(), text: None },
+    }
 }
 
 /// The open TOML documents among the overlays whose text does not parse, with the parser's line and

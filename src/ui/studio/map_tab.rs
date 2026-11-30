@@ -1039,7 +1039,7 @@ impl Viewer<'_> {
             _ => return,
         };
         let file = format!("maps/{map_id}/map.toml");
-        let existing = self.ws.spans(&file).map(|s| s.iter().filter(|(l, _)| l.kind == kind).count()).unwrap_or(0);
+        let existing = self.ws.with_spans(&file, |s| s.iter().filter(|(l, _)| l.kind == kind).count()).unwrap_or(0);
         let building = self.canvas.building_kind.clone();
         let army = self.canvas.army_model.clone();
         let object = self.canvas.object_kind.clone();
