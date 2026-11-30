@@ -45,30 +45,64 @@ pub fn budget(nodes: u64) -> MaxBudget {
     MaxBudget::fixed(MaxBudget::GAME.max_depth, nodes)
 }
 
-/// A line of the head-to-head: the original AI, or «Максимум» at a node budget.
+/// A line of the head-to-head: the original AI, or «Максимум» at a node budget, with the lab's
+/// candidate switches: `lost` plays the best depth-1 rollout on a lost position
+/// ([`LostPlay::BestRollout`]), `human` plays the human rollout policy ([`RolloutPolicy::Human`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Config {
     Original,
-    Max(u64),
+    Max { nodes: u64, lost: bool, human: bool },
 }
 
 impl Config {
-    /// `orig` or `max:<nodes>` (nodes above zero).
+    /// `orig`, or `max:<nodes>` (nodes above zero) with any of `:lost` and `:human` after it, each
+    /// once.
     pub fn parse(s: &str) -> Result<Config, String> {
+        let bad = || format!("a configuration is `orig` or `max:<nodes>[:lost][:human]`, not `{s}`");
         if s == "orig" {
             return Ok(Config::Original);
         }
-        s.strip_prefix("max:")
-            .and_then(|n| n.parse::<u64>().ok())
-            .filter(|&n| n > 0)
-            .map(Config::Max)
-            .ok_or_else(|| format!("a configuration is `orig` or `max:<nodes>`, not `{s}`"))
+        let mut parts = s.strip_prefix("max:").ok_or_else(bad)?.split(':');
+        let nodes = parts.next().and_then(|n| n.parse::<u64>().ok()).filter(|&n| n > 0).ok_or_else(bad)?;
+        let (mut lost, mut human) = (false, false);
+        for flag in parts {
+            let seen = match flag {
+                "lost" => std::mem::replace(&mut lost, true),
+                "human" => std::mem::replace(&mut human, true),
+                _ => return Err(bad()),
+            };
+            if seen {
+                return Err(bad());
+            }
+        }
+        Ok(Config::Max { nodes, lost, human })
     }
 
     pub fn label(self) -> String {
         match self {
             Config::Original => "orig".into(),
-            Config::Max(n) => format!("max:{n}"),
+            Config::Max { nodes, lost, human } => {
+                let mut label = format!("max:{nodes}");
+                if lost {
+                    label.push_str(":lost");
+                }
+                if human {
+                    label.push_str(":human");
+                }
+                label
+            }
+        }
+    }
+
+    /// The search's budget for this configuration (`Original` has none).
+    fn budget(self) -> Option<MaxBudget> {
+        match self {
+            Config::Original => None,
+            Config::Max { nodes, lost, human } => Some(MaxBudget {
+                lost_play: if lost { LostPlay::BestRollout } else { LostPlay::Original },
+                rollout: if human { RolloutPolicy::Human } else { RolloutPolicy::Original },
+                ..budget(nodes)
+            }),
         }
     }
 }
@@ -264,6 +298,102 @@ pub fn head_to_head(fetched: &[u8], content: &Arc<Content>, a: Config, other: Co
     Ok(rows)
 }
 
+/// The `choices` diagnostic for one battle file, the data of the human rollout rules
+/// (`max_ai/human.rs`): every hand decision of a player's unit that is a heal, a curse or a pass,
+/// with the unit, the player's act, the original AI's plan, the human rule's plan, and every
+/// option of the unit that heals or curses (its target's state). Rows are keyed by `act_index`
+/// (the same index as `telemetry::decisions`), so they join its rows. Plays no search.
+pub fn choices(fetched: &[u8], content: &Arc<Content>) -> Result<Vec<Value>, String> {
+    let o = open(fetched, content)?;
+    let battle_id = o.meta.get("id").cloned().unwrap_or(Value::Null);
+    let acts = battle_acts(&o.entries);
+    let mut rows = Vec::new();
+    let mut b = o.start.rebuild(o.content.clone());
+    for (i, act) in acts.iter().enumerate() {
+        // A battle recorded before the deployment step has no `Begin`: its first action began it.
+        let legacy = b.is_deploying() && !matches!(act, BattleAct::Begin | BattleAct::MoveCard { .. } | BattleAct::SitOut { .. });
+        if legacy {
+            b.begin();
+            choices_enemy(&mut b, Some(act))?;
+        }
+        if let Some(row) = choice_row(&b, act, i, &battle_id) {
+            rows.push(row);
+        }
+        try_apply_battle(&mut b, act).map_err(|e| format!("act {} ({act:?}) is illegal: {e}", i + 1))?;
+        choices_enemy(&mut b, acts.get(i + 1).copied())?;
+    }
+    Ok(rows)
+}
+
+/// The enemy's turns up to the player's turn or the end (the verifier's, `telemetry::decisions`).
+fn choices_enemy(b: &mut Battle, next: Option<&BattleAct>) -> Result<(), String> {
+    let claimed = next.is_some_and(plays_turn);
+    for _ in 0..MAX_ENEMY_STEPS {
+        if b.outcome() != Outcome::Ongoing {
+            return Ok(());
+        }
+        let Some(id) = b.active() else { return Ok(()) };
+        if b.fighters[id].team != Team::Enemy || claimed {
+            return Ok(());
+        }
+        b.ai_step();
+    }
+    Err("the battle does not end".into())
+}
+
+/// The `choices` row of one hand decision, if it is a player's heal, curse or pass.
+fn choice_row(b: &Battle, act: &BattleAct, act_index: usize, battle_id: &Value) -> Option<Value> {
+    let is_hand = matches!(act, BattleAct::Act { .. } | BattleAct::ActWith { .. } | BattleAct::Pass);
+    let id = b.active()?;
+    let unit = &b.fighters[id];
+    if !is_hand || unit.team != Team::Player {
+        return None;
+    }
+    let (kind, target) = match act {
+        BattleAct::ActWith { target, kind } => (ActionKind::from_code(*kind), Some(*target as usize)),
+        BattleAct::Act { target } => (b.options(id, *target as usize).first().copied(), Some(*target as usize)),
+        _ => (None, None),
+    };
+    let what = match (act, kind) {
+        (BattleAct::Pass, _) => "Pass",
+        (_, Some(ActionKind::Heal)) => "Heal",
+        (_, Some(ActionKind::Curse)) => "Curse",
+        _ => return None,
+    };
+    let state = |t: usize, k: ActionKind| {
+        let f = &b.fighters[t];
+        json!({
+            "target": t,
+            "kind": format!("{k:?}"),
+            "name": f.name,
+            "team": format!("{:?}", f.team),
+            "hp": f.hp,
+            "max_hp": f.max_hp(),
+            "tactical": f.tactical,
+            "role": format!("{:?}", f.role),
+            "ai_role": format!("{:?}", f.ai_role),
+            "row": format!("{:?}", f.slot.row),
+            "col": f.slot.col,
+            "alive": f.alive(),
+        })
+    };
+    let options: Vec<Value> = b.all_options(id).into_iter().filter(|(_, k)| matches!(k, ActionKind::Heal | ActionKind::Curse)).map(|(t, k)| state(t, k)).collect();
+    let fields = [
+        ("battle", battle_id.clone()),
+        ("act_index", json!(act_index)),
+        ("round", json!(b.round)),
+        ("unit", json!(unit.name)),
+        ("unit_slot", json!(format!("{:?}", unit.slot))),
+        ("unit_role", json!(format!("{:?}", unit.ai_role))),
+        ("player", json!(what)),
+        ("player_target", json!(target)),
+        ("original_plan", json!(format!("{:?}", b.plan(false)))),
+        ("human_plan", json!(format!("{:?}", b.human_plan()))),
+        ("options", json!(options)),
+    ];
+    Some(Value::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
+}
+
 /// One finished game.
 struct Game {
     winner: &'static str,
@@ -288,13 +418,14 @@ fn play_game(o: &Opened, side: Team, a: Config, other: Config) -> Game {
             break;
         }
         let Some(id) = b.active() else { break };
-        match if b.fighters[id].team == side { a } else { other } {
-            Config::Max(n) => {
-                let Some(r) = b.max_choice_with(budget(n), Some(&tables), None) else { break };
+        let config = if b.fighters[id].team == side { a } else { other };
+        match config.budget() {
+            Some(budget) => {
+                let Some(r) = b.max_choice_with(budget, Some(&tables), None) else { break };
                 nodes += r.nodes;
                 b.play_max_move(r.choice);
             }
-            Config::Original => {
+            None => {
                 b.auto_step();
             }
         }
@@ -333,12 +464,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_lost_position_plays_the_first_best_rollout() {
+        let (a, b, c) = (MaxMove(None), MaxMove(Some(Plan::Pass)), MaxMove(Some(Plan::Act(0, ActionKind::Shot))));
+        assert_eq!(best_rollout(&[a, b, c], &[-5, 7, 7]), Some((b, 7)));
+        assert_eq!(best_rollout(&[a, b, c], &[-5, -7, -6]), Some((a, -5)));
+        assert_eq!(best_rollout(&[], &[]), None);
+    }
+
+    #[test]
     fn configurations_parse_and_name_themselves() {
         assert_eq!(Config::parse("orig"), Ok(Config::Original));
-        assert_eq!(Config::parse("max:600"), Ok(Config::Max(600)));
-        assert_eq!(Config::Max(4800).label(), "max:4800");
+        assert_eq!(Config::parse("max:600"), Ok(Config::Max { nodes: 600, lost: false, human: false }));
+        assert_eq!(Config::parse("max:600:human:lost").map(Config::label), Ok("max:600:lost:human".into()));
+        assert_eq!(Config::Max { nodes: 4800, lost: false, human: false }.label(), "max:4800");
         assert!(Config::parse("max:0").is_err());
         assert!(Config::parse("max:").is_err());
+        assert!(Config::parse("max:600:lost:lost").is_err());
+        assert!(Config::parse("max:600:greedy").is_err());
         assert!(Config::parse("greedy").is_err());
     }
 }
