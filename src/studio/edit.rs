@@ -515,19 +515,34 @@ fn spans_of_one(file: &str, fragment: &str) -> Option<[(Locator, Range<usize>); 
     spans(file, fragment).ok()?.try_into().ok()
 }
 
-/// The byte range of a table: from its header through the end of its last key or value. The
-/// comments above a table are not in it. `toml_edit` gives only the header's span, so the body's
-/// end is the largest end of its keys and values.
+/// The byte range of a table: from its header through the end of its last key or value, its
+/// sub-tables' keys included. The comments above a table are not in it. `toml_edit` gives only
+/// the header's span, so the body's end is the largest end of its keys and values.
 fn table_range(t: &Table) -> Option<Range<usize>> {
     let header = t.span()?;
-    let mut end = header.end;
+    Some(header.start..body_end(t, header.end))
+}
+
+/// The largest end of the keys and values of `t`, sub-tables (`[a.b]`, `[[a.b]]`) included, each
+/// read the same way: a sub-table's span is its header only, so its keys are found through it.
+/// `end` is the end so far; the result is never smaller.
+fn body_end(t: &Table, mut end: usize) -> usize {
     for (key, item) in t.iter() {
         if let Some((k, _)) = t.get_key_value(key) {
             end = end.max(k.span().map_or(0, |r| r.end));
         }
         end = end.max(item.span().map_or(0, |r| r.end));
+        match item {
+            Item::Table(sub) => end = body_end(sub, end),
+            Item::ArrayOfTables(entries) => {
+                for sub in entries.iter() {
+                    end = body_end(sub, end);
+                }
+            }
+            _ => {}
+        }
     }
-    Some(header.start..end)
+    end
 }
 
 /// The byte range of each table the studio knows in a map file's text (its header through its
@@ -632,6 +647,62 @@ mod tests {
         let (line, _) = parse_error(broken).unwrap();
         assert_eq!(line, 1);
         assert!(parse_error(SAMPLE).is_none());
+    }
+
+    /// Tables with sub-tables (`[building.ext.dtm]`), a comment between two tables, and a sub-table
+    /// of an army followed by nothing.
+    const SUB: &str = "title = \"x\"\n\n[[building]]\nid = \"a\"\ncell = [1, 1]\n\n[building.ext.dtm]\nkind = \"x\"\naggression = 3\n\n# the army\n[[army]]\nid = \"toll\"\ncell = [5, 6]\n\n[army.ext.dtm]\nfoo = 1\n";
+
+    fn building_b() -> String {
+        "[[building]]\nid = \"b\"\ntype = \"village\"\ncell = [2, 2]\n".to_string()
+    }
+
+    #[test]
+    fn a_table_with_a_sub_table_ends_after_the_sub_tables_keys() {
+        let spans = spans("maps/x/map.toml", SUB).unwrap();
+        let building = &spans[0];
+        assert_eq!(building.0, loc(Kind::Building, Some("a"), 0));
+        assert_eq!(&SUB[building.1.clone()], "[[building]]\nid = \"a\"\ncell = [1, 1]\n\n[building.ext.dtm]\nkind = \"x\"\naggression = 3");
+        let army = spans.iter().find(|(l, _)| l.kind == Kind::Army).unwrap();
+        assert_eq!(&SUB[army.1.clone()], "[[army]]\nid = \"toll\"\ncell = [5, 6]\n\n[army.ext.dtm]\nfoo = 1");
+    }
+
+    #[test]
+    fn an_insert_after_a_table_with_a_sub_table_goes_after_its_keys() {
+        let edit = Edit::Insert { at: loc(Kind::Building, Some("b"), 0), fragment: building_b() };
+        let out = apply_to_text(SUB, &edit).unwrap();
+        let want = "title = \"x\"\n\n[[building]]\nid = \"a\"\ncell = [1, 1]\n\n[building.ext.dtm]\nkind = \"x\"\naggression = 3\n\n[[building]]\nid = \"b\"\ntype = \"village\"\ncell = [2, 2]\n\n# the army\n[[army]]\nid = \"toll\"\ncell = [5, 6]\n\n[army.ext.dtm]\nfoo = 1\n";
+        assert_eq!(out, want);
+        // The fast path (the cached spans) gives the same text and spans as the full path.
+        let mut cached = spans("maps/x/map.toml", SUB).unwrap();
+        let fast = edit_in_place(SUB, &mut cached, &edit).expect("the fast path takes the insert").0;
+        assert_eq!(fast, want);
+        assert_eq!(cached, spans("maps/x/map.toml", want).unwrap());
+    }
+
+    #[test]
+    fn an_insert_after_an_army_with_a_sub_table_goes_at_the_end() {
+        let fragment = "[[army]]\nid = \"b\"\ncell = [3, 3]\n".to_string();
+        let edit = Edit::Insert { at: loc(Kind::Army, Some("b"), 0), fragment };
+        let out = apply_to_text(SUB, &edit).unwrap();
+        assert_eq!(out, format!("{SUB}\n[[army]]\nid = \"b\"\ncell = [3, 3]\n"));
+    }
+
+    #[test]
+    fn a_remove_takes_the_sub_table_with_its_table() {
+        let edit = Edit::Remove { at: loc(Kind::Building, Some("a"), 0) };
+        let out = apply_to_text(SUB, &edit).unwrap();
+        assert_eq!(out, "title = \"x\"\n\n# the army\n[[army]]\nid = \"toll\"\ncell = [5, 6]\n\n[army.ext.dtm]\nfoo = 1\n");
+    }
+
+    #[test]
+    fn a_set_cell_keeps_the_sub_table() {
+        let edit = Edit::SetCell { at: loc(Kind::Building, Some("a"), 0), cell: (9, 9) };
+        let out = apply_to_text(SUB, &edit).unwrap();
+        assert_eq!(out, SUB.replace("cell = [1, 1]", "cell = [9, 9]"));
+        let mut cached = spans("maps/x/map.toml", SUB).unwrap();
+        let fast = edit_in_place(SUB, &mut cached, &edit).expect("the fast path takes the move").0;
+        assert_eq!(fast, out);
     }
 
     #[test]

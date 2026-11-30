@@ -1978,3 +1978,86 @@ mod object_patch {
         let _ = fs::remove_dir_all(&dest);
     }
 }
+
+/// Placing a building and an army adds their tables and their name texts, one undo step each; one
+/// undo takes both back.
+#[test]
+fn place_adds_the_name_text_in_the_same_undo_step() {
+    use crate::studio::place::Place;
+    let copy = Copy::of("pepelnaya-marka");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let map_before = ws.text_of(BROD).unwrap();
+    let texts_before = texts_of(&ws);
+    let steps = ws.history.undo_len();
+    let b = ws.place("brod", Place::Building { kind: "village", cell: (3, 3) }).unwrap().unwrap();
+    let a = ws.place("brod", Place::Army { model: "feudal", cell: (10, 10) }).unwrap().unwrap();
+    assert_eq!(ws.history.undo_len(), steps + 2, "one undo step per place");
+    ws.save_all().unwrap();
+    let (pkg, _) = ws.read_package().unwrap();
+    let defined = |key: String, want: &str| pkg.texts.values().any(|t| t.get(&key).map(String::as_str) == Some(want));
+    assert!(defined(format!("brod.building.{b}.name"), &b), "the building's name text");
+    assert!(defined(format!("brod.army.{a}.name"), &a), "the army's name text");
+    ws.undo().unwrap();
+    ws.undo().unwrap();
+    assert_eq!(ws.text_of(BROD).unwrap(), map_before, "the tables are gone");
+    assert_eq!(texts_of(&ws), texts_before, "the texts are gone");
+}
+
+/// The texts of every texts file of the package, by file.
+fn texts_of(ws: &Workspace) -> Vec<(String, String)> {
+    ws.entries.iter().filter(|e| e.starts_with("texts/")).map(|e| (e.clone(), ws.text_of(e).unwrap_or_default())).collect()
+}
+
+/// A placed building and army compile on the install, at their cells.
+#[test]
+fn a_placed_building_and_army_compile_on_the_install() {
+    if std::env::var_os(crate::dt::install::ENV_VAR).is_none() {
+        return;
+    }
+    use crate::studio::place::Place;
+    let install = crate::dt::install::DtInstall::from_env().unwrap();
+    let copy = Copy::of("pepelnaya-marka");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let b = ws.place("brod", Place::Building { kind: "village", cell: (3, 3) }).unwrap().unwrap();
+    let a = ws.place("brod", Place::Army { model: "feudal", cell: (10, 10) }).unwrap().unwrap();
+    ws.save_all().unwrap();
+    let (pkg, _) = ws.read_package().unwrap();
+    let mut view = map::MapView::default();
+    view.show("brod");
+    let problems = view.compile(&pkg, &install, "en");
+    let errors: Vec<_> = problems.iter().filter(|d| d.severity == Sev::Error).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(problems.is_empty(), "{problems:?}");
+    let good = view.current().expect("brod compiles");
+    let spec = pkg.maps["brod"].spec.as_ref().unwrap();
+    assert_eq!(map::hit(&good.compiled, spec, (3, 3)), Some(map::Selection::Building(b)));
+    assert_eq!(map::hit(&good.compiled, spec, (10, 10)), Some(map::Selection::Army(a)));
+}
+
+/// The real map given by `STUDIO_PLACE_PKG` (a package folder) and `STUDIO_PLACE_MAP` (its map id),
+/// with `STUDIO_PLACE_TMP` for the copy: one building and one army placed on it compile without
+/// errors. `cargo test --profile fasttest --lib studio::tests::place_on_a_real_map -- --ignored`.
+#[test]
+#[ignore = "needs a real package: see the STUDIO_PLACE_* variables"]
+fn place_on_a_real_map() {
+    use crate::studio::place::Place;
+    let (Ok(pkg_dir), Ok(map), Ok(tmp)) = (std::env::var("STUDIO_PLACE_PKG"), std::env::var("STUDIO_PLACE_MAP"), std::env::var("STUDIO_PLACE_TMP")) else {
+        println!("place_on_a_real_map: STUDIO_PLACE_PKG, STUDIO_PLACE_MAP and STUDIO_PLACE_TMP are not set");
+        return;
+    };
+    let install = crate::dt::install::DtInstall::from_env().unwrap();
+    let dest = PathBuf::from(&tmp).join("place-copy");
+    let _ = fs::remove_dir_all(&dest);
+    copy_dir(Path::new(&pkg_dir), &dest);
+    let mut ws = Workspace::open(&dest).unwrap();
+    ws.place(&map, Place::Building { kind: "village", cell: (40, 40) }).unwrap();
+    ws.place(&map, Place::Army { model: "feudal", cell: (46, 46) }).unwrap();
+    ws.save_all().unwrap();
+    let (pkg, _) = ws.read_package().unwrap();
+    let mut view = map::MapView::default();
+    view.show(&map);
+    let problems = view.compile(&pkg, &install, "en");
+    let errors: Vec<_> = problems.iter().filter(|d| d.severity == Sev::Error).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let _ = fs::remove_dir_all(&dest);
+}

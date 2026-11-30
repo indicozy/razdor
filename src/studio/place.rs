@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use toml_edit::Value;
 
 use super::edit::{Edit, Kind, Locator};
+use super::texts;
 use super::Workspace;
 
 /// What to place, and where (`cell` is the cell the canvas was clicked on).
@@ -73,8 +74,10 @@ pub fn fragment(map: &str, place: Place, id: Option<&str>) -> String {
     }
 }
 
-/// Appends the place to the map `map` as one edit. Returns the new table's id (buildings and
-/// armies) or `None` (lanterns and objects have none). The map's file must parse.
+/// Appends the place to the map `map` as one undo step: the table, and its name's text in the
+/// package's texts file (`<map>.<kind>.<id>.name`, so the package compiles). Returns the new
+/// table's id (buildings and armies) or `None` (lanterns and objects have none). The map's file
+/// must parse; nothing changes when the place fails.
 pub fn place(ws: &mut Workspace, map: &str, what: Place) -> Result<Option<String>, String> {
     let file = format!("maps/{map}/map.toml");
     let kind = what.kind();
@@ -87,6 +90,39 @@ pub fn place(ws: &mut Workspace, map: &str, what: Place) -> Result<Option<String
     };
     let fragment = fragment(map, what, id.as_deref());
     let at = Locator { file, kind, id: id.clone(), index: 0 };
-    ws.apply(Edit::Insert { at, fragment })?;
-    Ok(id)
+    let label = format!("add {} {}", kind.key(), id.as_deref().unwrap_or_default());
+    ws.begin_group();
+    let done = ws.apply(Edit::Insert { at, fragment }).and_then(|()| match &id {
+        Some(id) => add_name(ws, &format!("{map}.{}.{id}.name", kind.key()), id),
+        None => Ok(()),
+    });
+    match done {
+        Ok(()) => {
+            ws.end_group(&label);
+            Ok(id)
+        }
+        Err(e) => {
+            ws.cancel_group();
+            Err(e)
+        }
+    }
+}
+
+/// Sets the text `key` (the new table's name) to `name` in the package's texts file: the file of
+/// the current language when the package has it, else its first texts file, else a new
+/// `texts/<lang>.toml` made the way `newpkg` makes one. The compile falls back to any language.
+fn add_name(ws: &mut Workspace, key: &str, name: &str) -> Result<(), String> {
+    let text_files: Vec<String> = ws.entries.iter().filter(|e| e.starts_with("texts/") && e.ends_with(".toml")).cloned().collect();
+    let lang = if matches!(crate::i18n::lang(), crate::i18n::Lang::Ru) { "ru" } else { "en" };
+    let file = match text_files.iter().find(|f| *f == &format!("texts/{lang}.toml")).or(text_files.first()) {
+        Some(file) => file.clone(),
+        None => {
+            let file = format!("texts/{lang}.toml");
+            ws.create_text_file(&file, &texts::empty_file(&[key.to_string()]), "add texts")?;
+            file
+        }
+    };
+    let lang = file.trim_start_matches("texts/").trim_end_matches(".toml").to_string();
+    let (_, edit) = texts::set_cell(&lang, key, name);
+    ws.apply_docs("add name", vec![(file, vec![edit])])
 }
