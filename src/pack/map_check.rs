@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::compile::{self, ARMY_MODELS, BUILDING_NAMES, CLASSES, NAMED_LIMIT, OBJECT_KINDS, TROOP_SLOTS};
-use super::diag::Report;
+use super::diag::{ImportedWarnings, Report};
 use super::load::{key_line, line_of, Package};
 use super::map::{parse_date, ArmySpec, BuildingSpec, MapEntry, ObjectSpec, TroopSpec, Victory};
 use super::terrain::{self, Palette, Terrain, MAP_SIZES};
@@ -53,6 +53,30 @@ fn err_or_warn(r: &mut Report, imported: bool, file: &str, line: Option<u32>, me
         r.warning_hint(file, line, message, hint);
     } else {
         r.error_hint(file, line, message, hint);
+    }
+}
+
+
+/// One record of a rule that an imported map holds as-is, before it is turned into a warning.
+/// `warning_for_hand` marks the rules that are warnings even for a hand-authored map.
+struct Fact<'a> {
+    phrase: &'static str,
+    hint: &'static str,
+    line: Option<u32>,
+    place: &'a str,
+    message: String,
+    warning_for_hand: bool,
+}
+
+/// The rules whose records an imported map holds as-is: one grouped warning per map per kind,
+/// instead of one per record. The hint and the first record's line are kept.
+fn imported_warn(groups: &mut Option<ImportedWarnings>, r: &mut Report, imported: bool, file: &str, f: Fact<'_>) {
+    if imported {
+        groups.as_mut().expect("imported warnings are gathered").record(f.phrase, f.hint, f.line, f.place, f.message);
+    } else if f.warning_for_hand {
+        r.warning_hint(file, f.line, f.message, f.hint);
+    } else {
+        r.error_hint(file, f.line, f.message, f.hint);
     }
 }
 
@@ -100,6 +124,8 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     // hand-authored map is expected to fix are warnings, not errors. The marker is the manifest's
     // `imported_from`, not the presence of raw .DTm data: a hand-written map may not carry any.
     let imported = pkg.manifest.as_ref().and_then(|m| m.imported_from.as_deref()).is_some();
+    // The warnings of an imported map, gathered by rule kind: one line per kind per map.
+    let mut groups = imported.then(|| ImportedWarnings::new(&entry.id));
     if !imported {
         let has_raw = entry.events.is_some()
             || m.ext.is_some()
@@ -213,7 +239,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
             continue;
         }
         if at_cell(&o.cell).is_some_and(|s| ground(s) == Ground::Water) {
-            err_or_warn(r, imported, file, at(span), format!("an object on water at ({}, {})", o.cell[0], o.cell[1]), "trees and hills stand on land: move it");
+            imported_warn(&mut groups, r, imported, file, Fact { phrase: "objects stand on water", hint: "trees and hills stand on land: move it", line: at(span), place: &format!("({}, {})", o.cell[0], o.cell[1]), message: format!("an object on water at ({}, {})", o.cell[0], o.cell[1]), warning_for_hand: false });
         }
     }
 
@@ -252,22 +278,19 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
                 // (The cells are at or up and left of the anchor, which is on the map.)
                 let on_bad_ground = at_cell(&[t.0 as u32, t.1 as u32]).map(ground).is_some_and(|g| matches!(g, Ground::Water | Ground::Blocked));
                 if on_bad_ground && !matches!(b.kind.as_str(), "stone_bridge" | "wooden_bridge") {
-                    r.warning_hint(file, at(span), format!("building `{}`: its footprint covers water or blocked ground at ({}, {})", b.id, t.0, t.1), "the cell would be paved into a road: make the footprint smaller or move the building");
+                    imported_warn(&mut groups, r, imported, file, Fact { phrase: "buildings' footprints cover water or blocked ground", hint: "the cell would be paved into a road: make the footprint smaller or move the building", line: at(span), place: &format!("({}, {})", t.0, t.1), message: format!("building `{}`: its footprint covers water or blocked ground at ({}, {})", b.id, t.0, t.1), warning_for_hand: true });
                 }
                 if let Some(other) = covered.insert(t, &b.id) {
                     if other != b.id {
-                        err_or_warn(r, imported, file, at(span), format!("building `{}` overlaps building `{other}` at ({}, {})", b.id, t.0, t.1), "one building per cell: move one of them or make it smaller");
+                        imported_warn(&mut groups, r, imported, file, Fact { phrase: "buildings overlap", hint: "one building per cell: move one of them or make it smaller", line: at(span), place: &format!("({}, {})", t.0, t.1), message: format!("building `{}` overlaps building `{other}` at ({}, {})", b.id, t.0, t.1), warning_for_hand: false });
                     }
                 }
             }
         }
         let bridge = matches!(b.kind.as_str(), "stone_bridge" | "wooden_bridge");
         match at_cell(&b.cell).map(ground) {
-            Some(Ground::Water) if !bridge => err_or_warn(
-                r, imported, file, at(span), format!("building `{}` stands on water", b.id),
-                "only bridges stand on water: move the building onto land",
-            ),
-            Some(Ground::Blocked) => err_or_warn(r, imported, file, at(span), format!("building `{}` stands on blocked ground", b.id), "a building needs ground a walker can stand on"),
+            Some(Ground::Water) if !bridge => imported_warn(&mut groups, r, imported, file, Fact { phrase: "buildings stand on water", hint: "only bridges stand on water: move the building onto land", line: at(span), place: &format!("({}, {})", b.cell[0], b.cell[1]), message: format!("building `{}` stands on water", b.id), warning_for_hand: false }),
+            Some(Ground::Blocked) => imported_warn(&mut groups, r, imported, file, Fact { phrase: "buildings stand on blocked ground", hint: "a building needs ground a walker can stand on", line: at(span), place: &format!("({}, {})", b.cell[0], b.cell[1]), message: format!("building `{}` stands on blocked ground", b.id), warning_for_hand: false }),
             _ => {}
         }
         check_troops(&b.garrison, &units, file, at(span), &format!("building `{}`", b.id), r);
@@ -294,7 +317,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
         let span = o.span().start;
         let o: &ObjectSpec = o.get_ref();
         if let Some(b) = covering(&o.cell) {
-            r.warning_hint(file, at(span), format!("an object at ({}, {}) is inside building `{b}`'s footprint", o.cell[0], o.cell[1]), "it is drawn over the building: move it off the footprint");
+            imported_warn(&mut groups, r, imported, file, Fact { phrase: "objects stand inside buildings' footprints", hint: "it is drawn over the building: move it off the footprint", line: at(span), place: &format!("({}, {})", o.cell[0], o.cell[1]), message: format!("an object at ({}, {}) is inside building `{b}`'s footprint", o.cell[0], o.cell[1]), warning_for_hand: true });
         }
     }
 
@@ -317,7 +340,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
             r.error_hint(file, at(span), format!("army `{}`: faction `{}` is unknown", a.id, a.faction), "use player, ally, neighbour or enemy");
         }
         if faction == Some(1) {
-            err_or_warn(r, imported, file, at(span), format!("army `{}` is the player's", a.id), "the hero is the player's army: a player army is not a map army");
+            imported_warn(&mut groups, r, imported, file, Fact { phrase: "armies are the player's", hint: "the hero is the player's army: a player army is not a map army", line: at(span), place: &format!("({}, {})", a.cell[0], a.cell[1]), message: format!("army `{}` is the player's", a.id), warning_for_hand: false });
         }
         if !ARMY_MODELS.iter().any(|m| m.0 == a.model) {
             r.error_hint(file, at(span), format!("army `{}`: model `{}` is unknown", a.id, a.model), format!("use one of: {}", ARMY_MODELS.map(|m| m.0).join(", ")));
@@ -327,7 +350,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
             r.error_hint(file, at(span), format!("army `{}`: ship `{ship}` is unknown", a.id), "use none, hero, pirate or merchant");
         }
         if a.troops.is_empty() {
-            err_or_warn(r, imported, file, at(span), format!("army `{}` has no troops", a.id), "give it one to six troop slots");
+            imported_warn(&mut groups, r, imported, file, Fact { phrase: "armies have no troops", hint: "give it one to six troop slots", line: at(span), place: &format!("({}, {})", a.cell[0], a.cell[1]), message: format!("army `{}` has no troops", a.id), warning_for_hand: false });
         }
         check_troops(&a.troops, &units, file, at(span), &format!("army `{}`", a.id), r);
         if let Some(l) = &a.leader {
@@ -343,7 +366,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
             continue;
         }
         if let Some(b) = covering(&a.cell) {
-            err_or_warn(r, imported, file, at(span), format!("army `{}` stands inside building `{b}`'s footprint", a.id), "move it onto a cell no building covers");
+            imported_warn(&mut groups, r, imported, file, Fact { phrase: "armies stand inside buildings' footprints", hint: "move it onto a cell no building covers", line: at(span), place: &format!("({}, {})", a.cell[0], a.cell[1]), message: format!("army `{}` stands inside building `{b}`'s footprint", a.id), warning_for_hand: false });
         }
         let (ax, ay) = (a.cell[0] as i32, a.cell[1] as i32);
         let near_building = (-1..=1).any(|dx| (-1..=1).any(|dy| covered.contains_key(&(ax + dx, ay + dy))));
@@ -374,7 +397,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
             continue;
         }
         if let Some(b) = covering(&p.cell) {
-            err_or_warn(r, imported, file, at(span), format!("a lantern stands inside building `{b}`'s footprint"), "move it onto a cell no building covers");
+            imported_warn(&mut groups, r, imported, file, Fact { phrase: "lanterns stand inside buildings' footprints", hint: "move it onto a cell no building covers", line: at(span), place: &format!("({}, {})", p.cell[0], p.cell[1]), message: format!("a lantern stands inside building `{b}`'s footprint"), warning_for_hand: false });
         }
     }
 
@@ -429,7 +452,10 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
         let buildings: BTreeSet<String> = building_ids.keys().map(|k| k.to_string()).collect();
         super::triggers::check_map_refs(pkg, &entry.id, (t.width, t.height), &armies, &buildings, r);
         // Walking: every named cell the hero's start reaches on foot (`reach`).
-        super::reach::check_map(&pkg.files, &entry.id, t, r);
+        super::reach::check_map(&pkg.files, &entry.id, t, r, groups.as_mut());
+    }
+    if let Some(mut groups) = groups.take() {
+        groups.flush(file, r);
     }
 }
 
@@ -606,6 +632,33 @@ mod tests {
         check_maps(&p, &mut r);
         let d = r.diagnostics.iter().find(|d| d.message.contains("on water")).expect("reported");
         assert_eq!(d.line, Some(10), "the object's table line");
+    }
+
+    #[test]
+    fn an_imported_map_gathers_a_kind_of_fact_into_one_warning() {
+        let blue = DEFAULT_PALETTE[1].1;
+        let png = encode_rgb(50, 50, |x, y| if x == 11 && y != 20 && y != 30 && y != 40 { blue } else { DEFAULT_PALETTE[6].1 });
+        let extra = "[[building]]\nid = \"a\"\ntype = \"village\"\nname = \"town.name\"\ncell = [11, 20]\nfaction = \"neighbour\"\nsize = [1, 2]\n\n[[building]]\nid = \"b\"\ntype = \"village\"\nname = \"town.name\"\ncell = [11, 30]\nfaction = \"neighbour\"\nsize = [1, 2]\n\n[[building]]\nid = \"c\"\ntype = \"village\"\nname = \"town.name\"\ncell = [11, 40]\nfaction = \"neighbour\"\nsize = [1, 2]\n\n[[army]]\nid = \"e\"\nname = \"army.name\"\ncell = [20, 20]\nfaction = \"enemy\"\nmodel = \"bandits\"\n\n[victory]\nkind = \"defeat_all\"\n";
+        let p = imported_pkg(&map_toml(extra), png.clone(), &[]);
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        let grouped: Vec<_> = r.diagnostics.iter().filter(|d| d.message.contains("as in the original map")).collect();
+        assert_eq!(grouped.len(), 1, "{}", r.to_text());
+        assert!(grouped[0].message.contains("3 buildings' footprints cover water or blocked ground"), "{}", grouped[0].message);
+        assert!(grouped[0].message.contains("first at (11, 19)"), "{}", grouped[0].message);
+        // The army without troops occurs once: its single warning is kept.
+        assert!(r.diagnostics.iter().any(|d| d.message.contains("army `e` has no troops") && !d.message.contains("as in the original map")), "{}", r.to_text());
+        // No warning per record, no error: the package imported.
+        assert!(!r.diagnostics.iter().any(|d| d.message.contains("footprint covers water") && !d.message.contains("as in the original map")), "{}", r.to_text());
+        assert!(errors(&r).is_empty(), "{}", r.to_text());
+
+        // The same map without `imported_from`: one problem per record, as before.
+        let p = pkg(&map_toml(extra), png);
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        assert_eq!(r.diagnostics.iter().filter(|d| d.message.contains("footprint covers water")).count(), 3, "{}", r.to_text());
+        assert!(errors(&r).iter().any(|m| m.contains("army `e` has no troops")), "{}", r.to_text());
+        assert!(!r.diagnostics.iter().any(|d| d.message.contains("as in the original map")), "{}", r.to_text());
     }
 
     #[test]

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use super::compile::{self, OBJECT_KINDS};
-use super::diag::Report;
+use super::diag::{ImportedWarnings, Report};
 use super::files::Files;
 use super::terrain::Terrain;
 use crate::rules::map::{Decoration, Grid, TileMap};
@@ -166,18 +166,25 @@ pub fn unreached<'a>(foot: &TileMap, hero: Cell, story: &'a Story) -> Vec<&'a Si
 }
 
 /// Warns (in `r`) for each named cell of map `map` that the hero's start cannot reach on foot, on
-/// the map's terrain. A map whose story does not read is left to its own errors.
-pub fn check_map(files: &Files, map: &str, terrain: &Terrain, r: &mut Report) {
+/// the map's terrain. A map whose story does not read is left to its own errors. An imported map's
+/// buildings and armies are gathered by kind in `groups` (one warning per kind per map).
+pub(super) fn check_map(files: &Files, map: &str, terrain: &Terrain, r: &mut Report, mut groups: Option<&mut ImportedWarnings>) {
     let Ok(story) = story(files, map) else { return };
     let Ok(foot) = foot_map(files, map, terrain.width as i32, terrain.height as i32, &terrain.cells) else { return };
     for site in unreached(&foot, story.hero, &story) {
         let from = if site.from.is_some() { "from its army's cell" } else { "from the hero's start" };
-        r.warning_hint(
-            &site.file,
-            None,
-            format!("{} cannot be reached on foot {from}", site.what),
-            "walkers never cross water: a river is crossed on a bridge (a stone or wooden bridge on each water cell); move the cell, or add the bridge",
-        );
+        let hint = "walkers never cross water: a river is crossed on a bridge (a stone or wooden bridge on each water cell); move the cell, or add the bridge";
+        let message = format!("{} cannot be reached on foot {from}", site.what);
+        let kind = if site.what.starts_with("building") { Some("buildings cannot be reached on foot") } else if site.what.starts_with("army") { Some("armies cannot be reached on foot") } else { None };
+        if let (Some(phrase), Some(g)) = (kind, groups.as_mut()) {
+            let (x, y) = match site.named {
+                Named::Cell(c) => (c.0, c.1),
+                Named::Area(x, y, _, _) => (x, y),
+            };
+            g.record(phrase, hint, None, &format!("({x}, {y})"), message);
+            continue;
+        }
+        r.warning_hint(&site.file, None, message, hint);
     }
 }
 

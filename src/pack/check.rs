@@ -135,27 +135,73 @@ fn check_limits(pkg: &Package, r: &mut Report) {
 /// Raw facts that the format does not hold yet (`ext.dtm`): a warning, never an error, and a
 /// note that the package comes from the importer.
 fn check_ext(pkg: &Package, r: &mut Report) {
+    let imported = pkg.manifest.as_ref().and_then(|m| m.imported_from.as_deref()).is_some();
     for (id, entry) in &pkg.maps {
         let Some(m) = &entry.spec else { continue };
-        for (what, ext) in [("map", &m.ext), ("hero", &m.hero.ext)] {
-            if let Some(ext) = ext {
-                warn_ext_dtm(&entry.file, id, what, ext, r);
+        // Every record that carries an ext.dtm table.
+        let mut records: Vec<(&str, &toml::Table)> = Vec::new();
+        if let Some(ext) = &m.ext {
+            records.push(("map", ext));
+        }
+        if let Some(ext) = &m.hero.ext {
+            records.push(("hero", ext));
+        }
+        for o in &m.object {
+            if let Some(ext) = &o.get_ref().ext {
+                records.push(("object", ext));
             }
         }
         for p in &m.point {
             if let Some(ext) = &p.get_ref().ext {
-                warn_ext_dtm(&entry.file, id, "point", ext, r);
+                records.push(("point", ext));
             }
         }
         for b in &m.building {
             if let Some(ext) = &b.get_ref().ext {
-                warn_ext_dtm(&entry.file, id, "building", ext, r);
+                records.push(("building", ext));
+            }
+        }
+        for a in &m.army {
+            if let Some(ext) = &a.get_ref().ext {
+                records.push(("army", ext));
+            }
+        }
+        if imported {
+            // One warning per map for the raw dtm data, not one per record.
+            let mut dtm_records = 0usize;
+            for (_, ext) in &records {
+                for key in ext.keys() {
+                    if key != "dtm" {
+                        r.warning_hint(
+                            &entry.file,
+                            None,
+                            format!("map `{id}`: the ext key `{key}` is not `dtm`: the format has only `dtm`"),
+                            "remove the key or rename it to dtm",
+                        );
+                    }
+                }
+                if ext.contains_key("dtm") {
+                    dtm_records += 1;
+                }
+            }
+            if dtm_records > 0 {
+                let plural = if dtm_records == 1 { "record" } else { "records" };
+                r.warning_hint(
+                    &entry.file,
+                    None,
+                    format!("map `{id}` keeps raw .DTm data in {dtm_records} {plural}: they are not editable yet"),
+                    "the importer wrote these tables; hand-editing them changes facts the format cannot hold yet",
+                );
+            }
+        } else {
+            for (what, ext) in &records {
+                warn_ext_dtm(&entry.file, id, what, ext, r);
             }
         }
     }
 }
 
-/// One ext table's warning: an `ext.dtm` key says the package comes from the importer.
+/// One ext table's warnings: an `ext.dtm` key says the package comes from the importer.
 fn warn_ext_dtm(file: &str, id: &str, what: &str, ext: &toml::Table, r: &mut Report) {
     for key in ext.keys() {
         if key == "dtm" {
@@ -695,6 +741,47 @@ mod tests {
         assert!(r.has_errors());
         let r = check_pairs(&with(&[("art/Persones.UGS", "x")]));
         assert!(r.has_errors(), "{}", r.to_text());
+    }
+
+    #[test]
+    fn an_imported_map_gets_one_raw_dtm_warning() {
+        let map = "title = \"t\"\nstart_date = \"1300-04-01\"\nrelations = [[3,3,0,-3],[3,3,0,-3],[0,0,3,-2],[-3,-3,-2,3]]\n\n[hero]\ncell = [5, 5]\nclasses = [\"knight\"]\ngold = 100\n\n[ext.dtm]\nstart_time = 100\n\n[victory]\nkind = \"reach\"\ncell = [20, 20]\n";
+        let manifest = "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"map.title\"\nauthor = \"A\"\nlicense = \"MIT\"\nimported_from = \"demo.DTm\"\n";
+        let pairs: Vec<(String, String)> = vec![
+            ("package.toml".to_string(), manifest.to_string()),
+            ("maps/m1/map.toml".to_string(), map.to_string()),
+        ];
+        let pkg = package(&pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>());
+        let mut r = Report::default();
+        check_ext(&pkg, &mut r);
+        let w: Vec<&str> = r.diagnostics.iter().filter(|d| d.severity == Severity::Warning).map(|d| d.message.as_str()).collect();
+        assert_eq!(w.len(), 1, "{}", r.to_text());
+        assert!(w[0].contains("keeps raw .DTm data in 1 record"), "{}", w[0]);
+
+        let map_two = map.replace("gold = 100\n", "gold = 100\n\n[[point]]\nid = \"p1\"\ncell = [3, 4]\n\n[point.ext.dtm]\nmodel = 2\n");
+        let pairs: Vec<(String, String)> = vec![
+            ("package.toml".to_string(), manifest.to_string()),
+            ("maps/m1/map.toml".to_string(), map_two.to_string()),
+        ];
+        let pkg = package(&pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>());
+        let mut r = Report::default();
+        check_ext(&pkg, &mut r);
+        let w: Vec<&str> = r.diagnostics.iter().filter(|d| d.severity == Severity::Warning).map(|d| d.message.as_str()).collect();
+        assert_eq!(w.len(), 1, "{}", r.to_text());
+        assert!(w[0].contains("keeps raw .DTm data in 2 records"), "{}", w[0]);
+
+        // Non-imported: one warning per record, unchanged.
+        let manifest = "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"map.title\"\nauthor = \"A\"\nlicense = \"MIT\"\n";
+        let pairs: Vec<(String, String)> = vec![
+            ("package.toml".to_string(), manifest.to_string()),
+            ("maps/m1/map.toml".to_string(), map.to_string()),
+        ];
+        let pkg = package(&pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>());
+        let mut r = Report::default();
+        check_ext(&pkg, &mut r);
+        let w: Vec<&str> = r.diagnostics.iter().filter(|d| d.severity == Severity::Warning).map(|d| d.message.as_str()).collect();
+        assert_eq!(w.len(), 1, "{}", r.to_text());
+        assert!(w[0].contains("ext.dtm is used"), "{}", w[0]);
     }
 
     #[test]

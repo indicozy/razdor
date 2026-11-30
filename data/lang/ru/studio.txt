@@ -1,0 +1,320 @@
+# Razdor Studio's interface in Russian: our own translation. "English = Russian", one per line;
+# {name} a value filled in by the studio. See src/i18n.rs. Save, Save all, Check, Exit, Map,
+# Hero, Building, Army and Objects are in the other catalogs (game.txt, world.txt, common.txt).
+
+# Docks (tab titles)
+File system = Файлы
+Script = Скрипт
+Problems = Проблемы
+Output = Вывод
+
+# Toolbar and file tree
+Save all = Сохранить всё
+Package folder = Папка пакета
+No file open: pick a text file in the file system. = Файл не открыт: выберите текстовый файл в дереве слева.
+
+# Problems and output
+No problems. Press Check to look again. = Проблем нет. Нажмите «Проверка», чтобы проверить снова.
+Error = Ошибка
+Warning = Предупреждение
+Hint: {hint} = Подсказка: {hint}
+Nothing yet. = Пока пусто.
+Saved {path} = Сохранено: {path}
+All files saved. = Все файлы сохранены.
+Check: {errors} errors, {warnings} warnings = Проверка: ошибок — {errors}, предупреждений — {warnings}
+
+# Map tab
+Install not found: set the game folder in the game's settings = Установка не найдена: укажите папку игры в настройках игры
+The package could not be read: see Output. = Пакет не удалось прочитать: см. «Вывод».
+The map does not compile: see Problems. = Карта не собирается: см. «Проблемы».
+No map in the package. = В пакете нет карт.
+Compiling the map... = Сборка карты...
+Point = Точка
+No map to show. = Нет карты для показа.
+
+# Scene dock
+
+# Step 3: menus, undo, outside changes, the drag on the map
+Undone: {label} = Отменено: {label}
+Redone: {label} = Возвращено: {label}
+{path} changed on disk: reloaded (Ctrl+Z takes the old text back) = {path} изменён на диске: перечитан (Ctrl+Z вернёт прежний текст)
+{path} reloaded from disk (Ctrl+Z takes the old text back) = {path} перечитан с диска (Ctrl+Z вернёт прежний текст)
+{path} kept: the disk text is the saved one now = {path} оставлен: текст на диске теперь считается сохранённым
+{path} changed on disk = {path} изменён на диске
+The file changed on disk, and it has unsaved changes here. = Файл изменился на диске, а здесь есть несохранённые правки.
+Reload = Перечитать с диска
+Keep mine = Оставить мои
+Show diff = Показать отличия
+Hide diff = Скрыть отличия
+Unsaved changes = Несохранённые изменения
+Save the changed files before leaving? = Сохранить изменённые файлы перед выходом?
+Discard = Не сохранять
+Outside the map: the move is not made = За пределами карты: перенос не сделан
+This object has no table in the file = У этого объекта нет таблицы в файле
+Outside changes are not seen: {reason} = Изменения извне не видны: {reason}
+
+# Step 4: the inspector's forms, the placing tools, the terrain brush, the overlays
+Add = Добавить
+Added {what} at ({x}, {y}) = Добавлено: {what}, клетка ({x}, {y})
+Cannot be reached on foot: {what} = Не дойти пешком: {what}
+Cells the hero cannot walk to, on the map's story = Клетки, куда герой не может дойти пешком по сюжету карты
+Footprints = Площади построек
+Grid = Сетка
+{path} changed on disk: reloaded (Ctrl+Z takes the old picture back) = {path} изменён на диске: перечитан (Ctrl+Z вернёт прежнюю картинку)
+Reach = Досягаемость
+
+# Razdor Studio: the editor's common words, the start page, the package's form captions.
+Editor = Редактор
+Open package folder… = Открыть папку пакета…
+New package = Новый пакет
+Folder name = Имя папки
+Where = Где
+Choose folder… = Выбрать папку…
+Create package = Создать пакет
+Back to the menu = В меню
+The package needs a folder name. = Нужно имя папки пакета.
+Undo = Отменить
+Redo = Вернуть
+Check = Проверка
+Size = Размер
+Brush = Кисть
+Description = Описание
+Troops = Войско
+Level = Уровень
+Count = Число
+Smithy / house = Кузница / дом
+Unknown building = Неизвестное здание
+Terrain = Местность
+not a package folder = не папка пакета
+The file picker cannot be opened. = Не открывается окно выбора папки.
+
+# Claude dock and the MCP server
+
+# Map tools (phase 2): the tool pages, the modes, the overlays, the minimap and the stamps
+Minimap = Миникарта
+Stamps = Штампы
+Hills = Холмы
+Items = Предметы
+not in the package format yet = пока не входит в формат пакета
+Rectangle = Прямоугольник
+Fill = Заливка
+Copy = Копировать
+Move = Перенос
+Erase = Стереть
+Delete: the hills or plants the brush covers = Стереть: холмы или растения под кистью
+Replace trees = Заменять деревья
+Only the trees and thickets the chosen family replaces are re-rolled = Пересоздаются только деревья и заросли, которые заменяет выбранное семейство
+Ignore mountains = Не замечать горы
+Off: a building over a mountain is warned about = Выключено: постройка на горе получает предупреждение
+A click picks a table up, the next click drops it = Первый щелчок берёт объект, второй ставит его
+Burn everything = Выжечь всё
+Burn everything? = Выжечь всё?
+Burn = Выжечь
+Forests become dead trees and the ground above water becomes scorched land. One undo step. = Живые деревья станут мёртвыми, земля над водой станет выжженной. Отменяется одним шагом.
+Paste = Вставить
+Stamp name = Имя штампа
+Family = Семейство
+Thicket = Заросли
+Brush = Кисть
+Cancel = Отмена
+No stamps yet. = Штампов пока нет.
+Nothing to show: the map does not compile. = Показывать нечего: карта не собирается.
+The brush square reaches outside the map = Квадрат кисти выходит за карту
+No building covers that cell = На этой клетке нет постройки
+Warning: the building covers a mountain (placed anyway) = Предупреждение: постройка накрывает гору (поставлена всё равно)
+Pasted {n} objects = Вставлено объектов: {n}
+Saved the stamp {name} = Штамп {name} сохранён
+A click removes the building that covers the cell = Щелчок убирает постройку, которая накрывает клетку
+A hill stands on land: the centre is on water = Холм стоит на земле: центр на воде
+{n} cells on water kept free: trees stand on land = Клеток на воде пропущено: {n}, деревья стоят на земле
+
+# Razdor Studio: the scenario forms (phase 2, milestone 2): the package and map settings, the campaign
+# graph, the named characters and the texts table
+Characters = Персонажи
+Title = Название
+Up = Вверх
+
+# Story editor (phase 2, milestone 3): the Story screen, the trigger and dialog forms, the Variables dock
+When = Когда
+(none) = (нет)
+
+# Units and items (Razdor Studio, phase 2 milestone 4): the Units and Items screens, their forms
+Create = Создать
+
+# New map generator (Razdor Studio, phase 2 milestone 5): the Package menu's window, its
+# messages, the new-map and world-generator terms of DTMapEdit, and the armies' names.
+Terrain = Местность
+Size = Размер
+Title = Название
+Peasants = Крестьяне
+
+# The battle tester and the AI viewer (phase 2 milestone 6)
+Run = Запустить
+Days = Дней
+
+# The Scores tab (milestone 7): Richness and Health, each with its breakdown (studio/richness.rs,
+# studio/health.rs, ui/studio/scores.rs). Figures and names are the words the breakdown lines use.
+Armies = Армии
+Events = События
+Points = Точки
+question = вопрос
+artefact = артефакт
+spell = заклинание
+army = армия
+type = тип
+goods = товары
+income = доход
+wages = выплата
+garrison = гарнизон
+
+# Razdor Studio UX1: the frame (top bar, status bar, drawer), the workspaces, the commands and their
+# shortcuts, the start page, the Settings window (scale and shortcuts).
+Map workspace = Карта
+Command palette = Команды
+Commands and objects = Команды и объекты
+Bottom panel = Нижняя панель
+Hide side panels = Скрыть боковые панели
+Settings = Настройки
+Cut = Вырезать
+Reset layout = Сбросить раскладку
+Saved = Сохранено
+Copy, cut and paste keys are fixed = Клавиши копирования, вырезания и вставки фиксированы
+Click a shortcut, then press the new key. Esc cancels. = Щёлкните сочетание, затем нажмите новую клавишу. Esc — отмена.
+Reset all = Сбросить все
+Not set = Не назначено
+Press a key… = Нажмите клавишу…
+This key is fixed = Эта клавиша фиксирована
+Taken by = Занято
+Interface = Интерфейс
+Keyboard shortcuts = Горячие клавиши
+Interface scale = Масштаб интерфейса
+The scale changes the whole studio. No text is drawn under 12 px. = Масштаб меняет весь редактор. Текст мельче 12 px не рисуется.
+Studio guide = Справка по студии
+Recent packages = Недавние пакеты
+No package opened yet. = Пакеты ещё не открывались.
+The editor for Razdor 2.0 packages. = Редактор пакетов Razdor 2.0.
+Open the example = Открыть пример
+The example package is not in this folder. = Пример не найден в этой папке.
+Click selects an object, drag moves it = Щелчок выбирает объект, протяжка двигает его
+Click places an army = Щелчок ставит армию
+Click places a point = Щелчок ставит точку
+Click places an object = Щелчок ставит объект
+Click places a building = Щелчок ставит постройку
+Drag paints terrain = Протяжка рисует местность
+Drag paints hills = Протяжка рисует холмы
+Drag paints forests = Протяжка рисует леса
+Click fills an area = Щелчок заливает область
+
+Workspace layout = Раскладка пространства
+
+# Inspector (UX2): the widget set's labels, sections and tooltips
+Behaviour = Поведение
+File keys in labels = Ключи файла в подписях
+Record = Запись
+Shows each Inspector field's key in the file under its label (otherwise it is in the tooltip) = Показывает ключ каждого поля файла под его подписью (иначе он в подсказке)
+
+# Map workspace (UX3): tools, options, layers, palette, status bar.
+[ and ] make it smaller and larger = [ и ] делают кисть меньше и больше
+Brush larger = Кисть больше
+Brush size 1 = Кисть размером 1
+Brush size 2 = Кисть размером 2
+Brush size 3 = Кисть размером 3
+Brush size 4 = Кисть размером 4
+Brush size 5 = Кисть размером 5
+Brush size 6 = Кисть размером 6
+Brush size 9 = Кисть размером 9
+Brush smaller = Кисть меньше
+Click a cell: its terrain becomes the brush (Alt while painting does the same) = Щелчок по клетке: её местность станет кистью (Alt при рисовании то же)
+Click places the armed stamp = Щелчок ставит выбранный штамп
+Click takes the cell's terrain = Щелчок берёт местность клетки
+Dead forest = Мёртвый лес
+Density = Плотность
+Density less = Плотность меньше
+Density more = Плотность больше
+Drag erases plants, then hills = Протяжка стирает растения, затем холмы
+Drag pans the view = Протяжка двигает вид
+Drag to pan; Space and the middle button pan with any tool = Протяжка двигает вид; Пробел и средняя кнопка двигают вид с любым инструментом
+Dry plain = Сухая равнина
+Eraser = Ластик
+Eyedropper = Пипетка
+Fills the connected cells of the clicked kind with the palette's kind = Заливает связные клетки нажатого вида видом из палитры
+Fit the map = Вписать карту
+Forest = Лес
+Hand = Рука
+Impassable snowdrifts = Непроходимые заносы
+Lasso = Лассо
+Lava fields = Лавовые поля
+Layers = Слои
+Lock the layer: no picks, no edits = Заблокировать слой: без выбора и правок
+Lowland grass = Низинная трава
+Magic wand = Волшебная палочка
+Marquee = Прямоугольник
+Marsh = Болото
+Mountains = Горы
+Objects = Объекты
+Only in selection = Только в выделении
+Overlays = Наложения
+Palette = Палитра
+Pick a stamp in the Stamps tab first = Сначала выберите штамп во вкладке «Штампы»
+Pick a stamp in the Stamps tab, then click where it goes = Выберите штамп во вкладке «Штампы», затем щёлкните, куда его поставить
+Plain grass = Равнинная трава
+Road = Дорога
+Round brush = Круглая кисть
+Sand dunes = Песчаные дюны
+Scorched land = Выжженная земля
+Select and move = Выбор и перемещение
+Shallow water and fords = Мелководье и броды
+Shift+[ and Shift+] change it by 10 % = Shift+[ и Shift+] меняют на 10 %
+Show or hide the layer (Alt+click: only this layer) = Показать или скрыть слой (Alt+щелчок: только этот слой)
+Size {size} = Размер {size}
+Snowy ground = Снежная земля
+Square brush = Квадратная кисть
+Stamp = Штамп
+Stones = Камни
+Stony soil = Каменистая почва
+Swap the last two picks = Поменять местами два последних выбора
+The layer is hidden or locked: nothing is changed = Слой скрыт или заблокирован: ничего не изменено
+The layer is hidden or locked: nothing is painted = Слой скрыт или заблокирован: ничего не нарисовано
+The layer is hidden or locked: nothing is placed = Слой скрыт или заблокирован: ничего не поставлено
+Trigger zone = Зона триггера
+X swaps the last two picks = X меняет местами два последних выбора
+Zoom 100 % = Масштаб 100 %
+Zoom in = Приблизить
+Zoom out = Отдалить
+Trigger zones = Зоны триггеров
+
+# Selections (UX4, spec §5.6)
+Paint, erase, fill, scatter and stamp act only on the selected cells = Рисование, стирание, заливка, рассев и штамп действуют только на выделенные клетки
+Select cells first: M, L or W = Сначала выделите клетки: M, L или W
+The hill's centre is outside the selection = Центр холма за пределами выделения
+The layer is hidden or locked: nothing is selected = Слой скрыт или заблокирован: ничего не выделено
+Nothing copied yet: select cells and press Ctrl+C = Пока ничего не скопировано: выделите клетки и нажмите Ctrl+C
+Copied {n} cells = Скопировано клеток: {n}
+Cut {n} cells = Вырезано клеток: {n}
+Deleted {n} objects = Удалено объектов: {n}
+Save selection as stamp = Сохранить выделение как штамп
+The stamp is saved in this package and shows in the Stamps tab. = Штамп сохраняется в этом пакете и появляется во вкладке «Штампы».
+Letters, digits, spaces, - and _ (up to 40) = Буквы, цифры, пробелы, - и _ (до 40)
+Subtract = Вычесть
+Contiguous = Смежные
+Off: every cell of the clicked terrain on the map = Выключено: все клетки кликнутого рельефа на карте
+{n} cells = Клеток: {n}
+No selection = Нет выделения
+Paste in place = Вставить на место
+Select all = Выделить всё
+Deselect = Снять выделение
+Invert selection = Инвертировать выделение
+Commit the paste = Зафиксировать вставку
+Drag takes a rectangle of cells = Протяжка выделяет прямоугольник клеток
+Drag draws a lasso round cells = Протяжка обводит клетки лассо
+Click selects the cells of its terrain = Щелчок выделяет клетки того же рельефа
+Select cells, then Ctrl+Alt+S saves them: the stamps of this package = Выделите клетки и нажмите Ctrl+Alt+S: штампы этого пакета
+
+# The Сюжет and Данные workspaces (UX5)
+Gold = Золото
+
+# Razdor Studio UX6: the Тест workspace's ИИ view, Играть (F5) and the command palette (Ctrl+Shift+P, Ctrl+P).
+AI = ИИ
+Everywhere = Везде
+Nothing found = Ничего не найдено
+Type a command or an object's name = Введите команду или имя объекта

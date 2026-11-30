@@ -133,3 +133,60 @@ mod tests {
         assert!(json.contains("\"severity\": \"error\""));
     }
 }
+
+/// The warnings of an imported map, gathered by rule kind before they are emitted: one line per
+/// kind per map, naming how many records it covers and the first record's place (the events the
+/// original map holds), so a handful of facts do not flood the Problems tab.
+#[derive(Default)]
+pub(super) struct ImportedWarnings {
+    /// The map's id, for the grouped message.
+    map: String,
+    groups: Vec<Group>,
+}
+
+struct Group {
+    /// The phrase every wrapped record shares, e.g. "buildings' footprints cover water or blocked ground".
+    phrase: &'static str,
+    /// The hint of the single warning (the same hint as the per-record warning).
+    hint: &'static str,
+    /// How many records the group covers.
+    count: usize,
+    /// The first record's line, kept so the Studio can jump to it.
+    line: Option<u32>,
+    /// The first record's place, e.g. `(12, 40)`.
+    place: String,
+    /// The first record's own message, for a group of one.
+    message: String,
+}
+
+impl ImportedWarnings {
+    pub(super) fn new(map: &str) -> Self {
+        Self { map: map.to_string(), groups: Vec::new() }
+    }
+
+    pub(super) fn record(&mut self, phrase: &'static str, hint: &'static str, line: Option<u32>, place: &str, message: String) {
+        if let Some(g) = self.groups.iter_mut().find(|g| g.phrase == phrase) {
+            g.count += 1;
+            return;
+        }
+        self.groups.push(Group { phrase, hint, count: 1, line, place: place.to_string(), message });
+    }
+
+    /// Emits each group as one warning: the original message for a single record, a grouped line
+    /// otherwise.
+    pub(super) fn flush(&mut self, file: &str, r: &mut Report) {
+        let groups = std::mem::take(&mut self.groups);
+        for g in groups {
+            if g.count == 1 {
+                r.warning_hint(file, g.line, g.message, g.hint);
+            } else {
+                r.warning_hint(
+                    file,
+                    g.line,
+                    format!("map `{}`: {} {}, as in the original map (first at {})", self.map, g.count, g.phrase, g.place),
+                    g.hint,
+                );
+            }
+        }
+    }
+}

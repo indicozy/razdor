@@ -81,6 +81,7 @@ pub const RU_FILES: &[(&str, &str)] = &[
     ("world.txt", include_str!("../data/lang/ru/world.txt")),
     ("battle.txt", include_str!("../data/lang/ru/battle.txt")),
     ("editor.txt", include_str!("../data/lang/ru/editor.txt")),
+    ("studio.txt", include_str!("../data/lang/ru/studio.txt")),
     ("events.txt", include_str!("../data/lang/ru/events.txt")),
     ("translate.txt", include_str!("../data/lang/ru/translate.txt")),
     ("telemetry.txt", include_str!("../data/lang/ru/telemetry.txt")),
