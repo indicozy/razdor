@@ -302,9 +302,11 @@ fn write_file(_bytes: &[u8]) {}
 fn write_file(bytes: &[u8]) {
     // SAFETY: `arm` stored the path NUL-terminated and it is not written again.
     let path = unsafe { (*PATH.0.get()).as_ptr() as *const libc::c_char };
-    // SAFETY: a plain system call with a NUL-terminated path.
+    // SAFETY: a plain system call with a NUL-terminated path. The mode goes through C's variadic
+    // arguments, so it is passed as an unsigned int: `mode_t` is u16 on 32-bit Android (armv7),
+    // which Rust refuses to pass to a variadic function.
     let fd = unsafe {
-        libc::open(path, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o644 as libc::mode_t)
+        libc::open(path, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o644 as libc::c_uint)
     };
     if fd < 0 {
         return;
