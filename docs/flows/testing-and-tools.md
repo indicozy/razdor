@@ -599,3 +599,20 @@ Trap: `bench::Slot` is a cell; `std::cell::Cell` is the bench's own too (its `lo
 - Razdor Studio: the model in `src/studio/` (no UI), the screens in `src/ui/studio/` behind cargo feature `studio`
   (default on desktop; compiled out of Android and iOS). `razdor --studio <folder>`, or «Редактор» in the main menu.
   Not ported yet from `v2-packages`: records, story, scenarios, testers, the AI dock, generators.
+- Studio rebuilds (`studio/build.rs`, `studio/worker.rs`, `ui/studio/mod.rs`) run on the build thread in two stages.
+  The fast stage (folder read, overlays, parse, the shown map compiled, its table spans, the stale TOML list) is applied
+  as soon as it is ready. The slow stage (the checks, the unreached story cells) follows, and is skipped when a newer
+  job is queued. A typed change waits 300 ms (`DEBOUNCE`); a canvas edit, undo or redo asks at once (`touch_now`). A
+  stale TOML document keeps the last good package and takes no slow stage. The window keeps its last good state until
+  a stage comes.
+- Studio edits show at once: a terrain stroke patches the cached scenario (`MapView::repaint`); the map file's
+  table edits go through cached byte spans (`studio/edit.rs`, `edit_in_place`), a brush stroke is one batch
+  (`Workspace::apply_all`). A canvas object edit (place, remove, move, a brush stroke of objects) also changes the
+  compiled objects at once (`studio/objects.rs`, `MapView::patch_objects`), in the order a compile gives
+  (`pack::compile::ObjectOrder`); anything else (a key edit, undo, redo, a move onto a cell with another object of a
+  hand-written package) waits for the build.
+- Studio feature harness (`src/studio/feature_tests.rs`): every Map tab tool and selection action driven at the
+  model level, in one chain on one workspace (a new package and Pepelnaya Marka; a real imported map with
+  `STUDIO_FEATURE_PKG`, `STUDIO_FEATURE_TMP`, `-- --ignored`). After each step: the text parses, the cached spans and
+  object rows equal a fresh read, the build has no new error, what is shown at once equals a compile, one undo step,
+  exact undo and redo; then save and reload. The scenario checks need `RAZDOR_DT_DIR`. A new tool or edit gets a step.

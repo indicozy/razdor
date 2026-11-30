@@ -17,7 +17,8 @@ use crate::pack::load::Package;
 use crate::pack::map::MapFile;
 use crate::rules::world::footprint_cells;
 use crate::studio::geometry::CellRect;
-use crate::studio::edit::{Kind, Locator};
+use crate::studio::edit::{Edit, Kind, Locator};
+use crate::studio::objects;
 
 /// The ids of the package's maps (`maps/<id>/`), sorted.
 pub fn map_ids(pkg: &Package) -> Vec<String> {
@@ -55,11 +56,13 @@ pub enum Selection {
 }
 
 /// A compile that worked: the map it is of and the compiled map (the canvas draws its scenario).
-/// `serial` changes with every compile and with every repaint.
+/// `serial` changes with every compile, install and repaint; `items` only with a compile, an install and an
+/// object patch (the things the canvas's item list is made of: a paint stroke keeps it).
 pub struct Good {
     pub map: String,
     pub compiled: Compiled,
     pub serial: u64,
+    pub items: u64,
 }
 
 /// The Map tab's model: the map shown and its last good compile.
@@ -67,29 +70,31 @@ pub struct Good {
 pub struct MapView {
     pub map: Option<String>,
     pub good: Option<Good>,
-    /// Set when the map must be compiled again (opened, switched, saved, checked).
-    pub stale: bool,
     serial: u64,
+    items: u64,
 }
 
 impl MapView {
-    /// Shows map `id`; the next compile is for it. Nothing happens when it is already shown.
-    pub fn show(&mut self, id: &str) {
-        if self.map.as_deref() != Some(id) {
-            self.map = Some(id.to_string());
-            self.stale = true;
+    /// Shows map `id`; the next compile is for it. Returns whether the shown map changed (nothing
+    /// happens when it is already shown).
+    pub fn show(&mut self, id: &str) -> bool {
+        if self.map.as_deref() == Some(id) {
+            return false;
         }
+        self.map = Some(id.to_string());
+        true
     }
 
     /// Compiles the shown map on `install` (`lang` picks the texts). Returns the diagnostics of a
     /// failed compile, empty when it worked. A failed compile keeps the last good one.
     pub fn compile(&mut self, pkg: &Package, install: &DtInstall, lang: &str) -> Vec<Diagnostic> {
-        self.stale = false;
         let Some(map) = self.map.clone() else { return Vec::new() };
         match compile::compile(pkg, install, lang, &map) {
-            Ok(compiled) => {
+            Ok(mut compiled) => {
+                compile::keep_object_text(pkg, &mut compiled, &map);
                 self.serial += 1;
-                self.good = Some(Good { map, compiled, serial: self.serial });
+                self.items += 1;
+                self.good = Some(Good { map, compiled, serial: self.serial, items: self.items });
                 Vec::new()
             }
             Err(report) => report.diagnostics,
@@ -99,14 +104,14 @@ impl MapView {
     /// Takes a compile made elsewhere (the build thread's) of map `map`. Only the map shown is taken;
     /// a failed compile keeps the last good one and returns its diagnostics.
     pub fn install(&mut self, map: &str, compiled: Result<Compiled, Report>) -> Vec<Diagnostic> {
-        self.stale = false;
         if self.map.as_deref() != Some(map) {
             return Vec::new();
         }
         match compiled {
             Ok(compiled) => {
                 self.serial += 1;
-                self.good = Some(Good { map: map.to_string(), compiled, serial: self.serial });
+                self.items += 1;
+                self.good = Some(Good { map: map.to_string(), compiled, serial: self.serial, items: self.items });
                 Vec::new()
             }
             Err(report) => report.diagnostics,
@@ -125,6 +130,29 @@ impl MapView {
         }
         self.serial += 1;
         good.serial = self.serial;
+    }
+
+    /// Shows the shown map's `[[object]]` edits at once: `edits` (all of them object tables, see
+    /// [`objects::apply`]) are made on the last good compile when it was made from `before`, the map
+    /// file's text they were applied to; the scenario then reads as a compile of `after` would.
+    /// Returns whether the canvas changed; otherwise the build brings the new scenario.
+    pub fn patch_objects(&mut self, before: &str, after: &str, edits: &[Edit]) -> bool {
+        let shown = self.map.clone();
+        let Some(good) = self.good.as_mut().filter(|g| shown.as_deref() == Some(g.map.as_str())) else { return false };
+        let file = format!("maps/{}/map.toml", good.map);
+        if good.compiled.objects.text != before || edits.iter().any(|e| e.locator().file != file) {
+            return false;
+        }
+        let Compiled { scenario, objects, .. } = &mut good.compiled;
+        if !objects::apply(&mut scenario.objects, objects, edits) {
+            return false;
+        }
+        objects.text = after.to_string();
+        self.serial += 1;
+        self.items += 1;
+        good.serial = self.serial;
+        good.items = self.items;
+        true
     }
 
     /// The last good compile, when it is of the map shown.
@@ -299,6 +327,21 @@ pub fn locator_of(file: &str, spec: &MapFile, sel: &Selection) -> Option<Locator
     }
 }
 
+/// [`locator_of`] checked against the file as it is now (`ws.spans`): an object or a point of the
+/// build is refused (`None`) when the file has another number of tables of its kind than the build
+/// saw, since a table added or removed since then moves the indices the build's selections hold.
+pub fn locator_now(ws: &crate::studio::Workspace, file: &str, spec: &MapFile, sel: &Selection) -> Option<Locator> {
+    let at = locator_of(file, spec, sel)?;
+    let built = match sel {
+        Selection::Object(_) => spec.object.len(),
+        Selection::Point(_) => spec.point.len(),
+        _ => return Some(at),
+    };
+    let now = ws.spans(file).ok()?;
+    let tables = now.iter().filter(|(l, _)| l.kind == at.kind).count();
+    (tables == built).then_some(at)
+}
+
 /// The selection of a map table, the inverse of [`locator_of`]: a `[[building]]` or `[[army]]`
 /// by its id, the others by their index.
 pub fn selection_of(loc: &Locator) -> Option<Selection> {
@@ -389,4 +432,45 @@ fn ordered_fields(text: &str, header_line: u32, t: &toml::Table) -> Vec<(String,
     let mut keyed: Vec<(usize, String, String)> = t.iter().map(|(k, v)| (at(k), k.clone(), v.to_string().replace('\n', " "))).collect();
     keyed.sort_by_key(|(pos, _, _)| *pos);
     keyed.into_iter().map(|(_, k, v)| (k, v)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dt::dtm::Scenario;
+    use crate::pack::compile::{Compiled, MapNames, ObjectOrder};
+
+    fn empty_compile() -> Compiled {
+        Compiled {
+            scenario: Scenario::default(),
+            units: Vec::new(),
+            items: Vec::new(),
+            pictures: Vec::new(),
+            names: MapNames::default(),
+            objects: ObjectOrder { text: String::new(), rows: Vec::new(), sorted: false },
+        }
+    }
+
+    /// The item generation moves with a compile, an install and an object patch, but not with a repaint: a paint
+    /// stroke keeps the canvas's item list, and the scenario's serial still moves for the terrain.
+    #[test]
+    fn only_compiles_installs_and_object_patches_move_the_items() {
+        let mut m = MapView::default();
+        m.show("a");
+        assert!(m.install("a", Ok(empty_compile())).is_empty());
+        let (serial, items) = {
+            let g = m.current().expect("installed");
+            (g.serial, g.items)
+        };
+        m.repaint(&[]);
+        let g = m.current().expect("still shown");
+        assert!(g.serial > serial, "a repaint moves the serial");
+        assert_eq!(g.items, items, "a repaint keeps the items");
+        assert!(m.patch_objects("", "", &[]), "an empty object patch is taken");
+        let g = m.current().expect("still shown");
+        assert!(g.items > items, "an object patch moves the items");
+        let items = g.items;
+        assert!(m.install("a", Ok(empty_compile())).is_empty());
+        assert!(m.current().expect("installed").items > items, "an install moves the items");
+    }
 }

@@ -19,6 +19,7 @@
 //! The Minimap dock draws the whole map with the view frame (`Canvas::mini`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, ComboBox, CornerRadius, FontId, PointerButton, RichText, ScrollArea, Sense, TextStyle, Ui};
 use egui_phosphor::regular as ic;
@@ -44,7 +45,10 @@ use razdor::trf;
 
 use super::{commands, Viewer, WARNING_AMBER};
 use crate::ui::dt_art::DtArt;
-use super::canvas::{draw_map_layers, Cam, Overview};
+use super::canvas::{draw_map_layers, Cam, DrawList, Overview};
+
+/// Zoom factor for one mouse wheel notch (Ctrl+wheel): √2, about a GIMP / Photoshop zoom step.
+const ZOOM_PER_NOTCH: f32 = std::f32::consts::SQRT_2;
 
 /// The tools of the Map tab's bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,7 +155,18 @@ pub struct Canvas {
     pub ppp: f32,
     pub(super) hover: Option<(i32, i32)>,
     overview: Overview,
-    overview_serial: u64,
+    /// The map's items in view, sorted for drawing (kept while nothing they depend on changes).
+    pub draw_list: DrawList,
+    /// The cells a paint stroke changed since the last frame (their terrain textures are patched, not made
+    /// again), whether a stroke changed any (its end makes the textures in full once), and that end.
+    terrain_patch: Vec<(u32, u32)>,
+    terrain_stroke: bool,
+    terrain_full: bool,
+    /// The map serial the terrain textures were last checked against. A change outside a stroke (a fill, a cut,
+    /// an undo, a paste, a build's install) patches its cells as a stroke does; the full rebuild (roads, water,
+    /// weather) waits in `terrain_settle` until no such change came for `TERRAIN_SETTLE`.
+    terrain_serial: u64,
+    terrain_settle: Option<Instant>,
     /// The move in progress, or the one applied and not compiled yet.
     pub moving: Option<Move>,
     /// The tool the bar picked.
@@ -191,6 +206,8 @@ pub struct Canvas {
     pub clip_origin: (i64, i64),
     pub paste: bool,
     pub float: bool,
+    /// The clip is a stamp armed from the Stamps dock: the Stamp tool pastes it limited to the selection.
+    pub stamp: bool,
     /// The selection of the map shown (`None`: nothing selected) and its outline (the ants).
     pub sel: Option<Mask>,
     pub sel_edges: Vec<Edge>,
@@ -226,6 +243,8 @@ pub struct Canvas {
     pub layer_sets: layers::PerMap,
     /// The last cell a brush stroke or a Shift line starts from; the stroke's scatter seed.
     pub paint_last: Option<(i64, i64)>,
+    /// The «layer is hidden or locked» note of the terrain stroke in progress is logged.
+    locked_noted: bool,
     pub stroke_seed: u64,
     /// The palette's last choice and the one before it (X swaps them).
     pub pick: Pick,
@@ -252,7 +271,12 @@ impl Default for Canvas {
             ppp: 1.0,
             hover: None,
             overview: Overview::default(),
-            overview_serial: 0,
+            draw_list: DrawList::default(),
+            terrain_patch: Vec::new(),
+            terrain_stroke: false,
+            terrain_full: false,
+            terrain_serial: 0,
+            terrain_settle: None,
             moving: None,
             tool: Tool::Select,
             brush: 1,
@@ -276,6 +300,7 @@ impl Default for Canvas {
             clip_origin: (0, 0),
             paste: false,
             float: false,
+            stamp: false,
             sel: None,
             sel_edges: Vec::new(),
             sel_mode: Mode::Replace,
@@ -296,6 +321,7 @@ impl Default for Canvas {
             shape: brush::Shape::Square,
             density: 100,
             paint_last: None,
+            locked_noted: false,
             stroke_seed: 1,
             pick: Pick::Terrain(6),
             pick_prev: Pick::Hills,
@@ -309,6 +335,17 @@ impl Default for Canvas {
 }
 
 impl Canvas {
+    /// Ends the gesture in progress: a drag's move, a marquee, a lasso, a brush or forest stroke and
+    /// the Shift line's start. Run when the Map is left, on Esc, on a tool change and on a map switch.
+    pub fn drop_gesture(&mut self) {
+        self.moving = None;
+        self.sel_shape = None;
+        self.lasso.clear();
+        self.rect_from = None;
+        self.stroke = None;
+        self.paint_last = None;
+    }
+
     /// Makes the palette's thumbnails from the install's sprites, once per object kind: the sprite's
     /// pixels, kept in memory only. Without an install nothing is made (the palette shows the icon).
     pub fn prepare_thumbs(&mut self, art: Option<&DtArt>) {
@@ -354,14 +391,32 @@ impl Canvas {
 
 // Not ported yet (rzpack slice 2): the snapshot's preselect / stale / conflict / mine
 
-pub fn switch_map(maps: &mut MapView, canvas: &mut Canvas, selection: &mut Option<Selection>, id: &str) {
-    if maps.map.as_deref() != Some(id) {
-        maps.show(id);
+/// The brush's cells that lie on the map. A brush at the edge still reaches the outer ring.
+fn footprint_on_map(c: (i64, i64), size: u32, shape: brush::Shape, w: u32, h: u32) -> Vec<(i64, i64)> {
+    brush::footprint(c.0, c.1, size, shape).into_iter().filter(|&(x, y)| x >= 0 && y >= 0 && x < i64::from(w) && y < i64::from(h)).collect()
+}
+
+/// The cells a Fill changes on a picture of `w` x `h` cells (`cells`, its own codes): the connected
+/// cells of the clicked kind, inside `within` when a selection limits it. `None` when the click is
+/// off the picture or the kind already is the palette's.
+fn fill_region(cells: &[u8], w: u32, h: u32, start: (u32, u32), code: u8, within: Option<&select::Mask>) -> Option<Vec<(u32, u32)>> {
+    if start.0 >= w || start.1 >= h || cells.len() != (w * h) as usize || cells[(start.1 * w + start.0) as usize] == code {
+        return None;
+    }
+    Some(match within {
+        Some(m) => select::flood_within(cells, w, h, start, m),
+        None => brush::flood(cells, w, h, start),
+    })
+}
+
+/// Shows map `id` on the Map tab, clearing the canvas's per-map state. Returns whether the shown map
+/// changed: the caller asks for a rebuild then (the new map is compiled by it).
+pub fn switch_map(maps: &mut MapView, canvas: &mut Canvas, selection: &mut Option<Selection>, id: &str) -> bool {
+    if maps.show(id) {
         canvas.fit = true;
         canvas.hover = None;
         canvas.moving = None;
-        canvas.stroke = None;
-        canvas.rect_from = None;
+        canvas.drop_gesture();
         selection::set_selection(canvas, None);
         canvas.sel_shape = None;
         canvas.lasso.clear();
@@ -370,7 +425,9 @@ pub fn switch_map(maps: &mut MapView, canvas: &mut Canvas, selection: &mut Optio
         canvas.marks.clear();
         canvas.unreached.clear();
         *selection = None;
+        return true;
     }
+    false
 }
 
 
@@ -454,6 +511,8 @@ impl Viewer<'_> {
 
         // The snapshot's selection (`sel=`) waits for the compiled map (its size).
         selection::apply_snapshot(self.ws, self.maps, canvas, &set, self.log);
+        // The object edits of this frame, shown once the shown map is not borrowed (see `show_objects`).
+        let mut shown_objects: Vec<(String, String, Vec<razdor::studio::Edit>)> = Vec::new();
         match self.maps.current() {
             Some(good) => {
                 let s = &good.compiled.scenario;
@@ -471,9 +530,9 @@ impl Viewer<'_> {
                 // Ctrl+wheel zooms; Space, the Hand tool, the middle and the right button pan.
                 let (ctrl, space, alt, shift) = ui.input(|i| (i.modifiers.command, i.key_down(egui::Key::Space), i.modifiers.alt, i.modifiers.shift));
                 if resp.hovered() {
-                    let scroll = ui.input(|i| i.raw_scroll_delta.y);
-                    if let (true, true, Some(p)) = (scroll != 0.0, ctrl, resp.hover_pos()) {
-                        cam.zoom_at(1.0015f32.powf(scroll), to_px(p));
+                    let notches = crate::ui::input::mouse_wheel().1;
+                    if let (true, Some(p)) = (ctrl && notches != 0.0, resp.hover_pos()) {
+                        cam.zoom_at(ZOOM_PER_NOTCH.powf(notches), to_px(p));
                     }
                 }
                 let panning = resp.dragged_by(PointerButton::Middle) || resp.dragged_by(PointerButton::Secondary) || ((space || tool == Tool::Hand) && resp.dragged_by(PointerButton::Primary));
@@ -519,10 +578,10 @@ impl Viewer<'_> {
                         if holding {
                             if let Some(mut m) = canvas.moving.take() {
                                 if inside(good, m.target) && m.target != m.origin {
-                                    match map::locator_of(&entry.map_or_else(String::new, |e| e.file.clone()), spec, &m.sel) {
-                                        Some(at) => match self.ws.apply(razdor::studio::Edit::SetCell { at, cell: m.target }) {
+                                    match map::locator_now(self.ws, &entry.map_or_else(String::new, |e| e.file.clone()), spec, &m.sel) {
+                                        Some(at) => match apply_deferred(self.ws, &mut shown_objects, razdor::studio::Edit::SetCell { at, cell: m.target }) {
                                             Ok(()) => {
-                                                self.changed = true;
+                                                self.edited = true;
                                                 m.serial = Some(good.serial);
                                                 canvas.moving = Some(m);
                                             }
@@ -551,6 +610,8 @@ impl Viewer<'_> {
                     match tool {
                         Tool::Select => {
                             if resp.drag_started_by(PointerButton::Primary) {
+                                // Only a drag that starts on the selection moves it: an older move never carries over.
+                                canvas.moving = None;
                                 if let (Some(spec), Some(press)) = (spec, press) {
                                     if let Some(sel) = self.selection.clone().filter(movable).filter(|s| set.allows(s)) {
                                         if hit(&good.compiled, spec, press).as_ref() == Some(&sel) {
@@ -577,10 +638,10 @@ impl Viewer<'_> {
                                         let inside = inside(good, m.target);
                                         match (inside, spec, entry) {
                                             (false, _, _) => self.log.push(tr("Outside the map: the move is not made").to_string()),
-                                            (true, Some(spec), Some(entry)) => match map::locator_of(&entry.file, spec, &m.sel) {
-                                                Some(at) => match self.ws.apply(razdor::studio::Edit::SetCell { at, cell: m.target }) {
+                                            (true, Some(spec), Some(entry)) => match map::locator_now(self.ws, &entry.file, spec, &m.sel) {
+                                                Some(at) => match apply_deferred(self.ws, &mut shown_objects, razdor::studio::Edit::SetCell { at, cell: m.target }) {
                                                     Ok(()) => {
-                                                        self.changed = true;
+                                                        self.edited = true;
                                                         m.serial = Some(good.serial);
                                                         canvas.moving = Some(m);
                                                     }
@@ -663,14 +724,11 @@ impl Viewer<'_> {
                             // release. The density keeps a share of the planted cells; the eraser takes all of them.
                             let (size, shape) = (canvas.brush, canvas.shape);
                             let erase_stroke = canvas.erase || tool == Tool::Eraser;
-                            let inside_map = |c: (i64, i64)| CellRect::brush(c.0 as i32, c.1 as i32, size).inside(w, h);
                             let add_path = |st: &mut Stroke, from: (i64, i64), to: (i64, i64)| {
                                 for c in brush::line_cells(from, to) {
-                                    if inside_map(c) {
-                                        for cell in brush::footprint(c.0, c.1, size, shape) {
-                                            if st.seen.insert(cell) {
-                                                st.cells.push(cell);
-                                            }
+                                    for cell in footprint_on_map(c, size, shape, w, h) {
+                                        if st.seen.insert(cell) {
+                                            st.cells.push(cell);
                                         }
                                     }
                                 }
@@ -742,7 +800,9 @@ impl Viewer<'_> {
                             }
                             if resp.drag_stopped_by(PointerButton::Primary) {
                                 canvas.sel_shape = None;
-                                if let (Some(a), Some(b)) = (canvas.rect_from.take(), hover) {
+                                // A release off the map ends at the map's edge.
+                                let release = resp.interact_pointer_pos().map(|p| cam.cell_at(to_px(p))).map(|(x, y)| (x.clamp(0, w as i32 - 1), y.clamp(0, h as i32 - 1)));
+                                if let (Some(a), Some(b)) = (canvas.rect_from.take(), release) {
                                     act = Some(Act::Select(SelShape::Rect(a, b), mode));
                                 }
                             }
@@ -789,7 +849,10 @@ impl Viewer<'_> {
                 }
                 if paint_cells.is_some() && !set.pickable("terrain") {
                     paint_cells = None;
-                    self.log.push(tr("The layer is hidden or locked: nothing is painted").to_string());
+                    if !canvas.locked_noted {
+                        canvas.locked_noted = true;
+                        self.log.push(tr("The layer is hidden or locked: nothing is painted").to_string());
+                    }
                 }
                 // «Только в выделении»: the cells outside the selection are not painted (the fields are read
                 // directly: the camera borrows the canvas).
@@ -798,20 +861,31 @@ impl Viewer<'_> {
                 if let Some(cells) = &paint_cells {
                     let code = canvas.code;
                     let Some(map_id) = self.maps.map.clone() else { return };
+                    // A frame of a held stroke that changes no cell asks for no rebuild.
+                    let changed = selection::changes_any(&mut *self.ws, &map_id, cells, code);
                     match self.ws.paint(&map_id, cells, code) {
                         Ok(()) => {
-                            for &(x, y) in cells {
-                                if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
-                                    painted.push((x as u32, y as u32, code));
+                            if changed {
+                                for &(x, y) in cells {
+                                    if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
+                                        painted.push((x as u32, y as u32, code));
+                                        canvas.terrain_patch.push((x as u32, y as u32));
+                                    }
                                 }
+                                canvas.terrain_stroke = true;
+                                self.edited = true;
                             }
-                            self.changed = true;
                         }
                         Err(e) => self.log.push(e),
                     }
                 }
                 if paint_end {
+                    canvas.locked_noted = false;
                     self.ws.paint_end();
+                    if canvas.terrain_stroke {
+                        canvas.terrain_stroke = false;
+                        canvas.terrain_full = true;
+                    }
                 }
                 // The marching ants: the selection's outline, or the outline a drag is making (its mode from
                 // the modifiers); a lasso in progress is a line. Drawn over the map with egui's painter.
@@ -843,6 +917,9 @@ impl Viewer<'_> {
                 canvas.hover = None;
                 canvas.hover_info = None;
             }
+        }
+        for (before, after, edits) in shown_objects {
+            self.maps.patch_objects(&before, &after, &edits);
         }
 
         if !painted.is_empty() {
@@ -908,12 +985,13 @@ impl Viewer<'_> {
                     self.log.push(tr("A hill stands on land: the centre is on water").to_string());
                     return;
                 }
-                let text = self.text(&file);
-                let edits = brush::hill_edits(&file, &text, centre, size);
+                let rows = self.ws.object_rows(&file).unwrap_or_default();
+                let edits = brush::hill_edits(&file, &rows, centre, size);
                 self.commit("hills", &map, edits, Vec::new());
             }
             Act::Forests(cells) => {
-                let cells = select::keep_inside(cells, selection::within(self.canvas));
+                let on_map = |&(x, y): &(i64, i64)| x >= 0 && y >= 0 && x < i64::from(w) && y < i64::from(h);
+                let cells: Cells = select::keep_inside(cells, selection::within(self.canvas)).into_iter().filter(on_map).collect();
                 let (land, water): (Cells, Cells) = cells.into_iter().partition(|&c| !self.on_water(c));
                 if !water.is_empty() {
                     self.log.push(trf!("{n} cells on water kept free: trees stand on land", n = water.len()));
@@ -922,20 +1000,20 @@ impl Viewer<'_> {
                     return;
                 }
                 let cells = land;
-                let text = self.text(&file);
+                let rows = self.ws.object_rows(&file).unwrap_or_default();
                 let (forest, replace, size) = (self.canvas.forest, self.canvas.replace_trees, self.canvas.brush);
-                let edits = brush::forest_edits(&file, &text, &cells, forest, replace, size);
+                let edits = brush::forest_edits(&file, &rows, &cells, forest, replace, size);
                 self.commit("forests", &map, edits, Vec::new());
             }
             Act::Erase(cells) => {
                 let inside: Vec<(i64, i64)> = select::keep_inside(cells, selection::within(self.canvas)).into_iter().filter(|&(x, y)| x >= 0 && y >= 0 && x < i64::from(w) && y < i64::from(h)).collect();
-                let text = self.text(&file);
-                let mut edits = brush::plant_erase_edits(&file, &text, &inside);
+                let rows = self.ws.object_rows(&file).unwrap_or_default();
+                let mut edits = brush::plant_erase_edits(&file, &rows, &inside);
                 // Hills: the cells' hill covers are taken with the plants (DT's delete on the hills page
                 // takes the hill whose footprint covers the cell; the forests page takes the plant). The
                 // eraser takes a hill only when the stroke finds no plant.
                 if self.canvas.tool == Tool::Hills || (self.canvas.tool == Tool::Eraser && edits.is_empty()) {
-                    edits = inside.iter().flat_map(|&c| brush::hill_erase_edits(&file, &text, c)).collect();
+                    edits = brush::hills_erase_edits(&file, &rows, &inside);
                 }
                 self.commit("erase", &map, edits, Vec::new());
             }
@@ -954,15 +1032,10 @@ impl Viewer<'_> {
             Act::Fill(c) => {
                 let Ok(i) = self.ws.open_terrain(&map) else { return };
                 let t = &self.ws.terrains[i].terrain;
+                // The picture's own size: the compiled scenario can be a step behind a picture that
+                // was just replaced on disk, and its size must not index these cells.
                 let start = (c.0 as u32, c.1 as u32);
-                let region = match selection::within(self.canvas) {
-                    Some(m) => select::flood_within(&t.cells, w, h, start, m),
-                    None => brush::flood(&t.cells, w, h, start),
-                };
-                let want = t.cells[(c.1 as u32 * w + c.0 as u32) as usize];
-                if want == code {
-                    return;
-                }
+                let Some(region) = fill_region(&t.cells, t.width, t.height, start, code, selection::within(self.canvas)) else { return };
                 let cells: Vec<(i64, i64, u8)> = region.into_iter().map(|(x, y)| (i64::from(x), i64::from(y), code)).collect();
                 self.commit("fill", &map, Vec::new(), cells);
             }
@@ -980,14 +1053,15 @@ impl Viewer<'_> {
             Act::Paste(at) => {
                 let set = self.layer_set();
                 if selection::commit_float(self.ws, self.maps, self.canvas, &set, at, self.log) {
-                    self.changed = true;
+                    self.edited = true;
                 }
             }
             Act::Burn => {
-                let text = self.text(&file);
-                let edits = brush::burn_tree_edits(&file, &text);
+                let rows = self.ws.object_rows(&file).unwrap_or_default();
+                let edits = brush::burn_tree_edits(&file, &rows);
                 let Ok(i) = self.ws.open_terrain(&map) else { return };
-                let cells = brush::burn_cells(&self.ws.terrains[i].terrain.cells, w);
+                // The picture's own width: the compiled scenario's size can differ (see Fill).
+                let cells = brush::burn_cells(&self.ws.terrains[i].terrain.cells, self.ws.terrains[i].terrain.width);
                 self.commit("burn everything", &map, edits, cells);
             }
         }
@@ -1000,20 +1074,19 @@ impl Viewer<'_> {
         x >= 0 && y >= 0 && x < i64::from(s.width()) && y < i64::from(s.height()) && s.terrain_at(x as u32, y as u32).is_some_and(|c| c <= 2)
     }
 
-    /// The text of a package file as the studio has it (the open document's, else the disk's).
-    fn text(&self, file: &str) -> String {
-        self.ws.text_of(file).unwrap_or_default()
-    }
-
     /// Applies a tool's edits and terrain cells as one undo step, and logs a failure.
     fn commit(&mut self, label: &str, map: &str, edits: Vec<Edit>, cells: Vec<(i64, i64, u8)>) {
         let painted: Vec<(u32, u32, u8)> = cells.iter().filter(|c| c.0 >= 0 && c.1 >= 0).map(|&(x, y, c)| (x as u32, y as u32, c)).collect();
+        let file = format!("maps/{map}/map.toml");
+        let before = self.ws.text_of(&file).ok();
+        let shown = edits.clone();
         match brush::commit(self.ws, label, map, edits, cells) {
             Ok(()) => {
-                self.changed = true;
+                self.edited = true;
                 if !painted.is_empty() {
                     self.maps.repaint(&painted);
                 }
+                show_objects(self.ws, self.maps, before, &shown);
             }
             Err(e) => self.log.push(e),
         }
@@ -1036,7 +1109,7 @@ impl Viewer<'_> {
             _ => return,
         };
         let file = format!("maps/{map_id}/map.toml");
-        let existing = self.ws.spans(&file).map(|s| s.iter().filter(|(l, _)| l.kind == kind).count()).unwrap_or(0);
+        let existing = self.ws.with_spans(&file, |s| s.iter().filter(|(l, _)| l.kind == kind).count()).unwrap_or(0);
         let building = self.canvas.building_kind.clone();
         let army = self.canvas.army_model.clone();
         let object = self.canvas.object_kind.clone();
@@ -1049,13 +1122,24 @@ impl Viewer<'_> {
         // A building over a mountain is placed all the same: the warning is the only check (DT §14.2).
         if tool == Tool::Building && !self.canvas.ignore_mountains {
             let size = default_footprint(&building).unwrap_or((1, 1));
-            let text = self.text(&file);
-            if brush::covers_mountains(&text, (i64::from(x), i64::from(y)), size) {
+            let rows = self.ws.object_rows(&file).unwrap_or_default();
+            if brush::covers_mountains(&rows, (i64::from(x), i64::from(y)), size) {
                 self.log.push(tr("Warning: the building covers a mountain (placed anyway)").to_string());
             }
         }
+        let before = self.ws.text_of(&file).ok();
+        let object_edit = match what {
+            Place::Object { .. } => Some(razdor::studio::Edit::Insert {
+                at: razdor::studio::Locator { file: file.clone(), kind, id: None, index: 0 },
+                fragment: razdor::studio::place::fragment(&map_id, what, None),
+            }),
+            _ => None,
+        };
         match self.ws.place(&map_id, what) {
             Ok(id) => {
+                if let Some(edit) = object_edit {
+                    show_objects(self.ws, self.maps, before, &[edit]);
+                }
                 let sel = match (tool, id) {
                     (Tool::Building, Some(id)) => Selection::Building(id),
                     (Tool::Army, Some(id)) => Selection::Army(id),
@@ -1063,7 +1147,7 @@ impl Viewer<'_> {
                     _ => Selection::Object(existing),
                 };
                 self.log.push(trf!("Added {what} at ({x}, {y})", what = sel_name(&sel), x, y));
-                self.changed = true;
+                self.edited = true;
                 self.select(sel);
             }
             Err(e) => self.log.push(e),
@@ -1198,13 +1282,13 @@ impl Viewer<'_> {
             "copy" => selection::copy(self.ws, self.maps, self.canvas, &set, self.log),
             "cut" => {
                 if selection::cut(self.ws, self.maps, self.canvas, &set, self.log) {
-                    self.changed = true;
+                    self.edited = true;
                 }
             }
             "paste" => selection::arm_paste(self.canvas, self.log),
             "delete" => {
                 if selection::delete(self.ws, self.maps, self.canvas, &set, self.log) {
-                    self.changed = true;
+                    self.edited = true;
                 }
             }
             "save-stamp" => {
@@ -1361,7 +1445,9 @@ impl Viewer<'_> {
                 }
             });
             if let Some(id) = picked {
-                switch_map(self.maps, self.canvas, self.selection, &id);
+                if switch_map(self.maps, self.canvas, self.selection, &id) {
+                    self.shown_map = true;
+                }
             }
         });
     }
@@ -1374,7 +1460,8 @@ impl Viewer<'_> {
         };
         let (w, h) = (good.compiled.scenario.width() as f32, good.compiled.scenario.height() as f32);
         let avail = ui.available_size();
-        let k = (avail.x / w).min(avail.y / h).max(1.0);
+        // Scaled down to fit the dock (no minimum size: a small dock shows the whole map smaller).
+        let k = (avail.x / w).min(avail.y / h).max(0.001);
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w * k, h * k), Sense::click_and_drag());
         self.canvas.mini = Some(rect);
         if resp.clicked() || resp.dragged() {
@@ -1414,6 +1501,9 @@ impl Viewer<'_> {
         if let Some(stamp) = armed {
             // The stamp tool places the armed clip on the next click.
             self.canvas.clip = Some(stamp.clip);
+            self.canvas.stamp = true;
+            self.canvas.clip_origin = (0, 0);
+            self.canvas.float = false;
             self.canvas.paste = true;
             self.canvas.tool = Tool::Stamp;
             self.focus_map = true;
@@ -1657,16 +1747,54 @@ fn site_has(site: &Site, (x, y): (i32, i32)) -> bool {
     }
 }
 
+/// How long the terrain's cells must stay unchanged outside a stroke before its full rebuild (roads, water, weather).
+const TERRAIN_SETTLE: Duration = Duration::from_millis(250);
+
 /// Draws the shown map into the Map tab's rectangle: the terrain and the objects, the overlays
 /// (Footprints, Grid, the Passable grid, the Patrols, the Fog, the reach hatching, the diagnostics'
 /// outlines), the selection, the move's ghost, the paste ghost and the hovered cell. Runs after the
 /// egui pass and before egui is drawn over it. The minimap's picture and frame are drawn here too.
 pub fn draw(canvas: &mut Canvas, maps: &MapView, pkg: Option<&Package>, selection: Option<&Selection>, art: Option<&DtArt>) {
     let Some(good) = maps.current() else { return };
-    if canvas.overview_serial != good.serial {
-        canvas.overview = Overview::default();
-        canvas.overview_serial = good.serial;
+    // The terrain textures follow the paint stroke: the changed cells are patched on each frame, and the stroke's
+    // end makes them in full once (the road bake and the rest wait for it).
+    if let Some(layer) = art.and_then(|a| a.terrain_layer()) {
+        let codes = &good.compiled.scenario.terrain;
+        let (w, h) = (good.compiled.scenario.width(), good.compiled.scenario.height());
+        if canvas.terrain_full {
+            layer.invalidate_cells();
+            canvas.terrain_settle = None;
+        } else if canvas.terrain_serial != good.serial || !canvas.terrain_patch.is_empty() {
+            // Every change of the codes moves the serial (a repaint, an install), so the cells that differ from the
+            // textures' cache are the changed ones, whatever made them.
+            canvas.terrain_serial = good.serial;
+            match layer.changed_cells(codes, (w, h)) {
+                Some(cells) if cells.len() * 4 > (w * h) as usize => {
+                    layer.invalidate_cells();
+                    canvas.terrain_settle = None;
+                }
+                Some(cells) if !cells.is_empty() => {
+                    layer.patch_codes(codes, (w, h), &cells);
+                    if !canvas.terrain_stroke {
+                        canvas.terrain_settle = Some(Instant::now());
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The deferred full rebuild: a stroke's end makes it at once (`terrain_full`); other changes wait for a quiet
+        // spell, so a held undo or a run of fills does not rebuild on every step.
+        if let Some(at) = canvas.terrain_settle {
+            if canvas.terrain_stroke {
+                canvas.terrain_settle = None;
+            } else if at.elapsed() >= TERRAIN_SETTLE {
+                layer.invalidate_cells();
+                canvas.terrain_settle = None;
+            }
+        }
     }
+    canvas.terrain_full = false;
+    canvas.terrain_patch.clear();
     let tex = canvas.overview.texture(&good.compiled.scenario, good.serial);
     let spec = pkg.and_then(|p| p.maps.get(&good.map)).and_then(|m| m.spec.as_ref());
     if let (Some(mini), Some(tex)) = (canvas.mini, tex.as_ref()) {
@@ -1678,7 +1806,7 @@ pub fn draw(canvas: &mut Canvas, maps: &MapView, pkg: Option<&Package>, selectio
     scissor(Some(cam.view));
     let set = maps.map.as_ref().and_then(|m| canvas.layer_sets.get(m)).cloned().unwrap_or_default();
     let shown = [set.visible("terrain"), set.visible("objects"), set.visible("buildings"), set.visible("armies")];
-    draw_map_layers(&good.compiled.scenario, art, cam, tex.as_ref(), shown);
+    draw_map_layers(&good.compiled.scenario, good.items, art, cam, tex.as_ref(), shown, &mut canvas.draw_list);
     let (w, h) = (good.compiled.scenario.width(), good.compiled.scenario.height());
     if canvas.footprints {
         for (x, y) in footprint_cells_of(&good.compiled) {
@@ -1876,4 +2004,86 @@ fn scissor(clip: Option<mq::Rect>) {
     let dpi = mq::screen_dpi_scale();
     let gl = unsafe { mq::get_internal_gl() }.quad_gl;
     gl.scissor(clip.map(|r| ((r.x * dpi) as i32, (r.y * dpi) as i32, (r.w * dpi).ceil() as i32, (r.h * dpi).ceil() as i32)));
+}
+
+/// A canvas edit of one table (a move), taken for the frame's object edits: its text before it is
+/// kept with it, and `show_objects` shows it once the frame is done.
+fn apply_deferred(ws: &mut razdor::studio::Workspace, shown: &mut Vec<(String, String, Vec<Edit>)>, edit: Edit) -> Result<(), String> {
+    let file = edit.locator().file.clone();
+    let before = ws.text_of(&file).ok();
+    ws.apply(edit.clone())?;
+    if let (Some(before), Ok(after)) = (before, ws.text_of(&file)) {
+        shown.push((before, after, vec![edit]));
+    }
+    Ok(())
+}
+
+/// Shows the `[[object]]` edits of the shown map at once: `before` is the map file's text before
+/// they were applied (see `MapView::patch_objects`). Nothing when the text is not known.
+fn show_objects(ws: &razdor::studio::Workspace, maps: &mut MapView, before: Option<String>, edits: &[Edit]) {
+    let Some(before) = before else { return };
+    let Some(file) = edits.first().map(|e| e.locator().file.clone()) else { return };
+    let Ok(after) = ws.text_of(&file) else { return };
+    maps.patch_objects(&before, &after, edits);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_uses_the_picture_size_and_bails_off_it() {
+        // A 3x3 picture: the click at its corner fills the connected kind; a click past its edge does nothing.
+        let cells = [1u8, 1, 2, 1, 2, 2, 2, 2, 2];
+        let region = fill_region(&cells, 3, 3, (0, 0), 5, None).unwrap();
+        assert_eq!(region.len(), 3);
+        assert!(region.contains(&(1, 0)) && region.contains(&(0, 1)) && region.contains(&(0, 0)));
+        assert!(fill_region(&cells, 3, 3, (3, 0), 5, None).is_none());
+        assert!(fill_region(&cells, 3, 3, (0, 0), 1, None).is_none(), "the palette's own kind changes nothing");
+        // A picture whose codes do not match its size is refused, not indexed.
+        assert!(fill_region(&cells[..4], 3, 3, (0, 0), 5, None).is_none());
+    }
+
+    #[test]
+    fn a_brush_at_the_edge_keeps_the_cells_on_the_map() {
+        // A 3-cell square brush centred on the map's corner: the square reaches off the map, its cells on it stay.
+        let cells = footprint_on_map((0, 0), 3, brush::Shape::Square, 5, 5);
+        assert!(!cells.is_empty());
+        assert!(cells.iter().all(|&(x, y)| x >= 0 && y >= 0 && x < 5 && y < 5));
+        assert!(cells.contains(&(0, 0)) && cells.contains(&(1, 1)));
+    }
+
+    #[test]
+    fn dropping_a_gesture_clears_the_move_and_the_marquee() {
+        let mut canvas = Canvas {
+            rect_from: Some((2, 2)),
+            paint_last: Some((4, 4)),
+            sel_shape: Some(SelShape::Rect((0, 0), (1, 1))),
+            ..Canvas::default()
+        };
+        canvas.drop_gesture();
+        assert!(canvas.rect_from.is_none() && canvas.paint_last.is_none() && canvas.sel_shape.is_none());
+    }
+
+    #[test]
+    fn one_notch_zooms_by_the_notch_factor() {
+        assert!((ZOOM_PER_NOTCH.powf(1.0) - std::f32::consts::SQRT_2).abs() < 1e-6);
+        assert!((ZOOM_PER_NOTCH.powf(-1.0) - 1.0 / std::f32::consts::SQRT_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn nine_notches_cover_the_canvas_zoom_range() {
+        assert!(ZOOM_PER_NOTCH.powi(9) >= super::super::canvas::ZOOM_MAX / super::super::canvas::ZOOM_MIN);
+    }
+
+    #[test]
+    fn switch_map_reports_only_a_map_change() {
+        let mut maps = MapView::default();
+        let mut canvas = Canvas::default();
+        let mut selection = None;
+        assert!(switch_map(&mut maps, &mut canvas, &mut selection, "a"), "the first map is a change");
+        assert!(!switch_map(&mut maps, &mut canvas, &mut selection, "a"), "the same map is not");
+        assert!(switch_map(&mut maps, &mut canvas, &mut selection, "b"));
+        assert_eq!(maps.map.as_deref(), Some("b"));
+    }
 }

@@ -38,6 +38,7 @@ impl Workspace {
         if self.docs[i].saved == disk || self.docs[i].text == disk {
             // Our own save, or a write that brought the same text: the baseline follows the disk.
             self.docs[i].saved = disk.to_string();
+            self.unanswered.retain(|p| p != path);
             return Reconcile::Ignored;
         }
         // An open text burst is recorded before the file's text is replaced.
@@ -45,6 +46,9 @@ impl Workspace {
             self.end_text_edit();
         }
         if self.docs[i].is_dirty() {
+            if !self.unanswered.iter().any(|p| p == path) {
+                self.unanswered.push(path.to_string());
+            }
             return Reconcile::Asks { path: path.to_string(), disk: disk.to_string() };
         }
         self.take(i, disk);
@@ -56,6 +60,7 @@ impl Workspace {
         let i = self.open_doc(path)?;
         self.end_text_edit();
         self.take(i, disk);
+        self.unanswered.retain(|p| p != path);
         Ok(())
     }
 
@@ -64,6 +69,7 @@ impl Workspace {
     pub fn keep_mine(&mut self, path: &str, disk: &str) -> Result<(), String> {
         let i = self.open_doc(path)?;
         self.docs[i].saved = disk.to_string();
+        self.unanswered.retain(|p| p != path);
         Ok(())
     }
 

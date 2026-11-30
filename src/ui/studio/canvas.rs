@@ -96,34 +96,73 @@ impl Cam {
     }
 }
 
-/// A texture of the terrain, one texel per cell, rebuilt when the document changes. Used
+/// A texture of the terrain, one texel per cell, updated when the document changes. Used
 /// when zoomed far out, without art, and for the minimap.
 #[derive(Default)]
 pub struct Overview {
     key: Option<u64>,
     tex: Option<Texture2D>,
+    /// The size, codes and texels the texture shows (the codes and texels find the cells a change touched).
+    size: (u16, u16),
+    codes: Vec<u8>,
+    rgba: Vec<u8>,
 }
 
 impl Overview {
-    /// The texture of `s`, made again when `key` (the map's serial) changes.
+    /// The texture of `s`, updated when `key` (the map's serial) changes. A change rewrites the texels
+    /// of the cells whose code changed and uploads them again; the texture is made only the first time
+    /// or when the map's size changes.
     pub fn texture(&mut self, s: &Scenario, key: u64) -> Option<Texture2D> {
-        if self.key != Some(key) || self.tex.is_none() {
-            let (w, h) = (s.width().min(u16::MAX as u32) as u16, s.height().min(u16::MAX as u32) as u16);
-            if w == 0 || h == 0 || s.terrain.len() != w as usize * h as usize {
-                return None;
-            }
-            let mut rgba = Vec::with_capacity(s.terrain.len() * 4);
-            for &c in &s.terrain {
-                let col: [u8; 4] = surface_color(c).into();
-                rgba.extend_from_slice(&col);
-            }
-            let tex = Texture2D::from_rgba8(w, h, &rgba);
-            tex.set_filter(FilterMode::Nearest);
-            self.tex = Some(tex);
-            self.key = Some(key);
+        if self.key == Some(key) && self.tex.is_some() {
+            return self.tex.clone();
         }
+        let (w, h) = (s.width().min(u16::MAX as u32) as u16, s.height().min(u16::MAX as u32) as u16);
+        if w == 0 || h == 0 || s.terrain.len() != w as usize * h as usize {
+            return None;
+        }
+        match &self.tex {
+            Some(tex) if self.size == (w, h) => {
+                if patch_texels(&mut self.codes, &mut self.rgba, &s.terrain) {
+                    tex.update_from_bytes(u32::from(w), u32::from(h), &self.rgba);
+                }
+            }
+            _ => {
+                self.size = (w, h);
+                self.codes = s.terrain.clone();
+                self.rgba = texels_of(&s.terrain);
+                let tex = Texture2D::from_rgba8(w, h, &self.rgba);
+                tex.set_filter(FilterMode::Nearest);
+                self.tex = Some(tex);
+            }
+        }
+        self.key = Some(key);
         self.tex.clone()
     }
+}
+
+/// The RGBA texels of terrain codes, one per cell.
+fn texels_of(terrain: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(terrain.len() * 4);
+    for &c in terrain {
+        let col: [u8; 4] = surface_color(c).into();
+        rgba.extend_from_slice(&col);
+    }
+    rgba
+}
+
+/// Rewrites the texels of the cells whose code in `terrain` differs from `codes` (the codes `rgba`
+/// shows), keeping both in step. Returns whether any cell changed.
+fn patch_texels(codes: &mut [u8], rgba: &mut [u8], terrain: &[u8]) -> bool {
+    let mut changed = false;
+    for (i, (old, &c)) in codes.iter_mut().zip(terrain).enumerate() {
+        if *old != c {
+            *old = c;
+            let col: [u8; 4] = surface_color(c).into();
+            rgba[i * 4..i * 4 + 4].copy_from_slice(&col);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// A faction's colour on the canvas: player green, ally blue, neighbour yellow, enemy red.
@@ -211,6 +250,18 @@ enum Item {
     Army(usize),
 }
 
+/// What the objects, buildings and armies in view were listed for: the map's item generation (`Good::items`), the cells the
+/// view reaches, whether the view is far out, and the layers shown (objects, buildings, armies).
+type ListKey = (u64, CellRect, bool, [bool; 3]);
+
+/// The map's items in view in painter's order (`draw_map_layers`), kept while their key stays the same: an idle
+/// frame, a paint frame (which changes the terrain only) and a move of the pointer then sort nothing.
+#[derive(Default)]
+pub struct DrawList {
+    key: Option<ListKey>,
+    items: Vec<(f32, Item)>,
+}
+
 fn placeholder_object(class: u8, sprite: u8, base: Vec2, s: f32) {
     let rgb = |r, g, b| Color::from_rgba(r, g, b, 255);
     match class {
@@ -271,19 +322,8 @@ fn draw_army_figure(art: Option<&DtArt>, cam: &Cam, x: u16, y: u16, model: u8, f
     draw_circle_lines(p.x, p.y + 3.0 * cam.zoom, 8.0 * cam.zoom + 2.0, 2.0, faction_color(faction));
 }
 
-/// The map: terrain, then objects, buildings and armies in painter's order.
-/// [`draw_map`] with the layers that show: terrain, objects, buildings and armies (`shown`, in that order;
-/// a hidden layer is not drawn, the studio's eye in the Слои tab).
-pub fn draw_map_layers(s: &Scenario, art: Option<&DtArt>, cam: &Cam, overview: Option<&Texture2D>, shown: [bool; 4]) {
-    let Some(vis) = cam.visible(s.width(), s.height()) else { return };
-    let [terrain, objects, buildings, armies] = shown;
-    if terrain {
-        draw_terrain(s, art, cam, vis, overview);
-    }
-    // Sprites stand on their cell and reach up to ~10 cells above it.
-    let (below, side) = (12, 10);
-    let reach = CellRect { x0: vis.x0 - side, y0: vis.y0, x1: vis.x1 + side, y1: vis.y1 + below };
-    let far = cam.zoom < 0.3;
+/// The list of the map's items in view (`DrawList`), in painter's order, made from the scenario `s`.
+fn list_items(s: &Scenario, reach: CellRect, far: bool, [objects, buildings, armies]: [bool; 3]) -> Vec<(f32, Item)> {
     let mut items: Vec<(f32, Item)> = Vec::new();
     if objects && (!far || s.objects.len() < 20_000) {
         for (i, o) in s.objects.iter().enumerate() {
@@ -305,9 +345,31 @@ pub fn draw_map_layers(s: &Scenario, art: Option<&DtArt>, cam: &Cam, overview: O
         }
     }
     items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    items
+}
+
+/// The map: terrain, then objects, buildings and armies in painter's order.
+/// [`draw_map`] with the layers that show: terrain, objects, buildings and armies (`shown`, in that order;
+/// a hidden layer is not drawn, the studio's eye in the Слои tab). `items` is the map's item generation
+/// (`Good::items`): the item list is made again only when it, the view's reach or the layers change.
+pub fn draw_map_layers(s: &Scenario, items: u64, art: Option<&DtArt>, cam: &Cam, overview: Option<&Texture2D>, shown: [bool; 4], list: &mut DrawList) {
+    let Some(vis) = cam.visible(s.width(), s.height()) else { return };
+    let [terrain, objects, buildings, armies] = shown;
+    if terrain {
+        draw_terrain(s, art, cam, vis, overview);
+    }
+    // Sprites stand on their cell and reach up to ~10 cells above it.
+    let (below, side) = (12, 10);
+    let reach = CellRect { x0: vis.x0 - side, y0: vis.y0, x1: vis.x1 + side, y1: vis.y1 + below };
+    let far = cam.zoom < 0.3;
+    let key: ListKey = (items, reach, far, [objects, buildings, armies]);
+    if list.key != Some(key) {
+        list.items = list_items(s, reach, far, [objects, buildings, armies]);
+        list.key = Some(key);
+    }
     let atlas = art.and_then(|a| a.map_atlas());
     let unit = cam.cell_size().x;
-    for (_, it) in &items {
+    for (_, it) in &list.items {
         match it {
             Item::Object(i) => {
                 let o = &s.objects[*i];
@@ -315,6 +377,10 @@ pub fn draw_map_layers(s: &Scenario, art: Option<&DtArt>, cam: &Cam, overview: O
                 match atlas.and_then(|at| Some((at, at.decoration(o.class, o.sprite)?))) {
                     Some((at, r)) => {
                         let (w, h) = (r.rect.w * cam.zoom, r.rect.h * cam.zoom);
+                        // A sprite under about 2 px on the screen (far out) is a speck: its quad is not drawn.
+                        if w.max(h) < 2.0 {
+                            continue;
+                        }
                         draw_texture_ex(&at.texture, base.x - w / 2.0, base.y - h, WHITE, DrawTextureParams { dest_size: Some(vec2(w, h)), source: Some(r.rect), ..Default::default() });
                     }
                     None => placeholder_object(o.class, o.sprite, base, unit),
@@ -340,6 +406,57 @@ pub fn draw_map_layers(s: &Scenario, art: Option<&DtArt>, cam: &Cam, overview: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patched_texels_equal_a_full_rebuild() {
+        // Terrain codes of a 40x25 map, then a few cells changed: the patch gives the texels of the change.
+        let mut terrain: Vec<u8> = (0..1000u32).map(|i| (i * 7 % 16) as u8).collect();
+        let mut codes = terrain.clone();
+        let mut rgba = texels_of(&terrain);
+        assert!(!patch_texels(&mut codes, &mut rgba, &terrain), "no change, nothing to patch");
+        for (i, c) in [(0usize, 3u8), (999, 9), (500, 0), (37, 15)] {
+            terrain[i] = c;
+        }
+        assert!(patch_texels(&mut codes, &mut rgba, &terrain));
+        assert_eq!(rgba, texels_of(&terrain));
+        assert_eq!(codes, terrain);
+    }
+
+    /// Timing of the CPU part of a terrain texture update on a 200x200 map (run with `--ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn overview_texel_timing_200x200() {
+        let mut terrain: Vec<u8> = (0..200u32 * 200).map(|i| (i * 7 % 16) as u8).collect();
+        let mut codes = terrain.clone();
+        let mut rgba = texels_of(&terrain);
+        let t = std::time::Instant::now();
+        for _ in 0..1000 {
+            let _ = texels_of(&terrain);
+        }
+        eprintln!("full texels 200x200: {:.3} ms per rebuild", t.elapsed().as_secs_f64() * 1000.0 / 1000.0);
+        let t = std::time::Instant::now();
+        for k in 0..1000usize {
+            let n = terrain.len();
+            terrain[(k * 37) % n] ^= 1;
+            patch_texels(&mut codes, &mut rgba, &terrain);
+        }
+        eprintln!("patch 1 changed cell, 200x200: {:.4} ms per frame", t.elapsed().as_secs_f64() * 1000.0 / 1000.0);
+    }
+
+    /// Timing of the item list (the walk and the sort) on a map with 17k objects (run with `--ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn list_items_timing_17k_objects() {
+        use razdor::dt::dtm::MapObject;
+        let s = Scenario { objects: (0..17_000u32).map(|i| MapObject { x: (i * 7 % 300) as u16, y: (i * 13 % 300) as u16, sprite: 1, class: 9 }).collect(), ..Default::default() };
+        let reach = CellRect { x0: 0, y0: 0, x1: 300, y1: 300 };
+        let t = std::time::Instant::now();
+        let mut n = 0;
+        for _ in 0..100 {
+            n += list_items(&s, reach, true, [true, true, true]).len();
+        }
+        eprintln!("list_items, 17k objects, far: {:.3} ms per call ({n})", t.elapsed().as_secs_f64() * 1000.0 / 100.0);
+    }
 
     #[test]
     fn camera_maps_cells_and_screen() {

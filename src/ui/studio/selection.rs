@@ -119,6 +119,7 @@ pub fn copy(ws: &mut Workspace, maps: &MapView, canvas: &mut Canvas, set: &layer
             log.push(trf!("Copied {n} cells", n = sel.count()));
             canvas.clip_origin = origin_of(&sel);
             canvas.clip = Some(clip);
+            canvas.stamp = false;
             canvas.paste = false;
             canvas.float = false;
         }
@@ -138,6 +139,7 @@ pub fn cut(ws: &mut Workspace, maps: &mut MapView, canvas: &mut Canvas, set: &la
         Ok(clip) => {
             canvas.clip_origin = origin_of(&sel);
             canvas.clip = Some(clip);
+            canvas.stamp = false;
             canvas.paste = false;
             canvas.float = false;
             clear_repaint(ws, maps, &map, &sel, &target);
@@ -180,6 +182,14 @@ fn clear_repaint(ws: &mut Workspace, maps: &mut MapView, map: &str, sel: &Mask, 
     }
 }
 
+/// Whether painting `code` on `cells` of map `map` changes at least one cell of its terrain (cells off
+/// the map change nothing).
+pub fn changes_any(ws: &mut Workspace, map: &str, cells: &[(i64, i64)], code: u8) -> bool {
+    let Ok(i) = ws.open_terrain(map) else { return false };
+    let t = &ws.terrains[i].terrain;
+    cells.iter().any(|&(x, y)| x >= 0 && y >= 0 && x < i64::from(t.width) && y < i64::from(t.height) && t.cells[(y as u32 * t.width + x as u32) as usize] != code)
+}
+
 /// Repaints the given cells of the map shown with the terrain the workspace holds for them.
 pub fn repaint_terrain(ws: &mut Workspace, maps: &mut MapView, map: &str, cells: &[(i64, i64)]) {
     let Ok(i) = ws.open_terrain(map) else { return };
@@ -211,12 +221,22 @@ pub fn arm_paste(canvas: &mut Canvas, log: &mut Vec<String>) {
 pub fn commit(ws: &mut Workspace, maps: &mut MapView, canvas: &mut Canvas, set: &layers::Set, at: (i64, i64), log: &mut Vec<String>) -> bool {
     let (Some(map), Some(clip)) = (maps.map.clone(), canvas.clip.clone()) else { return false };
     let mut target = target_of(set);
-    if canvas.tool == Tool::Stamp {
+    // Only a stamp (armed from the Stamps dock) is limited to the selection by the Stamp tool.
+    let limited = canvas.tool == Tool::Stamp && canvas.stamp;
+    if limited {
         target.within = within(canvas).cloned();
     }
+    // The cells of the clip that the selection leaves out (they are not pasted).
+    let left_out = match target.within.as_ref() {
+        Some(m) if limited => cells_outside(clip.w, clip.h, at, m),
+        _ => 0,
+    };
     match region::paste_to(ws, &map, &clip, at, &target) {
         Ok(n) => {
             log.push(trf!("Pasted {n} objects", n = n));
+            if left_out > 0 {
+                log.push(trf!("{n} cells outside the selection were not pasted", n = left_out));
+            }
             let cells: Vec<(i64, i64)> = (0..clip.h).flat_map(|y| (0..clip.w).map(move |x| (i64::from(x), i64::from(y)))).map(|(x, y)| (at.0 + x, at.1 + y)).collect();
             repaint_terrain(ws, maps, &map, &cells);
             true
@@ -226,6 +246,11 @@ pub fn commit(ws: &mut Workspace, maps: &mut MapView, canvas: &mut Canvas, set: 
             false
         }
     }
+}
+
+/// How many cells of a `w` x `h` clip pasted at `at` lie outside the mask `within`.
+fn cells_outside(w: u32, h: u32, at: (i64, i64), within: &Mask) -> usize {
+    (0..h).flat_map(|y| (0..w).map(move |x| (i64::from(x), i64::from(y)))).filter(|&(x, y)| !within.get(at.0 + x, at.1 + y)).count()
 }
 
 /// Commits the floating paste at `at`, if one is floating: a click or Enter. A floating paste ends
@@ -438,6 +463,7 @@ pub fn apply_snapshot(ws: &mut Workspace, maps: &mut MapView, canvas: &mut Canva
                     Ok(clip) => {
                         canvas.clip_origin = origin_of(&sel);
                         canvas.clip = Some(clip);
+                        canvas.stamp = false;
                         canvas.paste = true;
                         canvas.float = true;
                         canvas.snap_hover.get_or_insert((cx + 14, cy + 2));
@@ -456,6 +482,15 @@ pub fn apply_snapshot(ws: &mut Workspace, maps: &mut MapView, canvas: &mut Canva
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stamp_counts_the_cells_the_selection_leaves_out() {
+        // Everything selected: nothing is left out. Nothing selected: the whole 3x2 clip is.
+        assert_eq!(cells_outside(3, 2, (4, 4), &Mask::all(10, 10)), 0);
+        assert_eq!(cells_outside(3, 2, (4, 4), &Mask::empty(10, 10)), 6);
+        // A clip at the map's edge: the cells off the map are outside the selection too.
+        assert_eq!(cells_outside(3, 2, (9, 9), &Mask::all(10, 10)), 5);
+    }
 
     #[test]
     fn shift_and_alt_override_the_bar_mode_only_while_selecting() {

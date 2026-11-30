@@ -240,22 +240,28 @@ fn object_fragment(kind: &str, cell: (i64, i64), sprite: Option<u8>) -> String {
 
 /// A hill of `size` at `centre`: the massif on that cell (hills, mountains or stones) it replaces
 /// goes (one per cell and slot, as the original keeps them), then the hill with sprite `10 × size`.
-pub fn hill_edits(file: &str, text: &str, centre: (i64, i64), size: u32) -> Vec<Edit> {
-    let rows = object_rows(text);
+pub fn hill_edits(file: &str, rows: &[ObjectRow], centre: (i64, i64), size: u32) -> Vec<Edit> {
     let removals = rows.iter().filter(|r| is_massif(&r.kind) && r.cell == centre).map(|r| r.index).collect();
     let sprite = u8::try_from(10 * size.min(25)).unwrap_or(250);
     finish(file, removals, vec![object_fragment("hills", centre, Some(sprite))])
 }
 
 /// The hills whose footprint covers `cell` go (DT §11: every one; the search reaches 8 cells).
-pub fn hill_erase_edits(file: &str, text: &str, cell: (i64, i64)) -> Vec<Edit> {
-    let removals = object_rows(text)
+pub fn hill_erase_edits(file: &str, rows: &[ObjectRow], cell: (i64, i64)) -> Vec<Edit> {
+    hills_erase_edits(file, rows, &[cell])
+}
+
+/// The hills whose footprint covers one of `cells` go (an eraser stroke): each hill once, however many
+/// of its cells the stroke covers, and the removals in one descending list (so every index is still
+/// right when its table is removed).
+pub fn hills_erase_edits(file: &str, rows: &[ObjectRow], cells: &[(i64, i64)]) -> Vec<Edit> {
+    let removals = rows
         .iter()
         .filter(|r| r.kind == "hills")
         .filter(|r| {
             let k = r.massif_size();
             let (x, y) = r.cell;
-            cell.0 <= x && cell.0 > x - k && cell.1 <= y && cell.1 > y - k
+            cells.iter().any(|cell| cell.0 <= x && cell.0 > x - k && cell.1 <= y && cell.1 > y - k)
         })
         .map(|r| r.index)
         .collect();
@@ -266,8 +272,7 @@ pub fn hill_erase_edits(file: &str, text: &str, cell: (i64, i64)) -> Vec<Edit> {
 /// each cell. With tree replacement on and a brush above 1, only the cells with a plant the choice
 /// replaces are re-rolled, and the others are left alone; otherwise the cell's plants go and the
 /// new one takes its place (the second object slot, as the original).
-pub fn forest_edits(file: &str, text: &str, cells: &[(i64, i64)], forest: Forest, replace: bool, size: u32) -> Vec<Edit> {
-    let rows = object_rows(text);
+pub fn forest_edits(file: &str, rows: &[ObjectRow], cells: &[(i64, i64)], forest: Forest, replace: bool, size: u32) -> Vec<Edit> {
     let replacing = replace && size >= 2;
     let mut removals = Vec::new();
     let mut inserts = Vec::new();
@@ -289,8 +294,7 @@ pub fn forest_edits(file: &str, text: &str, cells: &[(i64, i64)], forest: Forest
 }
 
 /// Removes the plants on `cells` (DT's delete on the forests page: the cell's forest object).
-pub fn plant_erase_edits(file: &str, text: &str, cells: &[(i64, i64)]) -> Vec<Edit> {
-    let rows = object_rows(text);
+pub fn plant_erase_edits(file: &str, rows: &[ObjectRow], cells: &[(i64, i64)]) -> Vec<Edit> {
     let set: BTreeSet<(i64, i64)> = cells.iter().copied().collect();
     let removals = rows.iter().filter(|r| is_plant(&r.kind) && set.contains(&r.cell)).map(|r| r.index).collect();
     finish(file, removals, Vec::new())
@@ -298,9 +302,9 @@ pub fn plant_erase_edits(file: &str, text: &str, cells: &[(i64, i64)]) -> Vec<Ed
 
 /// Burn (§15), the trees: each live tree becomes a dead one of the families 8 and 9 (sprites
 /// 96 to 119). Thickets and the hills are kept (the studio has no scorched massif art to pick).
-pub fn burn_tree_edits(file: &str, text: &str) -> Vec<Edit> {
+pub fn burn_tree_edits(file: &str, rows: &[ObjectRow]) -> Vec<Edit> {
     let mut out = Vec::new();
-    for r in object_rows(text).into_iter().filter(|r| r.kind == "trees") {
+    for r in rows.iter().filter(|r| r.kind == "trees") {
         let at = Locator { file: file.to_string(), kind: Kind::Object, id: None, index: r.index };
         let family = 12 * i64::from(variant_at(r.cell.1, r.cell.0) % 2);
         let sprite = 96 + family + i64::from(variant_at(r.cell.0, r.cell.1));
@@ -361,9 +365,9 @@ pub fn rect_cells(a: (i32, i32), b: (i32, i32), width: u32, height: u32) -> Vec<
 
 /// Whether a building of `size` at `anchor` covers a mountain (a `mountains` object's footprint,
 /// DT's class 5). Rocks and thickets are not tested, as the original does not test them.
-pub fn covers_mountains(text: &str, anchor: (i64, i64), size: (u32, u32)) -> bool {
+pub fn covers_mountains(rows: &[ObjectRow], anchor: (i64, i64), size: (u32, u32)) -> bool {
     let building: BTreeSet<(i32, i32)> = footprint_cells((anchor.0 as i32, anchor.1 as i32), (size.0.max(1) as i32, size.1.max(1) as i32)).collect();
-    object_rows(text).iter().filter(|r| r.kind == "mountains").any(|r| {
+    rows.iter().filter(|r| r.kind == "mountains").any(|r| {
         let k = r.massif_size() as i32;
         let (x, y) = (r.cell.0 as i32, r.cell.1 as i32);
         (y - k + 1..=y).any(|yy| (x - k + 1..=x).any(|xx| building.contains(&(xx, yy))))
@@ -383,18 +387,16 @@ pub fn building_erase_ids(buildings: &[BuildingFootprint], cell: (i32, i32)) -> 
         .collect()
 }
 
-/// Applies a tool's edits as one undo step: the map file's edits (in order) and the terrain cells
-/// (`x`, `y`, code), on `map`. A failure puts the document back as it was and says why.
+/// Applies a tool's edits as one undo step: the map file's edits (in order, as one batch through the
+/// table spans) and the terrain cells (`x`, `y`, code), on `map`. A failure puts the document back as
+/// it was and says why.
 pub fn commit(ws: &mut Workspace, label: &str, map: &str, edits: Vec<Edit>, cells: Vec<(i64, i64, u8)>) -> Result<(), String> {
     ws.begin_group();
     let result = (|| -> Result<(), String> {
         if !cells.is_empty() {
             ws.paint_codes(map, cells)?;
         }
-        for edit in edits {
-            ws.apply(edit)?;
-        }
-        Ok(())
+        ws.apply_all(label, edits)
     })();
     match result {
         Ok(()) => {
@@ -476,7 +478,7 @@ mod tests {
 
     #[test]
     fn a_hill_replaces_the_massif_on_its_cell_and_takes_the_brush_size() {
-        let edits = hill_edits("maps/x/map.toml", MAP, (5, 5), 3);
+        let edits = hill_edits("maps/x/map.toml", &object_rows(MAP), (5, 5), 3);
         // The hill on (5, 5) goes (index 0), then the new hill with sprite 30 is inserted.
         assert!(matches!(&edits[0], Edit::Remove { at } if at.index == 0));
         let Edit::Insert { fragment, .. } = &edits[1] else { panic!("an insert") };
@@ -487,29 +489,29 @@ mod tests {
     #[test]
     fn hill_erase_takes_every_hill_whose_footprint_covers_the_cell() {
         // The 2x2 hill ends at (5, 5): it covers (4..=5, 4..=5).
-        let edits = hill_erase_edits("maps/x/map.toml", MAP, (4, 4));
+        let edits = hill_erase_edits("maps/x/map.toml", &object_rows(MAP), (4, 4));
         assert_eq!(edits.len(), 1);
         assert!(matches!(&edits[0], Edit::Remove { at } if at.index == 0 && at.kind == Kind::Object));
-        assert!(hill_erase_edits("maps/x/map.toml", MAP, (6, 6)).is_empty(), "a tree is not a hill");
+        assert!(hill_erase_edits("maps/x/map.toml", &object_rows(MAP), (6, 6)).is_empty(), "a tree is not a hill");
     }
 
     #[test]
     fn forests_paint_one_plant_per_cell_and_replace_only_what_they_replace() {
         let cells = [(6, 6), (7, 6)];
         // Not replacing: the thicket and the tree on (6, 6) go, the new plant goes in.
-        let all = forest_edits("f", MAP, &cells, Forest::Family(2), false, 2);
+        let all = forest_edits("f", &object_rows(MAP), &cells, Forest::Family(2), false, 2);
         let removed: Vec<usize> = all.iter().filter_map(|e| if let Edit::Remove { at } = e { Some(at.index) } else { None }).collect();
         assert_eq!(removed, vec![2, 1], "descending, both plants of (6, 6)");
         // Replacing: only the cells with a tree or a thicket the family replaces are re-rolled.
-        let rep = forest_edits("f", MAP, &cells, Forest::Family(2), true, 2);
+        let rep = forest_edits("f", &object_rows(MAP), &cells, Forest::Family(2), true, 2);
         let inserts = rep.iter().filter(|e| matches!(e, Edit::Insert { .. })).count();
         assert_eq!(inserts, 1, "(7, 6) has no plant to replace");
         // A thicket replaces only a thicket.
-        let thicket = forest_edits("f", MAP, &cells, Forest::Thicket, true, 3);
+        let thicket = forest_edits("f", &object_rows(MAP), &cells, Forest::Thicket, true, 3);
         assert!(thicket.iter().any(|e| matches!(e, Edit::Remove { at } if at.index == 2)));
         assert!(!thicket.iter().any(|e| matches!(e, Edit::Remove { at } if at.index == 1)), "a tree stays");
         // At size 1 replacement does not apply.
-        let one = forest_edits("f", MAP, &[(7, 6)], Forest::Family(2), true, 1);
+        let one = forest_edits("f", &object_rows(MAP), &[(7, 6)], Forest::Family(2), true, 1);
         assert_eq!(one.len(), 1, "a single tree is placed on an empty cell");
     }
 
@@ -526,7 +528,7 @@ mod tests {
 
     #[test]
     fn burning_turns_trees_dead_and_scorches_the_ground_above_water() {
-        let edits = burn_tree_edits("f", MAP);
+        let edits = burn_tree_edits("f", &object_rows(MAP));
         assert_eq!(edits.len(), 2, "one tree, two values");
         assert!(matches!(&edits[1], Edit::SetValue { key, .. } if key == "sprite"));
         // Codes: 0..=3 water and lava stay; 4..=12 and 14, 15 scorch; 13 is already scorched.
@@ -559,9 +561,9 @@ mod tests {
     fn a_building_on_a_mountain_is_flagged_and_one_beside_it_is_not() {
         let text = "[[object]]\nkind = \"mountains\"\ncell = [8, 8]\nsprite = 20\n";
         // The mountain covers (7..=8, 7..=8).
-        assert!(covers_mountains(text, (9, 9), (2, 2)), "the building's footprint reaches (8, 8)");
-        assert!(!covers_mountains(text, (12, 12), (2, 2)));
-        assert!(!covers_mountains(MAP, (9, 9), (2, 2)), "hills are not mountains");
+        assert!(covers_mountains(&object_rows(text), (9, 9), (2, 2)), "the building's footprint reaches (8, 8)");
+        assert!(!covers_mountains(&object_rows(text), (12, 12), (2, 2)));
+        assert!(!covers_mountains(&object_rows(MAP), (9, 9), (2, 2)), "hills are not mountains");
     }
 
     #[test]

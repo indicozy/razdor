@@ -20,7 +20,8 @@ use super::check::check;
 use super::content::{ItemSpec, UnitSpec};
 use super::diag::Report;
 use super::load::{Located, Package};
-use super::map::{parse_date, ArmySpec, BuildingSpec, MapFile, TroopSpec, Victory};
+use super::map::{parse_date, ArmySpec, BuildingSpec, MapFile, ObjectSpec, TroopSpec, Victory};
+use serde::Deserialize;
 use super::refs::{DtKind, Ref};
 use super::terrain::{self, Palette};
 use crate::dt::data::{ArtefactDef, UnitDef};
@@ -60,6 +61,20 @@ pub struct Compiled {
     pub pictures: Vec<(u32, usize)>,
     /// The ids of this map's armies and buildings, and of the package's units and items, by name.
     pub names: MapNames,
+    /// The map file's text and where its `[[object]]` rows are in `scenario.objects` (see [`ObjectOrder`]).
+    pub objects: ObjectOrder,
+}
+
+/// The `[[object]]` rows of a compiled map: the text they were compiled from (studio only, see
+/// [`keep_object_text`]), the index of each row
+/// (file order) in `scenario.objects`, and whether the objects are sorted (a hand-written package's
+/// are, an imported one keeps the file order). The studio's canvas edits follow this order to change
+/// the scenario's objects as a new compile would (`studio::objects`).
+#[derive(Clone, Debug)]
+pub struct ObjectOrder {
+    pub text: String,
+    pub rows: Vec<usize>,
+    pub sorted: bool,
 }
 
 /// The base game a package builds on: its unit and item definitions, and the picture frame of a
@@ -145,7 +160,8 @@ fn compile_map(pkg: &Package, base: &Base, lang: &str, map_id: &str) -> Result<C
 
     let map = pkg.maps.get(map_id).ok_or_else(|| one_error(format!("no map `{map_id}` in the package: its maps are {}", list(pkg.maps.keys()))))?;
     let spec = map.spec.as_ref().ok_or_else(|| one_error(format!("maps/{map_id}/map.toml does not parse")))?;
-    let scenario = scenario_of(pkg, &units, &texts, &map.file, map_id, spec)?;
+    let (scenario, rows) = scenario_of(pkg, &units, &texts, &map.file, map_id, spec)?;
+    let sorted = pkg.manifest.as_ref().and_then(|m| m.imported_from.as_deref()).is_none();
     // The ids a trigger's name resolves to: the map's armies and buildings in file order (the
     // scenario's ids: army `i + 1`, building `i + 1`), the package's own units and items.
     let names = MapNames {
@@ -155,7 +171,16 @@ fn compile_map(pkg: &Package, base: &Base, lang: &str, map_id: &str) -> Result<C
         buildings: spec.building.iter().enumerate().map(|(i, b)| (b.get_ref().id.clone(), (i + 1) as u16)).collect(),
         battles: spec.army.iter().enumerate().filter_map(|(i, a)| a.get_ref().battle.as_ref().map(|r| ((i + 1) as u8, r.clone()))).collect(),
     };
-    Ok(Compiled { scenario, units: out_units, items: out_items, pictures, names })
+    // The text is left out: only the studio reads it (see `keep_object_text`).
+    Ok(Compiled { scenario, units: out_units, items: out_items, pictures, names, objects: ObjectOrder { text: String::new(), rows, sorted } })
+}
+
+/// Puts the text of map `map_id`'s file into `compiled.objects.text`: the studio's canvas edits
+/// compare and follow it. A compile leaves it out (the game does not need a copy of the map file).
+pub fn keep_object_text(pkg: &Package, compiled: &mut Compiled, map_id: &str) {
+    if let Some(map) = pkg.maps.get(map_id) {
+        compiled.objects.text = pkg.files.get(&map.file).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    }
 }
 
 /// The names of one compiled map's ids: what a package's triggers and dialogs refer to, resolved
@@ -855,7 +880,8 @@ fn ext_recruit_slots(file: &str, key: &str, value: &toml::Value) -> Result<[Recr
 }
 
 /// The scenario of one map of the package.
-fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &str, map_id: &str, m: &MapFile) -> Result<Scenario, Report> {
+/// The scenario of a map, and the index in its objects of each `[[object]]` row (see [`ObjectOrder`]).
+fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &str, map_id: &str, m: &MapFile) -> Result<(Scenario, Vec<usize>), Report> {
     let mut r = Report::default();
     let palette = match Palette::with_overrides(&m.terrain_palette) {
         Ok(p) => p,
@@ -892,33 +918,12 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
 
     let mut objects: Vec<MapObject> = Vec::new();
     for o in &m.object {
-        let o = o.get_ref();
-        let (class, default_sprite) = match &o.kind {
-            Some(kind) => {
-                let (_, class, sprite) = *OBJECT_KINDS.iter().find(|k| k.0 == kind).ok_or_else(|| one_error(format!("{file}: object kind `{kind}`")))?;
-                (class, Some(sprite))
-            }
-            None => {
-                // A raw object: only the dt class travels, in `object.ext.dtm`.
-                let ext = o.ext.as_ref().ok_or_else(|| one_error(format!("{file}: object at ({}, {}): a raw object needs `object.ext.dtm` (class)", o.cell[0], o.cell[1])))?;
-                let table = ext.get("dtm").ok_or_else(|| one_error(format!("{file}: object at ({}, {}): `object.ext.dtm` is missing its `dtm` table", o.cell[0], o.cell[1])))?;
-                let table = table.as_table().ok_or_else(|| one_error(format!("{file}: object at ({}, {}): `object.ext.dtm` is not a table", o.cell[0], o.cell[1])))?;
-                if table.len() != 1 || !table.contains_key("class") {
-                    let other = table.keys().find(|k| *k != "class").map(|k| k.as_str()).unwrap_or("?");
-                    return Err(one_error(format!("{file}: object at ({}, {}): unknown or missing ext.dtm field `{other}`", o.cell[0], o.cell[1])));
-                }
-                let class = ext_int(file, "class", table.get("class").unwrap(), 0, 255)? as u8;
-                (class, None)
-            }
-        };
-        let sprite = o.sprite.or(default_sprite).ok_or_else(|| one_error(format!("{file}: object at ({}, {}): a raw object needs a sprite", o.cell[0], o.cell[1])))?;
-        objects.push(MapObject { x: o.cell[0] as u16, y: o.cell[1] as u16, sprite, class });
+        objects.push(object_of(file, o.get_ref())?);
     }
     // A hand-written package's objects are sorted as the engine sorts them; an imported package
     // keeps the `[[object]]` file order (the importer writes them in scenario order).
-    if pkg.manifest.as_ref().and_then(|m| m.imported_from.as_deref()).is_none() {
-        objects.sort_by_key(|o| (o.y, o.x));
-    }
+    let sorted = pkg.manifest.as_ref().and_then(|m| m.imported_from.as_deref()).is_none();
+    let (objects, rows) = order_objects(objects, sorted);
 
     let mut buildings: Vec<Building> = Vec::new();
     for (i, b) in m.building.iter().enumerate() {
@@ -1149,7 +1154,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         r.error(file, None, format!("{} named characters: a scenario holds {NAMED_LIMIT}", named.len()));
         return Err(r);
     }
-    Ok(Scenario {
+    let scenario = Scenario {
         header,
         terrain: terrain.cells,
         objects,
@@ -1166,7 +1171,59 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         next_map,
         named_characters: named,
         scenario_picture: None,
-    })
+    };
+    Ok((scenario, rows))
+}
+
+/// One `[[object]]` row as the scenario holds it.
+pub fn object_of(file: &str, o: &ObjectSpec) -> Result<MapObject, Report> {
+    let (class, default_sprite) = match &o.kind {
+        Some(kind) => {
+            let (_, class, sprite) = *OBJECT_KINDS.iter().find(|k| k.0 == kind).ok_or_else(|| one_error(format!("{file}: object kind `{kind}`")))?;
+            (class, Some(sprite))
+        }
+        None => {
+            // A raw object: only the dt class travels, in `object.ext.dtm`.
+            let ext = o.ext.as_ref().ok_or_else(|| one_error(format!("{file}: object at ({}, {}): a raw object needs `object.ext.dtm` (class)", o.cell[0], o.cell[1])))?;
+            let table = ext.get("dtm").ok_or_else(|| one_error(format!("{file}: object at ({}, {}): `object.ext.dtm` is missing its `dtm` table", o.cell[0], o.cell[1])))?;
+            let table = table.as_table().ok_or_else(|| one_error(format!("{file}: object at ({}, {}): `object.ext.dtm` is not a table", o.cell[0], o.cell[1])))?;
+            if table.len() != 1 || !table.contains_key("class") {
+                let other = table.keys().find(|k| *k != "class").map(|k| k.as_str()).unwrap_or("?");
+                return Err(one_error(format!("{file}: object at ({}, {}): unknown or missing ext.dtm field `{other}`", o.cell[0], o.cell[1])));
+            }
+            let class = ext_int(file, "class", table.get("class").unwrap(), 0, 255)? as u8;
+            (class, None)
+        }
+    };
+    let sprite = o.sprite.or(default_sprite).ok_or_else(|| one_error(format!("{file}: object at ({}, {}): a raw object needs a sprite", o.cell[0], o.cell[1])))?;
+    Ok(MapObject { x: o.cell[0] as u16, y: o.cell[1] as u16, sprite, class })
+}
+
+/// The objects in the scenario's order, and the index in that order of each object in file order:
+/// a stable sort by cell (row, then column) when `sort`, else the file order.
+pub fn order_objects(objects: Vec<MapObject>, sort: bool) -> (Vec<MapObject>, Vec<usize>) {
+    let mut order: Vec<usize> = (0..objects.len()).collect();
+    if sort {
+        order.sort_by_key(|&i| (objects[i].y, objects[i].x));
+    }
+    let mut rows = vec![0; objects.len()];
+    for (pos, &row) in order.iter().enumerate() {
+        rows[row] = pos;
+    }
+    (order.into_iter().map(|i| objects[i]).collect(), rows)
+}
+
+/// The `[[object]]` tables of a fragment of a map file (the text an insert adds), as scenario
+/// objects in file order. An error when the fragment holds anything but `[[object]]` tables.
+pub fn objects_of_fragment(file: &str, fragment: &str) -> Result<Vec<MapObject>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fragment {
+        #[serde(default)]
+        object: Vec<ObjectSpec>,
+    }
+    let f: Fragment = toml::from_str(fragment).map_err(|e| e.to_string())?;
+    f.object.iter().map(|o| object_of(file, o).map_err(|_| "an object the compile refuses".to_string())).collect()
 }
 
 #[cfg(test)]

@@ -3,11 +3,14 @@
 //! layers, the minimap and the stamps. egui over the game's own window (`egui-macroquad`),
 //! docked with `egui_dock`. The model is `razdor::studio`.
 //!
-//! Timing. A change asks for a rebuild of the package after 300 ms without another change (the
-//! debounce); a run of typing in the Script is one undo step after the same pause. The rebuild
-//! runs on the studio's build thread (`razdor::studio::worker`): the window keeps its last good
-//! state until the result comes, and a result older than the one applied is dropped. Outside
-//! changes settle for 250 ms before they are read.
+//! Timing. A typed change in the Script asks for a rebuild of the package after 300 ms without
+//! another keystroke (the debounce); a run of typing is one undo step after the same pause. A
+//! canvas edit (a placed object, a painted stroke, a cut, paste or delete, undo and redo) asks at
+//! once. The rebuild runs on the studio's build thread (`razdor::studio::worker`) in two stages:
+//! the package and the shown map come first (the canvas redraws), the checks and the story walk
+//! follow (the Problems and the unreached cells). The window keeps its last good state until a
+//! stage comes, and a stage older than the one applied is dropped. Outside changes settle for
+//! 250 ms before they are read.
 //!
 //! Desktop only: the whole module is compiled out of Android and iOS (see `ui/mod.rs`).
 
@@ -22,7 +25,7 @@ mod settings;
 mod theme;
 mod workspaces;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,9 +42,9 @@ use razdor::dt::install::DtInstall;
 use razdor::i18n::{n_, tr};
 use razdor::pack::diag::{Diagnostic, Severity};
 use razdor::pack::load::{line_of, Package};
-use razdor::studio::build::Job;
+use razdor::studio::build::{Job, MapSpans};
 use razdor::studio::map::{choose_map, map_of_file, marks, selection_of, targets, MapView, Selection};
-use razdor::studio::worker::Worker;
+use razdor::studio::worker::{Done, Gate, Worker};
 use razdor::studio::{is_text, unified, Installed, Reconcile, Workspace};
 use razdor::trf;
 
@@ -58,8 +61,7 @@ pub const DEFAULT_PACKAGE: &str = "examples/packs/hello-story";
 const ERROR_RED: Color32 = Color32::from_rgb(0xe0, 0x5a, 0x5a);
 const WARNING_AMBER: Color32 = Color32::from_rgb(0xe8, 0xb0, 0x4f);
 
-/// Quiet time after a change before the package is rebuilt, and after a keystroke before its
-/// undo step is recorded.
+/// Quiet time after a keystroke before the package is rebuilt, and before its undo step is recorded.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Quiet time after an outside change before the file is read.
 const SETTLE: Duration = Duration::from_millis(250);
@@ -186,10 +188,15 @@ pub struct StudioScreen {
     installed: bool,
     /// The game's install, shared with the build thread (made at the first frame that has one).
     install: Option<Arc<DtInstall>>,
-    /// The build thread, and the generations: the last asked, the last applied.
+    /// The build thread, and the generations: the last asked, the last applied (per stage).
     worker: Option<Worker>,
     gen: u64,
-    applied: u64,
+    /// The oldest generation whose results still match the window: an optimistic edit (a canvas edit
+    /// shown before its rebuild) makes every job asked before it out of date.
+    edit_gen: u64,
+    applied: Gate,
+    /// The table spans of the shown map's `map.toml`, with the generation of the build they are of.
+    map_spans: Option<(u64, MapSpans)>,
     /// A rebuild is due (a change settled, a map was shown, a file was saved).
     want_build: bool,
     /// The snapshot's build waits for its result before the first frame is drawn.
@@ -216,8 +223,8 @@ pub struct StudioScreen {
     watch: Option<watch::Watch>,
     /// Outside changes seen and not read yet: the path, and when it was seen.
     disk_pending: BTreeMap<String, Instant>,
-    /// A dirty file changed on disk: the question.
-    conflict: Option<Conflict>,
+    /// Dirty files changed on disk: their questions, asked one after another.
+    conflicts: VecDeque<Conflict>,
     /// Leaving with unsaved changes: the prompt is shown.
     exit_prompt: bool,
     /// Tab hides the side panels (the tool strip, the docks but the Map tab): the canvas takes the width.
@@ -268,7 +275,9 @@ impl StudioScreen {
             install: None,
             worker: Some(Worker::start()),
             gen: 0,
-            applied: 0,
+            edit_gen: 0,
+            applied: Gate::default(),
+            map_spans: None,
             want_build: true,
             wait_build: false,
             check_asked: false,
@@ -282,7 +291,7 @@ impl StudioScreen {
             cursor_seen: None,
             watch,
             disk_pending: BTreeMap::new(),
-            conflict: None,
+            conflicts: VecDeque::new(),
             exit_prompt: false,
             side_hidden: false,
             snap_ws: None,
@@ -348,12 +357,23 @@ impl StudioScreen {
         }
     }
 
+    /// A typed change: the rebuild waits for the pause (`DEBOUNCE`).
     fn touch(&mut self) {
         let now = Instant::now();
         self.debounce = Some(now);
         self.burst = Some(now);
         self.want_build = true;
-        self.marks_dirty = true;
+    }
+
+    /// A canvas edit, undo or redo: the rebuild is asked at once (the worker keeps only the newest).
+    /// The edit is shown at once, so the results of the jobs asked so far (older than the next one)
+    /// are not applied: they would show the terrain from before the edit.
+    fn touch_now(&mut self) {
+        let now = Instant::now();
+        self.debounce = None;
+        self.burst = Some(now);
+        self.want_build = true;
+        self.edit_gen = self.gen + 1;
     }
 
     /// Asks for a rebuild now (the save, the map switch, the check).
@@ -374,58 +394,100 @@ impl StudioScreen {
         worker.send(self.gen, job);
     }
 
-    /// Takes the finished rebuilds that are ready.
+    /// Takes the finished stages that are ready.
     fn poll_build(&mut self) {
-        while let Some((gen, result)) = self.worker.as_ref().and_then(Worker::try_recv) {
-            self.apply_build(gen, result);
+        while let Some(done) = self.worker.as_ref().and_then(Worker::try_recv) {
+            self.apply_done(done);
         }
     }
 
-    /// Waits for the build asked last (a snapshot draws the state of the build, not the one before).
+    /// Waits for the build asked last (a snapshot draws the state of the build, not the one before):
+    /// its fast stage, and its slow stage when the fast one was taken.
     fn wait_for_build(&mut self) {
         self.debounce = None;
         self.request_build();
-        loop {
-            let Some((gen, result)) = self.worker.as_ref().and_then(|w| w.recv_timeout(SNAPSHOT_WAIT)) else { break };
-            let reached = gen >= self.gen;
-            self.apply_build(gen, result);
-            if reached {
+        while let Some(done) = self.worker.as_ref().and_then(|w| w.recv_timeout(SNAPSHOT_WAIT)) {
+            if self.apply_done(done) {
                 break;
             }
         }
     }
 
-    /// Applies one finished rebuild, if it is newer than the last one applied.
-    fn apply_build(&mut self, gen: u64, result: Result<razdor::studio::build::Built, String>) {
-        match result {
-            Ok(built) if gen > self.applied => {
-                self.applied = gen;
-                let done = self.ws.install(built);
-                self.apply_installed(done);
-                self.keep_a_map();
-            }
-            Ok(_) => {}
-            Err(e) => self.log.push(e),
+    /// Applies one finished stage. Returns whether it ends the wait for the build asked last (its
+    /// slow stage, or a fast stage that was not taken or failed).
+    fn apply_done(&mut self, done: Done) -> bool {
+        // A result older than the last optimistic edit is out of date: the job of the edit (or a newer
+        // one) brings its own. Not applied, and it does not end the wait for the build asked last.
+        if done_gen(&done) < self.edit_gen {
+            return false;
         }
+        match done {
+            Done::Fast(gen, Ok(fast)) => {
+                let taken = self.apply_fast(gen, *fast);
+                !taken && gen >= self.gen
+            }
+            Done::Fast(gen, Err(e)) => {
+                self.log.push(e);
+                self.finish_check();
+                gen >= self.gen
+            }
+            Done::Slow(gen, slow) => {
+                self.apply_slow(gen, slow);
+                gen >= self.gen
+            }
+        }
+    }
+
+    /// Applies a fast stage if it is newer than the last one. Returns whether it was taken.
+    fn apply_fast(&mut self, gen: u64, fast: razdor::studio::build::Fast) -> bool {
+        if !self.applied.fast_is_newer(gen) {
+            return false;
+        }
+        let installed = self.ws.install_fast(fast);
+        self.applied.set_fast_taken(installed.is_some());
+        self.marks_dirty = true;
+        let Some(mut done) = installed else { return false };
+        if let Some(spans) = done.spans.take() {
+            self.map_spans = Some((gen, spans));
+        }
+        self.apply_installed(done);
+        self.keep_a_map();
+        true
+    }
+
+    /// Applies a slow stage: its problems, and the unreached cells of the shown map. Only when the fast
+    /// stage of its generation was taken.
+    fn apply_slow(&mut self, gen: u64, slow: razdor::studio::build::Slow) {
+        if self.applied.slow_is_newer(gen) {
+            self.ws.install_slow(slow.report);
+            if self.maps.map.is_some() && self.maps.map == slow.map {
+                if let Some(unreached) = slow.unreached {
+                    self.canvas.unreached = unreached;
+                }
+            }
+            self.marks_dirty = true;
+        }
+        self.finish_check();
+    }
+
+    /// The Check button's counts, once its build's checks are in.
+    fn finish_check(&mut self) {
         if self.check_asked {
             self.check_asked = false;
             let errors = self.ws.problems.iter().filter(|d| d.severity == Severity::Error).count();
             let warnings = self.ws.problems.len() - errors;
             self.log.push(trf!("Check: {errors} errors, {warnings} warnings", errors, warnings));
         }
-        self.marks_dirty = true;
     }
 
-    /// The map's compile and walk of an installed rebuild (for the shown map only).
+    /// The map's compile of an installed fast stage (for the shown map only).
     fn apply_installed(&mut self, done: Installed) {
         let Some(map) = done.map else { return };
         if let Some(compiled) = done.compiled {
             self.map_problems = self.maps.install(&map, compiled);
-            self.canvas.moving = None;
-        }
-        if self.maps.map.as_deref() == Some(map.as_str()) {
-            if let Some(unreached) = done.unreached {
-                self.canvas.unreached = unreached;
+            // Only a committed move waits for this compile; a drag in progress goes on.
+            if self.canvas.moving.as_ref().is_some_and(|m| m.serial.is_some()) {
+                self.canvas.moving = None;
             }
         }
     }
@@ -456,7 +518,8 @@ impl StudioScreen {
     }
 
     /// Makes the canvas's marks again when they are due: the shown map's tables, each with the
-    /// diagnostics of its lines (`studio::map::marks`).
+    /// diagnostics of its lines (`studio::map::marks`). The tables come from the last build's spans;
+    /// while an edit is pending (the text is not the build's), the old marks stay until the next build.
     fn refresh_marks(&mut self) {
         if !self.marks_dirty {
             return;
@@ -466,10 +529,13 @@ impl StudioScreen {
             self.canvas.marks.clear();
             return;
         };
+        let Some((gen, cached)) = &self.map_spans else { return };
+        if *gen != self.gen || self.want_build || cached.map != map {
+            return;
+        }
         let file = format!("maps/{map}/map.toml");
         let text = self.ws.text_of(&file).unwrap_or_default();
-        let spans = self.ws.spans(&file).unwrap_or_default();
-        self.canvas.marks = marks(&file, &text, &spans, &self.all_problems());
+        self.canvas.marks = marks(&file, &text, &cached.spans, &self.all_problems());
     }
 
     /// Reads the outside changes the watcher reported, once they settle, and asks the model what
@@ -521,7 +587,14 @@ impl StudioScreen {
                     self.log.push(trf!("{path} changed on disk: reloaded (Ctrl+Z takes the old text back)", path));
                     self.touch();
                 }
-                Reconcile::Asks { path, disk } => self.conflict = Some(Conflict { path, disk, diff: None }),
+                Reconcile::Asks { path, disk } => match self.conflicts.iter_mut().find(|c| c.path == path) {
+                    // The same file again: its question shows the newest disk text.
+                    Some(c) => {
+                        c.disk = disk;
+                        c.diff = None;
+                    }
+                    None => self.conflicts.push_back(Conflict { path, disk, diff: None }),
+                },
             }
         }
     }
@@ -536,8 +609,9 @@ impl StudioScreen {
             self.lay_out(ctx, prefs, zoom_before);
         }
         let mut action = Action::None;
-        // The shortcuts wait while the Settings window captures a key, and while the palette has the keyboard.
-        if !self.settings.capturing() && !self.palette.is_open() {
+        // The shortcuts wait while the Settings window captures a key, while the palette has the keyboard,
+        // and while a question of the studio is open.
+        if !self.settings.capturing() && !self.palette.is_open() && !self.modal_open() {
             if let Some(asked) = self.commands_frame(ctx, prefs) {
                 action = asked;
             }
@@ -560,6 +634,10 @@ impl StudioScreen {
         let key = self.ws_kind.key();
         // The Map workspace's tool strip, a column of its own at the left edge, unless Tab hid it.
         let on_map = self.ws_kind == WsKind::Map;
+        // A gesture does not outlive its workspace: a drag begun on the Map ends when the Map is left.
+        if !on_map {
+            self.canvas.drop_gesture();
+        }
         let show_side = on_map && !self.side_hidden;
         let mut strip_cmd: Option<&'static str> = None;
         if show_side {
@@ -590,6 +668,8 @@ impl StudioScreen {
             open: None,
             focus_map: false,
             changed: false,
+            edited: false,
+            shown_map: false,
         };
         let mut drawer_open = self.drawer_open;
         let mut drawer = self.drawer;
@@ -610,12 +690,18 @@ impl StudioScreen {
             .show_close_buttons(false)
             .show_leaf_close_all_buttons(false)
             .show(ctx, &mut viewer);
-        let (open, focus_map, changed) = (viewer.open.take(), viewer.focus_map, viewer.changed);
+        let (open, focus_map, changed, edited, shown_map) = (viewer.open.take(), viewer.focus_map, viewer.changed, viewer.edited, viewer.shown_map);
         if let Some(id) = strip_cmd {
             self.run_command(id, prefs);
         }
         if changed {
             self.touch();
+        }
+        if edited {
+            self.touch_now();
+        }
+        if shown_map {
+            self.reload();
         }
         if let Some(path) = open {
             self.open_file(&path);
@@ -793,6 +879,7 @@ impl StudioScreen {
             "check" => self.check(),
             "drawer" => self.drawer_open = !self.drawer_open,
             "cancel" => {
+                self.canvas.drop_gesture();
                 self.canvas.paste = false;
                 self.canvas.float = false;
                 // Esc leaves a placement too: the tool goes back to Select.
@@ -807,7 +894,7 @@ impl StudioScreen {
                 if self.ws_kind == WsKind::Map && self.canvas.sel.is_some() {
                     let set = selection::set_of(&self.canvas, &self.maps);
                     if selection::delete(&mut self.ws, &mut self.maps, &mut self.canvas, &set, &mut self.log) {
-                        self.touch();
+                        self.touch_now();
                     }
                 } else {
                     self.delete_selection();
@@ -868,7 +955,7 @@ impl StudioScreen {
                     let at = self.canvas.hover.map_or(self.canvas.clip_origin, |(x, y)| (i64::from(x), i64::from(y)));
                     let set = selection::set_of(&self.canvas, &self.maps);
                     if selection::commit_float(&mut self.ws, &mut self.maps, &mut self.canvas, &set, at, &mut self.log) {
-                        self.touch();
+                        self.touch_now();
                     }
                 }
             }
@@ -894,13 +981,13 @@ impl StudioScreen {
             Clip::Copy => selection::copy(&mut self.ws, &self.maps, &mut self.canvas, &set, &mut self.log),
             Clip::Cut => {
                 if selection::cut(&mut self.ws, &mut self.maps, &mut self.canvas, &set, &mut self.log) {
-                    self.touch();
+                    self.touch_now();
                 }
             }
             Clip::Paste => selection::arm_paste(&mut self.canvas, &mut self.log),
             Clip::PasteInPlace => {
                 if selection::paste_in_place(&mut self.ws, &mut self.maps, &mut self.canvas, &set, &mut self.log) {
-                    self.touch();
+                    self.touch_now();
                 }
             }
         }
@@ -912,10 +999,8 @@ impl StudioScreen {
         self.canvas.tool = tool;
         self.canvas.paste = false;
         self.canvas.float = false;
-        self.canvas.sel_shape = None;
-        self.canvas.lasso.clear();
-        self.canvas.moving = None;
-        self.canvas.paint_last = None;
+        self.canvas.drop_gesture();
+        self.canvas.move_mode = false;
         if tool == Tool::Stamp {
             if self.canvas.clip.is_some() {
                 self.canvas.paste = true;
@@ -925,12 +1010,45 @@ impl StudioScreen {
         }
     }
 
-    /// Delete: removes the canvas selection's contents on the visible unlocked layers.
+    /// Delete: removes the canvas selection's contents on the visible unlocked layers. With no cell
+    /// selection, it removes the picked table of the Map workspace (see [`Self::delete_picked`]).
     fn delete_selection(&mut self) {
+        if self.canvas.sel.is_none() {
+            if self.ws_kind == WsKind::Map {
+                self.delete_picked();
+            }
+            return;
+        }
         let set = selection::set_of(&self.canvas, &self.maps);
         if selection::delete(&mut self.ws, &mut self.maps, &mut self.canvas, &set, &mut self.log) {
             self.selection = None;
-            self.touch();
+            self.touch_now();
+        }
+    }
+
+    /// Removes the picked table of the shown map (a building, an army, a point or a terrain object) as
+    /// one undo step. The hero stays: every map has one. Refused when the table is not the build's (an
+    /// edit since the build moved the indices).
+    fn delete_picked(&mut self) {
+        let Some(sel) = self.selection.clone() else { return };
+        if sel == Selection::Hero {
+            self.log.push(tr("The hero cannot be removed: every map has one").to_string());
+            return;
+        }
+        let Some(map) = self.maps.map.clone() else { return };
+        let file = format!("maps/{map}/map.toml");
+        let pkg = self.ws.package();
+        let Some(spec) = pkg.as_deref().and_then(|p| p.maps.get(&map)).and_then(|m| m.spec.as_ref()) else { return };
+        let Some(at) = razdor::studio::map::locator_now(&self.ws, &file, spec, &sel) else {
+            self.log.push(tr("The map changed since its last build: wait for the build, then delete").to_string());
+            return;
+        };
+        match self.ws.apply(razdor::studio::Edit::Remove { at }) {
+            Ok(()) => {
+                self.selection = None;
+                self.touch_now();
+            }
+            Err(e) => self.log.push(e),
         }
     }
 
@@ -998,7 +1116,7 @@ impl StudioScreen {
         match self.ws.undo() {
             Ok(Some(label)) => {
                 self.log.push(trf!("Undone: {label}", label));
-                self.touch();
+                self.touch_now();
             }
             Ok(None) => {}
             Err(e) => self.log.push(e),
@@ -1009,7 +1127,7 @@ impl StudioScreen {
         match self.ws.redo() {
             Ok(Some(label)) => {
                 self.log.push(trf!("Redone: {label}", label));
-                self.touch();
+                self.touch_now();
             }
             Ok(None) => {}
             Err(e) => self.log.push(e),
@@ -1061,9 +1179,15 @@ impl StudioScreen {
         self.reload();
     }
 
+    /// Whether a question is open that the shortcuts must not get past: the exit prompt, a file changed
+    /// on disk, the Burn question, the stamp prompt.
+    fn modal_open(&self) -> bool {
+        self.exit_prompt || !self.conflicts.is_empty() || self.canvas.burn_asked || self.canvas.stamp_prompt
+    }
+
     /// The question about a file changed on disk: Reload, Keep mine, or the diff first.
     fn conflict_ui(&mut self, ctx: &egui::Context) {
-        let Some(c) = self.conflict.as_mut() else { return };
+        let Some(c) = self.conflicts.front_mut() else { return };
         let mut answer: Option<bool> = None;
         let title = trf!("{path} changed on disk", path = c.path);
         let mine = self.ws.docs.iter().find(|d| d.path == c.path).map(|d| d.text.clone()).unwrap_or_default();
@@ -1094,7 +1218,7 @@ impl StudioScreen {
             }
         });
         let Some(answer) = answer else { return };
-        let Some(c) = self.conflict.take() else { return };
+        let Some(c) = self.conflicts.pop_front() else { return };
         let result = if answer { self.ws.take_disk(&c.path, &c.disk) } else { self.ws.keep_mine(&c.path, &c.disk) };
         match result {
             Ok(()) if answer => {
@@ -1148,7 +1272,7 @@ fn diff_lines(mine: &str, disk: &str) -> Vec<String> {
 /// its line. `None` when the selection has no table in the file.
 pub fn jump_for(ws: &Workspace, pkg: Option<&Package>, path: &str, sel: &Selection) -> Option<Jump> {
     let spec = pkg?.maps.get(map_of_file(path)?)?.spec.as_ref()?;
-    let loc = razdor::studio::map::locator_of(path, spec, sel)?;
+    let loc = razdor::studio::map::locator_now(ws, path, spec, sel)?;
     let text = ws.text_of(path).ok()?;
     let (_, range) = ws.spans(path).ok()?.into_iter().find(|(l, _)| *l == loc)?;
     Some(Jump { line: line_of(&text, range.start), range: Some(range) })
@@ -1271,8 +1395,12 @@ struct Viewer<'a> {
     /// Requests for after the dock is drawn: a file to open, the Map tab to show.
     open: Option<String>,
     focus_map: bool,
-    /// A document or the package changed in this frame (the rebuild and the burst timers start).
+    /// A document changed in this frame by typing (the rebuild waits for the debounce, the burst timers start).
     changed: bool,
+    /// The canvas changed the package in this frame (the rebuild is asked at once).
+    edited: bool,
+    /// The map picker showed another map in this frame (the rebuild is asked at once).
+    shown_map: bool,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -1533,6 +1661,13 @@ fn show_dir(ui: &mut Ui, dir: &Dir, open: &mut Option<String>) {
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The generation a finished stage was asked with.
+fn done_gen(done: &Done) -> u64 {
+    match done {
+        Done::Fast(gen, _) | Done::Slow(gen, _) => *gen,
+    }
 }
 
 /// `--studio [<package folder>]` on the command line: the folder to open. The example package

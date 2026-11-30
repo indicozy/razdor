@@ -521,6 +521,25 @@ fn the_diff_of_a_file_shows_the_changed_lines() {
     assert_eq!(unified("same\n", "same\n").lines().filter(|l| l.starts_with('+') || l.starts_with('-')).count(), 0);
 }
 
+/// A picked object or point is the build's table only while the file has as many tables of its kind as
+/// the build saw: a removal since the build (the indices move) refuses it, a move does not.
+#[test]
+fn a_picked_object_is_refused_once_a_table_of_its_kind_went() {
+    let copy = Copy::of("pepelnaya-marka");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let (pkg, _) = ws.read_package().unwrap();
+    let spec = pkg.maps["brod"].spec.as_ref().unwrap();
+    let sel = map::Selection::Object(3);
+    assert!(map::locator_now(&ws, BROD, spec, &sel).is_some(), "the build's object is the file's");
+    assert!(map::locator_now(&ws, BROD, spec, &map::Selection::Hero).is_some(), "the hero is by kind only");
+    let first = ed::Locator { file: BROD.into(), kind: Kind::Object, id: None, index: 0 };
+    ws.apply(Edit::SetCell { at: ed::Locator { index: 3, ..first.clone() }, cell: (40, 40) }).unwrap();
+    assert!(map::locator_now(&ws, BROD, spec, &sel).is_some(), "a move keeps the indices");
+    ws.apply(Edit::Remove { at: first }).unwrap();
+    assert!(map::locator_now(&ws, BROD, spec, &sel).is_none(), "a removal since the build moved the indices");
+    assert!(map::locator_now(&ws, BROD, spec, &map::Selection::Point(0)).is_some(), "points have their own count");
+}
+
 #[test]
 fn a_selection_has_its_locator_and_back() {
     let ws = Workspace::open(example("pepelnaya-marka")).unwrap();
@@ -546,7 +565,7 @@ fn perf_rebuild_and_compile_marka() {
         for _ in 0..n {
             let job = ws.job(Some(map.to_string()), "en", Some(install.clone()));
             let built = build::run(job).unwrap();
-            assert!(matches!(built.compiled, Some(Ok(_))), "{map} compiles");
+            assert!(matches!(built.fast.compiled, Some(Ok(_))), "{map} compiles");
         }
         println!("PERF job (read + parse + check + drawn compile + reach) {map}, avg of {n}: {:?}", t.elapsed() / n);
     }
@@ -589,8 +608,8 @@ mod map_tools {
         let file = brod();
         let before = ws.text_of(&file).unwrap();
         let cells = brush::square(20, 20, 3);
-        let text = ws.text_of(&file).unwrap();
-        let edits = brush::forest_edits(&file, &text, &cells, Forest::Family(3), false, 3);
+        let rows = ws.object_rows(&file).unwrap();
+        let edits = brush::forest_edits(&file, &rows, &cells, Forest::Family(3), false, 3);
         brush::commit(&mut ws, "forests", BROD_MAP, edits, Vec::new()).unwrap();
         let after = ws.text_of(&file).unwrap();
         let planted = brush::object_rows(&after).iter().filter(|r| cells.contains(&r.cell) && r.kind == "trees").count();
@@ -608,12 +627,12 @@ mod map_tools {
         let file = brod();
         let before = ws.text_of(&file).unwrap();
         let comments = before.lines().filter(|l| l.starts_with('#')).count();
-        let text = ws.text_of(&file).unwrap();
-        brush::commit(&mut ws, "hills", BROD_MAP, brush::hill_edits(&file, &text, brush::hill_centre(30, 30, 2), 2), Vec::new()).unwrap();
+        let rows = ws.object_rows(&file).unwrap();
+        brush::commit(&mut ws, "hills", BROD_MAP, brush::hill_edits(&file, &rows, brush::hill_centre(30, 30, 2), 2), Vec::new()).unwrap();
         let placed = ws.text_of(&file).unwrap();
         assert!(brush::object_rows(&placed).iter().any(|r| r.kind == "hills" && r.cell == (31, 31) && r.sprite == Some(20)), "a 2x2 hill ends at (31, 31)");
-        let text = ws.text_of(&file).unwrap();
-        brush::commit(&mut ws, "erase", BROD_MAP, brush::hill_erase_edits(&file, &text, (30, 30)), Vec::new()).unwrap();
+        let rows = ws.object_rows(&file).unwrap();
+        brush::commit(&mut ws, "erase", BROD_MAP, brush::hill_erase_edits(&file, &rows, (30, 30)), Vec::new()).unwrap();
         let erased = ws.text_of(&file).unwrap();
         assert!(!brush::object_rows(&erased).iter().any(|r| r.kind == "hills" && r.cell == (31, 31)), "the hill covering (30, 30) is gone");
         assert_eq!(erased.lines().filter(|l| l.starts_with('#')).count(), comments, "the comment lines are kept");
@@ -631,7 +650,8 @@ mod map_tools {
         let before_text = ws.text_of(&file).unwrap();
         let before_codes = codes(&mut ws);
         let w = 50;
-        let edits = brush::burn_tree_edits(&file, &before_text);
+        let rows = ws.object_rows(&file).unwrap();
+        let edits = brush::burn_tree_edits(&file, &rows);
         let cells = brush::burn_cells(&before_codes, w);
         assert!(!cells.is_empty(), "the brod map has ground above water");
         brush::commit(&mut ws, "burn everything", BROD_MAP, edits, cells).unwrap();
@@ -1309,4 +1329,874 @@ fn marks_of_a_big_map_come_at_once() {
         assert!(marks.iter().any(|m| &m.sel == sel), "{sel:?} is marked");
     }
     assert_eq!(marks.len(), want.len(), "one mark per diagnostic here");
+}
+
+#[test]
+fn the_stale_list_of_a_build_is_read_from_its_own_overlays() {
+    // The package's .toml overlays that do not parse are listed; other files are not read as TOML.
+    let overlays = vec![
+        ("package.toml".to_string(), b"name = \"x\"\nbroken = \n".to_vec()),
+        ("maps/x/terrain.png".to_string(), vec![0xff, 0x00, 0x7b]),
+        ("maps/x/map.toml".to_string(), b"[hero]\nx = 1\n".to_vec()),
+    ];
+    let stale = build::stale_of(&overlays);
+    assert_eq!(stale.len(), 1, "only the broken TOML is stale: {stale:?}");
+    assert_eq!(stale[0].path, "package.toml");
+    assert_eq!(stale[0].line, 2);
+}
+
+#[test]
+fn the_workspace_takes_the_stale_list_of_the_build_and_keeps_the_last_good_package() {
+    let copy = Copy::of("hello-story");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let good = build::run_fast(ws.job(None, "en", None)).unwrap();
+    assert!(ws.install_fast(good).is_some(), "a first build is taken");
+    assert!(ws.stale.is_empty());
+    let kept = ws.package().unwrap();
+
+    // A build whose own texts did not parse (its stale list says so): refused, the package kept.
+    let stale = vec![Stale { path: "package.toml".into(), line: 2, message: "expected a value".into() }];
+    let bad = build::Fast {
+        package: std::sync::Arc::new(crate::pack::load::Package::parse(crate::pack::files::Files::default()).0),
+        map: None,
+        compiled: None,
+        stale: stale.clone(),
+        spans: None,
+    };
+    assert!(ws.install_fast(bad).is_none(), "a stale build is not taken");
+    assert_eq!(ws.stale, stale, "the stale list is the build's");
+    assert!(Arc::ptr_eq(&ws.package().unwrap(), &kept), "the last good package stays");
+    assert!(ws.problems.first().is_some_and(|d| d.file == "package.toml" && d.line == Some(2)), "the stale document is listed first");
+
+    // The next good build clears the stale list.
+    let good = build::run_fast(ws.job(None, "en", None)).unwrap();
+    assert!(ws.install_fast(good).is_some());
+    assert!(ws.stale.is_empty());
+}
+
+
+/// The text and id `place` must give for `what`, computed the full way: every table parsed, the
+/// fragment spliced by `apply_to_text`.
+fn full_path_place(text: &str, map: &str, what: place::Place) -> (String, Option<String>) {
+    let file = format!("maps/{map}/map.toml");
+    let all = ed::spans(&file, text).unwrap();
+    let taken: std::collections::BTreeSet<String> = all.into_iter().filter(|(l, _)| l.kind == what.kind()).filter_map(|(l, _)| l.id).collect();
+    let id = match what {
+        place::Place::Building { kind, .. } => Some(place::unique_id(kind, &taken)),
+        place::Place::Army { .. } => Some(place::unique_id("army", &taken)),
+        place::Place::Point { .. } | place::Place::Object { .. } => None,
+    };
+    let fragment = place::fragment(map, what, id.as_deref());
+    let at = Locator { file, kind: what.kind(), id: id.clone(), index: 0 };
+    (ed::apply_to_text(text, &Edit::Insert { at, fragment }).unwrap(), id)
+}
+
+/// The places the studio makes: a lantern, objects of three kinds, a building and an army.
+fn every_place() -> Vec<place::Place<'static>> {
+    vec![
+        place::Place::Object { kind: "mountains", cell: (4, 4) },
+        place::Place::Point { cell: (7, 8) },
+        place::Place::Object { kind: "hills", cell: (5, 2) },
+        place::Place::Building { kind: "village", cell: (3, 3) },
+        place::Place::Object { kind: "stones", cell: (0, 9) },
+        place::Place::Army { model: "feudal", cell: (2, 2) },
+    ]
+}
+
+/// A big map's text: a hero, `n` objects of three kinds (some with a sprite, some after a blank
+/// line), a generated block with a building, an army whose troops span lines, and a point.
+fn big_map_text(n: usize) -> String {
+    let mut s = String::from("title = \"big\"\n# the map\n\n[hero]\ncell = [1, 2] # start\n\n");
+    for i in 0..n {
+        s.push_str(&format!("[[object]]\nkind = \"{}\"\ncell = [{}, {}]\n", ["trees", "hills", "stones"][i % 3], i % 200, i / 200));
+        if i % 7 == 0 {
+            s.push_str("sprite = 3 # a sprite\n");
+        }
+        if i % 50 == 0 {
+            s.push('\n');
+        }
+    }
+    s.push_str("\n# --- generated: buildings ---\n[[building]]\nid = \"village_1\"\ntype = \"village\"\n");
+    s.push_str("name = \"x.building.village_1.name\"\ncell = [5, 5]\nfaction = \"neighbour\"\n\n");
+    s.push_str("[[army]]\nid = \"army_1\"\nname = \"n\"\ncell = [6, 6]\nfaction = \"neighbour\"\nmodel = \"feudal\"\n");
+    s.push_str("troops = [\n    { unit = \"dt:militiaman\", level = 1, count = 3 },\n]\n# --- end generated ---\n\n");
+    s.push_str("[[point]]\ncell = [9, 9]\nradius = 3\nactive = true\n");
+    s
+}
+
+/// The map texts the fast insert is compared on: the example maps, and the shapes the splice has to
+/// get right (the end of the file, a generated block right after the last table, multi-line values,
+/// no trailing newline, tables of the kinds interleaved, no table of the kind at all).
+fn insert_fixtures() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let dir = example("pepelnaya-marka").join("maps");
+    for entry in fs::read_dir(&dir).unwrap() {
+        let map = entry.unwrap().file_name().into_string().unwrap();
+        let text = fs::read_to_string(dir.join(&map).join("map.toml")).unwrap();
+        out.push((map, text));
+    }
+    out.push(("big".into(), big_map_text(1500)));
+    out.push(("empty".into(), big_map_text(0)));
+    out.push(("bare".into(), big_map_text(40).trim_end().to_string()));
+    out.push(("gen-after-last".into(), big_map_text(30).replace("[[point]]", "# --- end generated ---\n[[point]]")));
+    out.push(("multi".into(), "[[object]]\nkind = \"a\"\ncell = [\n    1,\n    2,\n] # two lines\n  # a comment line\n\n[[building]]\nid = \"b\"\ncell = [1, 1]\n\n[hero]\ncell = [0, 0]\n[[object]]\nkind = \"c\"\ncell = [3, 3]\n# tail\n".into()));
+    out
+}
+
+#[test]
+fn the_fast_insert_gives_the_full_path_text_and_spans() {
+    for (map, text) in insert_fixtures() {
+        let file = format!("maps/{map}/map.toml");
+        let mut spans = ed::spans(&file, &text).unwrap();
+        let mut full = text.clone();
+        // Chained: each place is made on the text the last one left, as the window does.
+        for what in every_place().into_iter().chain(every_place()) {
+            let (want, id) = full_path_place(&full, &map, what);
+            let at = Locator { file: file.clone(), kind: what.kind(), id: id.clone(), index: 0 };
+            let fragment = place::fragment(&map, what, id.as_deref());
+            let got = ed::insert_in_place(&full, &mut spans, &Edit::Insert { at, fragment })
+                .unwrap()
+                .unwrap_or_else(|| panic!("{map}: the fast path refused {what:?}"));
+            assert_eq!(got, want, "{map}: {what:?}");
+            assert_eq!(spans, ed::spans(&file, &got).unwrap(), "{map}: spans after {what:?}");
+            full = want;
+        }
+    }
+}
+
+#[test]
+fn the_fast_insert_refuses_what_it_does_not_take() {
+    let text = big_map_text(3);
+    let file = BROD.to_string();
+    let mut spans = ed::spans(&file, &text).unwrap();
+    let hero = Locator { file: file.clone(), kind: Kind::Hero, id: None, index: 0 };
+    let hero_insert = Edit::Insert { at: hero, fragment: "[hero]\ncell = [1, 1]\n".into() };
+    assert_eq!(ed::insert_in_place(&text, &mut spans, &hero_insert).unwrap(), None);
+    let two_tables = Edit::Insert {
+        at: Locator { file: file.clone(), kind: Kind::Object, id: None, index: 0 },
+        fragment: "[[object]]\nkind = \"a\"\n[[object]]\nkind = \"b\"\n".into(),
+    };
+    let two = ed::insert_in_place(&text, &mut spans, &two_tables).unwrap().expect("two tables of the kind are taken");
+    assert_eq!(spans, ed::spans(&file, &two).unwrap(), "the spans of the new text");
+    let mixed = Edit::Insert {
+        at: Locator { file: file.clone(), kind: Kind::Object, id: None, index: 0 },
+        fragment: "[[point]]\ncell = [1, 1]\n".into(),
+    };
+    let mut spans = ed::spans(&file, &text).unwrap();
+    assert_eq!(ed::insert_in_place(&text, &mut spans, &mixed).unwrap(), None, "a table of another kind is refused");
+    assert_eq!(spans, ed::spans(&file, &text).unwrap(), "a refused insert changes no span");
+}
+
+/// Places made through a workspace (a Place on a big map must not parse it) give the full path's
+/// text and ids, cached spans or not, and the cached spans are the spans of the text.
+#[test]
+fn places_through_the_workspace_match_the_full_path() {
+    for primed in [false, true] {
+        let copy = Copy::of("pepelnaya-marka");
+        let mut ws = Workspace::open(&copy.0).unwrap();
+        if primed {
+            let good = build::run_fast(ws.job(Some("brod".into()), "en", None)).unwrap();
+            assert!(ws.install_fast(good).is_some());
+        }
+        let mut want = ws.text_of(BROD).unwrap();
+        for what in every_place().into_iter().chain(every_place()) {
+            let (text, id) = full_path_place(&want, "brod", what);
+            assert_eq!(ws.place("brod", what).unwrap(), id, "primed {primed}: id of {what:?}");
+            assert_eq!(ws.text_of(BROD).unwrap(), text, "primed {primed}: text after {what:?}");
+            assert_eq!(ws.spans(BROD).unwrap(), ed::spans(BROD, &text).unwrap());
+            want = text;
+        }
+    }
+}
+
+#[test]
+fn a_primed_index_of_a_text_that_does_not_parse_is_not_used() {
+    let copy = Copy::of("pepelnaya-marka");
+    let broken = format!("{}\n[[object\n", fs::read_to_string(copy.0.join(BROD)).unwrap());
+    fs::write(copy.0.join(BROD), &broken).unwrap();
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let good = build::run_fast(ws.job(Some("brod".into()), "en", None)).unwrap();
+    let _ = ws.install_fast(good);
+    let err = ws.place("brod", every_place()[0]).unwrap_err();
+    assert!(err.starts_with("line "), "{err}");
+    assert_eq!(ws.text_of(BROD).unwrap(), broken, "nothing was appended");
+    let err = ws.apply(Edit::Insert { at: Locator { file: BROD.into(), kind: Kind::Object, id: None, index: 0 }, fragment: "[[object]]\n".into() }).unwrap_err();
+    assert!(err.starts_with("stale: maps/brod/map.toml line "), "{err}");
+}
+
+/// The fast table edits (the span cache's splices) give the full path's text and spans, on every
+/// fixture map: a cell move, a key set, a key removed, an array set, the table removed (last first),
+/// and an insert of two objects, each made on the text the last one left.
+mod fast_edits {
+    use super::*;
+    use crate::studio::brush::{self, Forest};
+    use std::ops::Range;
+
+    const BROD_MAP: &str = "brod";
+
+    /// Makes `edit` on `cur` both ways: the reference (`apply_to_text`) and the fast path on the spans.
+    /// When the fast path takes it, it must give the reference's text and spans; when it refuses,
+    /// the reference is the text and the spans are read again.
+    fn check_step(file: &str, cur: &mut String, spans: &mut Vec<(Locator, Range<usize>)>, edit: &Edit) {
+        let reference = ed::apply_to_text(cur, edit);
+        let fast = ed::edit_in_place(cur, spans, edit);
+        match (fast, reference) {
+            (Some((got, _)), Ok(want)) => {
+                if got != want {
+                    let at = got.bytes().zip(want.bytes()).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
+                    panic!("{file}: text after {} differs at byte {at} (of {} and {}): {:?} vs {:?}", edit.label(), got.len(), want.len(), &got[at.saturating_sub(60)..(at + 30).min(got.len())], &want[at.saturating_sub(60)..(at + 30).min(want.len())]);
+                }
+                assert_eq!(*spans, ed::spans(file, &got).unwrap(), "{file}: spans after {}", edit.label());
+                *cur = got;
+            }
+            (Some(_), Err(e)) => panic!("{file}: the fast path took {} which the full path refuses: {e}", edit.label()),
+            (None, Ok(want)) => {
+                *spans = ed::spans(file, &want).unwrap();
+                *cur = want;
+            }
+            (None, Err(_)) => {}
+        }
+    }
+
+    #[test]
+    fn every_fast_table_edit_gives_the_full_path_text_and_spans() {
+        let mut fixtures: Vec<(String, String)> = super::insert_fixtures().into_iter().filter(|(m, _)| m != "big").collect();
+        fixtures.push(("big".into(), big_map_text(150)));
+        for (map, text) in fixtures {
+            let file = format!("maps/{map}/map.toml");
+            let mut cur = text.clone();
+            let mut spans = ed::spans(&file, &cur).unwrap();
+            // The first tables of each map (a reference parse of the whole text is taken per step).
+            let locs: Vec<Locator> = spans.iter().take(40).map(|(l, _)| l.clone()).collect();
+            for (n, at) in locs.iter().enumerate() {
+                let steps = [
+                    Edit::SetCell { at: at.clone(), cell: (n as i32 + 1, 7) },
+                    Edit::SetValue { at: at.clone(), key: "sprite".into(), value: Value::from(40 + n as i64) },
+                    Edit::RemoveKey { at: at.clone(), key: "sprite".into() },
+                    Edit::SetArray { at: at.clone(), key: "troops".into(), items: vec![Value::from(1_i64)] },
+                ];
+                for edit in &steps {
+                    check_step(&file, &mut cur, &mut spans, edit);
+                }
+            }
+            for at in locs.iter().rev() {
+                check_step(&file, &mut cur, &mut spans, &Edit::Remove { at: at.clone() });
+            }
+            let objects = Locator { file: file.clone(), kind: Kind::Object, id: None, index: 0 };
+            let fragment = "[[object]]\nkind = \"x\"\ncell = [2, 2]\n[[object]]\nkind = \"y\" # odd\ncell = [3, 3]\n".to_string();
+            check_step(&file, &mut cur, &mut spans, &Edit::Insert { at: objects, fragment });
+        }
+    }
+
+    #[test]
+    fn a_fast_edit_that_changes_an_id_moves_the_locator_with_it() {
+        let text = "[[army]]\nid = \"a\"\ncell = [1, 1]\n\n[[army]]\nid = \"b\"\ncell = [2, 2]\n";
+        let file = "maps/x/map.toml";
+        let mut cur = text.to_string();
+        let mut spans = ed::spans(file, &cur).unwrap();
+        let at = Locator { file: file.into(), kind: Kind::Army, id: Some("a".into()), index: 0 };
+        check_step(file, &mut cur, &mut spans, &Edit::SetValue { at, key: "id".into(), value: Value::from("c") });
+        assert!(spans.iter().any(|(l, _)| l.id.as_deref() == Some("c")), "the span answers to the new id");
+        let at = Locator { file: file.into(), kind: Kind::Army, id: Some("c".into()), index: 0 };
+        check_step(file, &mut cur, &mut spans, &Edit::SetCell { at, cell: (9, 9) });
+        assert!(cur.contains("id = \"c\"\ncell = [9, 9]"), "{cur}");
+    }
+
+    /// Workspace edits (`apply`) through the cache give the text the full path gives, step by step, and
+    /// undo gives the first text back.
+    #[test]
+    fn workspace_edits_give_the_full_path_text() {
+        let copy = Copy::of("pepelnaya-marka");
+        let mut ws = Workspace::open(&copy.0).unwrap();
+        let first = ws.text_of(BROD).unwrap();
+        let mut want = first.clone();
+        let locs: Vec<Locator> = ws.spans(BROD).unwrap().into_iter().map(|(l, _)| l).collect();
+        let mut edits: Vec<Edit> = locs.iter().enumerate().map(|(n, at)| Edit::SetCell { at: at.clone(), cell: (n as i32 % 50, 3) }).collect();
+        let removals: Vec<Edit> = locs.iter().enumerate().filter(|(n, l)| n % 3 == 0 && l.kind != Kind::Hero).map(|(_, at)| Edit::Remove { at: at.clone() }).collect();
+        edits.extend(removals.into_iter().rev());
+        // The history keeps LIMIT steps: every edit of the test is one, and undo must reach the first text.
+        edits.truncate(crate::studio::history::LIMIT);
+        for edit in edits {
+            let label = edit.label();
+            let next = ed::apply_to_text(&want, &edit);
+            match (ws.apply(edit.clone()), next) {
+                (Ok(()), Ok(text)) => want = text,
+                (Err(_), Err(_)) => {}
+                (got, want) => panic!("{label}: workspace {got:?}, full path {want:?}"),
+            }
+            assert_eq!(ws.text_of(BROD).unwrap(), want, "text after {label}");
+            assert_eq!(ws.spans(BROD).unwrap(), ed::spans(BROD, &want).unwrap(), "spans after {label}");
+        }
+        let mut steps = 0;
+        while ws.undo().unwrap().is_some() {
+            steps += 1;
+        }
+        let now = ws.text_of(BROD).unwrap();
+        let at = now.bytes().zip(first.bytes()).position(|(a, b)| a != b).unwrap_or(now.len().min(first.len()));
+        assert!(now == first, "undo of {steps} steps gives the first text back; texts differ at byte {at}: {:?} vs {:?}", &now[at.saturating_sub(40)..(at + 40).min(now.len())], &first[at.saturating_sub(40)..(at + 40).min(first.len())]);
+    }
+
+    /// A forest stroke is one batch: its text is the one the edits give applied one by one, its spans
+    /// and object rows are the text's, and one undo gives the text back. A hill erase after it (on the
+    /// rows the batch left) does the same.
+    #[test]
+    fn a_batch_gives_the_text_of_the_edits_one_by_one() {
+        let copy = Copy::of("pepelnaya-marka");
+        let mut ws = Workspace::open(&copy.0).unwrap();
+        let before = ws.text_of(BROD).unwrap();
+        let cells = brush::square(20, 20, 4);
+        let old_rows = brush::object_rows(&before);
+        assert_eq!(*ws.object_rows(BROD).unwrap(), old_rows, "the rows of the text");
+        let edits = brush::forest_edits(BROD, &old_rows, &cells, Forest::Family(3), false, 4);
+        assert!(!edits.is_empty(), "the stroke has edits");
+        let mut want = before.clone();
+        for e in &edits {
+            want = ed::apply_to_text(&want, e).unwrap();
+        }
+        brush::commit(&mut ws, "forests", BROD_MAP, edits, Vec::new()).unwrap();
+        assert_eq!(ws.text_of(BROD).unwrap(), want, "the batch's text");
+        assert_eq!(ws.spans(BROD).unwrap(), ed::spans(BROD, &want).unwrap(), "the batch's spans");
+        assert_eq!(*ws.object_rows(BROD).unwrap(), brush::object_rows(&want), "the batch's object rows");
+        assert_eq!(ws.history.undo_label(), Some("forests"));
+
+        let rows = ws.object_rows(BROD).unwrap();
+        let erase = brush::hill_erase_edits(BROD, &rows, (20, 20));
+        let plant = brush::plant_erase_edits(BROD, &rows, &cells);
+        let edits: Vec<Edit> = if plant.is_empty() { erase } else { plant };
+        let mut want2 = want.clone();
+        for e in &edits {
+            want2 = ed::apply_to_text(&want2, e).unwrap();
+        }
+        brush::commit(&mut ws, "erase", BROD_MAP, edits, Vec::new()).unwrap();
+        assert_eq!(ws.text_of(BROD).unwrap(), want2, "the second batch's text");
+        assert_eq!(*ws.object_rows(BROD).unwrap(), brush::object_rows(&want2), "its object rows");
+
+        ws.undo().unwrap();
+        assert_eq!(ws.text_of(BROD).unwrap(), want, "undo of the erase");
+        ws.undo().unwrap();
+        assert_eq!(ws.text_of(BROD).unwrap(), before, "undo of the forests");
+        assert_eq!(*ws.object_rows(BROD).unwrap(), old_rows, "the rows after undo");
+    }
+
+    /// A batch that fails in the middle changes nothing: the document keeps its text and no undo step.
+    #[test]
+    fn a_failing_batch_changes_nothing() {
+        let copy = Copy::of("pepelnaya-marka");
+        let mut ws = Workspace::open(&copy.0).unwrap();
+        let before = ws.text_of(BROD).unwrap();
+        let undo_before = ws.history.undo_label().map(str::to_string);
+        let at = Locator { file: BROD.into(), kind: Kind::Object, id: None, index: 0 };
+        let bad = Edit::SetCell { at: Locator { file: BROD.into(), kind: Kind::Army, id: Some("nope".into()), index: 0 }, cell: (1, 1) };
+        let err = ws.apply_all("batch", vec![Edit::Remove { at }, bad]).unwrap_err();
+        assert!(err.contains("nope"), "{err}");
+        assert_eq!(ws.text_of(BROD).unwrap(), before);
+        assert_eq!(ws.history.undo_label().map(str::to_string), undo_before);
+    }
+}
+
+/// Timing of the map tools on a big package, for the latency notes (not asserted). Run with
+/// `STUDIO_PERF_PKG=<package folder> STUDIO_PERF_MAP=<map id> STUDIO_PERF_TMP=<scratch folder>`, e.g.
+/// `cargo test --profile fasttest --lib studio::tests::perf_map_edits -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing only: see the STUDIO_PERF_* variables in the test"]
+fn perf_map_edits() {
+    use crate::studio::brush::{self, Forest};
+    use crate::studio::place::Place;
+    let (Ok(pkg), Ok(map), Ok(tmp)) = (std::env::var("STUDIO_PERF_PKG"), std::env::var("STUDIO_PERF_MAP"), std::env::var("STUDIO_PERF_TMP")) else {
+        println!("perf_map_edits: STUDIO_PERF_PKG, STUDIO_PERF_MAP and STUDIO_PERF_TMP are not set");
+        return;
+    };
+    let dest = PathBuf::from(&tmp).join("perf-copy");
+    let _ = fs::remove_dir_all(&dest);
+    copy_dir(Path::new(&pkg), &dest);
+    let mut ws = Workspace::open(&dest).unwrap();
+    let file = format!("maps/{map}/map.toml");
+    let median = |mut v: Vec<std::time::Duration>| {
+        v.sort();
+        v[v.len() / 2]
+    };
+    let time = |label: &str, n: usize, mut f: Box<dyn FnMut(usize) + '_>| {
+        let mut v = Vec::new();
+        for i in 0..n {
+            let t = std::time::Instant::now();
+            f(i);
+            v.push(t.elapsed());
+        }
+        println!("PERF {label}: median {:?} of {n}", median(v));
+    };
+    let objects: Vec<(usize, (i64, i64), Option<i64>)> = ws.object_rows(&file).unwrap().iter().map(|r| (r.index, r.cell, r.sprite)).collect();
+    let with_sprite = objects.iter().find(|o| o.2.is_some()).map(|o| o.0).unwrap_or(0);
+    let plain: Vec<usize> = objects.iter().filter(|o| o.2.is_none()).map(|o| o.0).take(10).collect();
+    // A free patch of cells for the strokes: rows of 20 cells, away from the others.
+    let patch: Vec<(i64, i64)> = (0..20).map(|i| (200 + i % 20, 150 + i / 20)).collect();
+    let loc = |index: usize| Locator { file: file.clone(), kind: Kind::Object, id: None, index };
+    time("Remove (one object)", 5, Box::new(|i| ws.apply(Edit::Remove { at: loc(plain[i % plain.len()] - i) }).unwrap()));
+    time("SetCell (move an object)", 5, Box::new(|i| ws.apply(Edit::SetCell { at: loc(plain[i]), cell: (210 + i as i32, 100) }).unwrap()));
+    time("SetValue (sprite)", 5, Box::new(|i| ws.apply(Edit::SetValue { at: loc(with_sprite), key: "sprite".into(), value: toml_edit::Value::from(10 + i as i64) }).unwrap()));
+    time("brush: forest stroke of 20 trees", 3, Box::new(|i| {
+        let cells: Vec<(i64, i64)> = patch.iter().map(|&(x, y)| (x, y + 10 * i as i64)).collect();
+        let rows = ws.object_rows(&file).unwrap();
+        let edits = brush::forest_edits(&file, &rows, &cells, Forest::Family(2), false, 1);
+        brush::commit(&mut ws, "forests", "x", edits, Vec::new()).unwrap();
+    }));
+    time("brush: eraser stroke of 20 cells", 3, Box::new(|i| {
+        let cells: Vec<(i64, i64)> = patch.iter().map(|&(x, y)| (x, y + 10 * i as i64)).collect();
+        let rows = ws.object_rows(&file).unwrap();
+        let edits = brush::plant_erase_edits(&file, &rows, &cells);
+        brush::commit(&mut ws, "erase", "x", edits, Vec::new()).unwrap();
+    }));
+    time("building place (with the mountain check)", 3, Box::new(|i| {
+        let cell = (300 + i as i64, 300);
+        let rows = ws.object_rows(&file).unwrap();
+        let _ = brush::covers_mountains(&rows, cell, (2, 2));
+        ws.place(&map, Place::Building { kind: "village", cell: (cell.0 as u32, cell.1 as u32) }).unwrap();
+    }));
+    let _ = fs::remove_dir_all(&dest);
+}
+
+/// Object edits shown at once (`MapView::patch_objects`): the patched scenario is the one a fresh
+/// compile of the edited text gives, for places, removals, moves and strokes. Two packages: the
+/// demo import (file-ordered objects) and a hand-written one (sorted objects, with ties).
+mod object_patch {
+    use super::*;
+    use crate::pack::compile::{self, Compiled};
+    use crate::pack::files::Files;
+    use crate::pack::import_dtm::tests::import_demo;
+    use crate::pack::load::Package;
+    use crate::studio::brush::{self, Forest};
+    use crate::studio::map::MapView;
+    use crate::studio::newpkg;
+    use crate::studio::place::{self, Place};
+
+    /// A package to test on: its map's id and its files.
+    struct Fixture {
+        map: String,
+        files: Files,
+    }
+
+    impl Fixture {
+        fn file(&self) -> String {
+            format!("maps/{}/map.toml", self.map)
+        }
+        fn text(&self) -> String {
+            self.files.text(&self.file()).unwrap().to_string()
+        }
+        fn package(&self) -> Package {
+            Package::parse(self.files.clone()).0
+        }
+        /// The compile the build makes, on the built-in content.
+        fn compiled(&self) -> Compiled {
+            let c = crate::rules::content::Content::builtin();
+            let picture: &dyn Fn(u32) -> Option<usize> = &|id| Some(id as usize * 10);
+            let base = compile::Base { units: &c.units, items: &c.items, picture };
+            let pkg = self.package();
+            let mut c = compile::compile_with(&pkg, &base, "en", &self.map).unwrap_or_else(|r| panic!("{}", r.to_text()));
+            compile::keep_object_text(&pkg, &mut c, &self.map);
+            c
+        }
+    }
+
+    fn fixtures() -> Vec<Fixture> {
+        let (_scenario, _pkg, imported) = import_demo();
+        let demo = Fixture { map: "demo".into(), files: imported.files.clone() };
+        // A hand-written package (sorted objects) with some objects, the first ones on the same cell.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let parent = std::env::temp_dir().join(format!("razdor-object-patch-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&parent);
+        fs::create_dir_all(&parent).unwrap();
+        let dir = newpkg::create(&parent, "objects").unwrap();
+        let files = Files::from_dir(&dir).unwrap();
+        let _ = fs::remove_dir_all(&parent);
+        let mut hand = Fixture { map: "main".into(), files };
+        let cells = [(30, 30), (12, 40), (30, 30), (5, 5), (20, 2), (12, 40), (40, 40), (7, 9)];
+        let kinds = ["trees", "hills", "stones", "thicket", "trees", "hills", "mountains", "trees"];
+        let mut text = hand.text();
+        for (&(x, y), kind) in cells.iter().zip(kinds) {
+            let fragment = place::fragment(&hand.map, Place::Object { kind, cell: (x, y) }, None);
+            text = ed::apply_to_text(&text, &Edit::Insert { at: Locator { file: hand.file(), kind: Kind::Object, id: None, index: 0 }, fragment }).unwrap();
+        }
+        hand.files.insert(&hand.file(), text);
+        vec![demo, hand]
+    }
+
+    /// The free cells of the map (no object on them), the first `n` in reading order.
+    fn free_cells(fx: &Fixture, n: usize) -> Vec<(i64, i64)> {
+        let taken: std::collections::BTreeSet<(i64, i64)> = brush::object_rows(&fx.text()).iter().map(|r| r.cell).collect();
+        let s = fx.compiled().scenario;
+        let (w, h) = (i64::from(s.width()), i64::from(s.height()));
+        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|c| !taken.contains(c)).take(n).collect()
+    }
+
+    fn object_at(fx: &Fixture, index: usize) -> Locator {
+        Locator { file: fx.file(), kind: Kind::Object, id: None, index }
+    }
+
+    /// Makes `edits` on the fixture: the shown map is patched at once, and the patched scenario equals
+    /// the fresh compile of the edited text. Moves the fixture to the edited text.
+    fn patch_matches_fresh(fx: &mut Fixture, edits: Vec<Edit>) {
+        let before = fx.text();
+        let mut maps = MapView::default();
+        maps.show(&fx.map);
+        maps.install(&fx.map, Ok(fx.compiled()));
+        let after = edits.iter().fold(before.clone(), |t, e| ed::apply_to_text(&t, e).unwrap());
+        assert!(maps.patch_objects(&before, &after, &edits), "the object edits are shown at once");
+        fx.files.insert(&fx.file(), after.clone());
+        let want = fx.compiled();
+        assert_eq!(want.objects.text, after, "the fresh compile is of the edited text");
+        let good = maps.current().unwrap();
+        assert_eq!(good.compiled.scenario.objects, want.scenario.objects, "the same objects, in the same order");
+        assert_eq!(good.compiled.objects.rows, want.objects.rows, "the same row of each table");
+        assert_eq!(good.compiled.objects.text, after);
+    }
+
+    #[test]
+    fn a_place_is_shown_like_a_fresh_compile() {
+        for mut fx in fixtures() {
+            let free = free_cells(&fx, 1)[0];
+            // A free cell, and the cell of the first object (the new object comes after its equals).
+            let tied = brush::object_rows(&fx.text())[0].cell;
+            for cell in [free, tied] {
+                let fragment = place::fragment(&fx.map, Place::Object { kind: "hills", cell: (cell.0 as u32, cell.1 as u32) }, None);
+                let at = object_at(&fx, 0);
+                patch_matches_fresh(&mut fx, vec![Edit::Insert { at, fragment }]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_removal_is_shown_like_a_fresh_compile() {
+        for mut fx in fixtures() {
+            for pick in [0, 1, 2] {
+                let n = brush::object_rows(&fx.text()).len();
+                assert!(n > 2, "the map has objects");
+                let index = [0, n / 2, n - 1][pick];
+                let at = object_at(&fx, index);
+                patch_matches_fresh(&mut fx, vec![Edit::Remove { at }]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_move_is_shown_like_a_fresh_compile_and_a_tie_is_left_to_a_sorted_build() {
+        for mut fx in fixtures() {
+            for index in [0, 3] {
+                let free = free_cells(&fx, 1)[0];
+                let edit = Edit::SetCell { at: object_at(&fx, index), cell: (free.0 as i32, free.1 as i32) };
+                patch_matches_fresh(&mut fx, vec![edit]);
+            }
+            // Onto the cell of another object: a sorted list would depend on the file order (left to the
+            // build); a file-ordered one has no such order and takes it.
+            let text = fx.text();
+            let rows = brush::object_rows(&text);
+            let tie = rows[1].cell;
+            let edit = Edit::SetCell { at: object_at(&fx, 5), cell: (tie.0 as i32, tie.1 as i32) };
+            let mut maps = MapView::default();
+            maps.show(&fx.map);
+            maps.install(&fx.map, Ok(fx.compiled()));
+            let after = ed::apply_to_text(&text, &edit).unwrap();
+            let sorted = fx.compiled().objects.sorted;
+            assert_eq!(maps.patch_objects(&text, &after, std::slice::from_ref(&edit)), !sorted);
+            if sorted {
+                fx.files.insert(&fx.file(), after);
+            }
+        }
+    }
+
+    #[test]
+    fn brush_strokes_are_shown_like_a_fresh_compile() {
+        for mut fx in fixtures() {
+            let cells = free_cells(&fx, 20);
+            let rows = brush::object_rows(&fx.text());
+            let forest = brush::forest_edits(&fx.file(), &rows, &cells, Forest::Family(2), false, 1);
+            patch_matches_fresh(&mut fx, forest);
+            let rows = brush::object_rows(&fx.text());
+            let erase = brush::plant_erase_edits(&fx.file(), &rows, &cells);
+            patch_matches_fresh(&mut fx, erase);
+            let rows = brush::object_rows(&fx.text());
+            let on_trees: Vec<(i64, i64)> = rows.iter().filter(|r| r.kind == "trees").map(|r| r.cell).take(10).collect();
+            let replace = brush::forest_edits(&fx.file(), &rows, &on_trees, Forest::Thicket, true, 1);
+            patch_matches_fresh(&mut fx, replace);
+        }
+    }
+
+    #[test]
+    fn a_key_edit_is_not_shown_at_once() {
+        for fx in fixtures() {
+            let text = fx.text();
+            let mut maps = MapView::default();
+            maps.show(&fx.map);
+            maps.install(&fx.map, Ok(fx.compiled()));
+            let edit = Edit::SetValue { at: object_at(&fx, 0), key: "sprite".into(), value: Value::from(12_i64) };
+            let after = ed::apply_to_text(&text, &edit).unwrap();
+            assert!(!maps.patch_objects(&text, &after, &[edit]), "a key edit waits for the build");
+        }
+    }
+
+    #[test]
+    fn a_text_the_scenario_was_not_compiled_from_is_not_patched() {
+        for fx in fixtures() {
+            let text = fx.text();
+            let mut maps = MapView::default();
+            maps.show(&fx.map);
+            maps.install(&fx.map, Ok(fx.compiled()));
+            let edit = Edit::Remove { at: object_at(&fx, 0) };
+            let stale = format!("{text}\n");
+            let after = ed::apply_to_text(&stale, &edit).unwrap();
+            assert!(!maps.patch_objects(&stale, &after, &[edit]));
+        }
+    }
+
+    /// Timing of "burn everything" on a big package (not asserted): the brush's edits as one
+    /// `apply_all`, and the text it writes, to compare with the text of an older build. Run with
+    /// `STUDIO_PERF_PKG`, `STUDIO_PERF_MAP` and `STUDIO_PERF_TMP` (as `perf_object_patch`); the text
+    /// goes to `burn-after.toml` in `STUDIO_PERF_TMP`.
+    #[test]
+    #[ignore = "timing: see the STUDIO_PERF_* variables"]
+    fn perf_burn_everything() {
+        let (Ok(pkg), Ok(map), Ok(tmp)) = (std::env::var("STUDIO_PERF_PKG"), std::env::var("STUDIO_PERF_MAP"), std::env::var("STUDIO_PERF_TMP")) else {
+            println!("perf_burn_everything: STUDIO_PERF_PKG, STUDIO_PERF_MAP and STUDIO_PERF_TMP are not set");
+            return;
+        };
+        let dest = PathBuf::from(&tmp).join("perf-burn-copy");
+        let _ = fs::remove_dir_all(&dest);
+        copy_dir(Path::new(&pkg), &dest);
+        let mut ws = Workspace::open(&dest).unwrap();
+        let file = format!("maps/{map}/map.toml");
+        let rows = ws.object_rows(&file).unwrap();
+        let edits = brush::burn_tree_edits(&file, &rows);
+        let trees = edits.len() / 2;
+        let t = std::time::Instant::now();
+        ws.apply_all("burn everything", edits).unwrap();
+        println!("PERF burn everything ({trees} trees, {} objects): apply_all {:?}", rows.len(), t.elapsed());
+        let after = ws.text_of(&file).unwrap();
+        fs::write(PathBuf::from(&tmp).join("burn-after.toml"), after).unwrap();
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    /// Timing of an object edit on a big package, for the latency notes (not asserted): the edit with
+    /// the patch (`apply` + `patch_objects`) against the build's compile. Run with `STUDIO_PERF_PKG`
+    /// (the package folder) and `STUDIO_PERF_MAP` (the map id), e.g.
+    /// `cargo test --profile fasttest --lib studio::tests::object_patch::perf_object_patch -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing and the real-map check: see the STUDIO_PERF_* variables"]
+    fn perf_object_patch() {
+        let (Ok(pkg), Ok(map), Ok(tmp)) = (std::env::var("STUDIO_PERF_PKG"), std::env::var("STUDIO_PERF_MAP"), std::env::var("STUDIO_PERF_TMP")) else {
+            println!("perf_object_patch: STUDIO_PERF_PKG, STUDIO_PERF_MAP and STUDIO_PERF_TMP are not set");
+            return;
+        };
+        let install = Arc::new(crate::dt::install::DtInstall::from_env().unwrap());
+        let dest = PathBuf::from(&tmp).join("perf-object-copy");
+        let _ = fs::remove_dir_all(&dest);
+        copy_dir(Path::new(&pkg), &dest);
+        let mut ws = Workspace::open(&dest).unwrap();
+        let file = format!("maps/{map}/map.toml");
+        let built = |ws: &Workspace| -> Compiled {
+            let job = ws.job(Some(map.clone()), "en", Some(install.clone()));
+            build::run(job).unwrap().fast.compiled.unwrap().unwrap()
+        };
+        let t = std::time::Instant::now();
+        let mut maps = MapView::default();
+        maps.show(&map);
+        maps.install(&map, Ok(built(&ws)));
+        println!("PERF build (fast stage, the window's wait for a scenario): {:?}", t.elapsed());
+        let rows = ws.object_rows(&file).unwrap();
+        let taken: std::collections::BTreeSet<(i64, i64)> = rows.iter().map(|r| r.cell).collect();
+        let free: Vec<(i64, i64)> = (150..200).flat_map(|y| (150..200).map(move |x| (x, y))).filter(|c| !taken.contains(c)).take(20).collect();
+        let loc = |index: usize| Locator { file: file.clone(), kind: Kind::Object, id: None, index };
+        fn run(ws: &mut Workspace, maps: &mut MapView, file: &str, label: &str, edits: Vec<Edit>) {
+            let before = ws.text_of(file).unwrap();
+            let t = std::time::Instant::now();
+            ws.apply_all(label, edits.clone()).unwrap();
+            let after = ws.text_of(file).unwrap();
+            let shown = maps.patch_objects(&before, &after, &edits);
+            println!("PERF {label}: edit + patch {:?}, shown at once: {shown}", t.elapsed());
+            assert!(shown);
+        }
+        let frag = place::fragment(&map, Place::Object { kind: "hills", cell: (free[0].0 as u32, free[0].1 as u32) }, None);
+        run(&mut ws, &mut maps, &file, "place one object", vec![Edit::Insert { at: loc(0), fragment: frag }]);
+        run(&mut ws, &mut maps, &file, "remove one object", vec![Edit::Remove { at: loc(rows.len() / 2) }]);
+        run(&mut ws, &mut maps, &file, "move one object", vec![Edit::SetCell { at: loc(rows.len() / 3), cell: (free[1].0 as i32, free[1].1 as i32) }]);
+        let rows = ws.object_rows(&file).unwrap();
+        let stroke = brush::forest_edits(&file, &rows, &free, Forest::Family(2), false, 1);
+        run(&mut ws, &mut maps, &file, "brush stroke of 20 trees", stroke);
+        let t = std::time::Instant::now();
+        let fresh = built(&ws);
+        println!("PERF build of the edited map (for comparison): {:?}", t.elapsed());
+        let good = maps.current().unwrap();
+        assert_eq!(good.compiled.scenario.objects, fresh.scenario.objects, "the patched objects are the built ones");
+        let _ = fs::remove_dir_all(&dest);
+    }
+}
+
+/// Placing a building and an army adds their tables and their name texts, one undo step each; one
+/// undo takes both back.
+#[test]
+fn place_adds_the_name_text_in_the_same_undo_step() {
+    use crate::studio::place::Place;
+    let copy = Copy::of("pepelnaya-marka");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let map_before = ws.text_of(BROD).unwrap();
+    let texts_before = texts_of(&ws);
+    let steps = ws.history.undo_len();
+    let b = ws.place("brod", Place::Building { kind: "village", cell: (3, 3) }).unwrap().unwrap();
+    let a = ws.place("brod", Place::Army { model: "feudal", cell: (10, 10) }).unwrap().unwrap();
+    assert_eq!(ws.history.undo_len(), steps + 2, "one undo step per place");
+    ws.save_all().unwrap();
+    let (pkg, _) = ws.read_package().unwrap();
+    let defined = |key: String, want: &str| pkg.texts.values().any(|t| t.get(&key).map(String::as_str) == Some(want));
+    assert!(defined(format!("brod.building.{b}.name"), &b), "the building's name text");
+    assert!(defined(format!("brod.army.{a}.name"), &a), "the army's name text");
+    ws.undo().unwrap();
+    ws.undo().unwrap();
+    assert_eq!(ws.text_of(BROD).unwrap(), map_before, "the tables are gone");
+    assert_eq!(texts_of(&ws), texts_before, "the texts are gone");
+}
+
+/// The texts of every texts file of the package, by file.
+fn texts_of(ws: &Workspace) -> Vec<(String, String)> {
+    ws.entries.iter().filter(|e| e.starts_with("texts/")).map(|e| (e.clone(), ws.text_of(e).unwrap_or_default())).collect()
+}
+
+/// A placed building and army compile on the install, at their cells.
+#[test]
+fn a_placed_building_and_army_compile_on_the_install() {
+    if std::env::var_os(crate::dt::install::ENV_VAR).is_none() {
+        return;
+    }
+    use crate::studio::place::Place;
+    let install = crate::dt::install::DtInstall::from_env().unwrap();
+    let copy = Copy::of("pepelnaya-marka");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let b = ws.place("brod", Place::Building { kind: "village", cell: (3, 3) }).unwrap().unwrap();
+    let a = ws.place("brod", Place::Army { model: "feudal", cell: (10, 10) }).unwrap().unwrap();
+    ws.save_all().unwrap();
+    let (pkg, _) = ws.read_package().unwrap();
+    let mut view = map::MapView::default();
+    view.show("brod");
+    let problems = view.compile(&pkg, &install, "en");
+    let errors: Vec<_> = problems.iter().filter(|d| d.severity == Sev::Error).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(problems.is_empty(), "{problems:?}");
+    let good = view.current().expect("brod compiles");
+    let spec = pkg.maps["brod"].spec.as_ref().unwrap();
+    assert_eq!(map::hit(&good.compiled, spec, (3, 3)), Some(map::Selection::Building(b)));
+    assert_eq!(map::hit(&good.compiled, spec, (10, 10)), Some(map::Selection::Army(a)));
+}
+
+/// The real map given by `STUDIO_PLACE_PKG` (a package folder) and `STUDIO_PLACE_MAP` (its map id),
+/// with `STUDIO_PLACE_TMP` for the copy: one building and one army placed on it compile without
+/// errors. `cargo test --profile fasttest --lib studio::tests::place_on_a_real_map -- --ignored`.
+#[test]
+#[ignore = "needs a real package: see the STUDIO_PLACE_* variables"]
+fn place_on_a_real_map() {
+    use crate::studio::place::Place;
+    let (Ok(pkg_dir), Ok(map), Ok(tmp)) = (std::env::var("STUDIO_PLACE_PKG"), std::env::var("STUDIO_PLACE_MAP"), std::env::var("STUDIO_PLACE_TMP")) else {
+        println!("place_on_a_real_map: STUDIO_PLACE_PKG, STUDIO_PLACE_MAP and STUDIO_PLACE_TMP are not set");
+        return;
+    };
+    let install = crate::dt::install::DtInstall::from_env().unwrap();
+    let dest = PathBuf::from(&tmp).join("place-copy");
+    let _ = fs::remove_dir_all(&dest);
+    copy_dir(Path::new(&pkg_dir), &dest);
+    let mut ws = Workspace::open(&dest).unwrap();
+    ws.place(&map, Place::Building { kind: "village", cell: (40, 40) }).unwrap();
+    ws.place(&map, Place::Army { model: "feudal", cell: (46, 46) }).unwrap();
+    ws.save_all().unwrap();
+    let (pkg, _) = ws.read_package().unwrap();
+    let mut view = map::MapView::default();
+    view.show(&map);
+    let problems = view.compile(&pkg, &install, "en");
+    let errors: Vec<_> = problems.iter().filter(|d| d.severity == Sev::Error).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let _ = fs::remove_dir_all(&dest);
+}
+
+/// Timing probe on a real map (`RAZDOR_STUDIO_PKG`: a copy of a package folder; run with `--ignored
+/// --nocapture`): a marquee delete of about 50 tables, its undo and redo, then a cut and its undo.
+/// Prints the time of each step and the bytes the history keeps for the delete.
+#[test]
+#[ignore]
+fn marquee_delete_and_cut_timing_on_a_real_map() {
+    use crate::studio::geometry::CellRect;
+    use crate::studio::select::Mask;
+    use std::time::Instant;
+    let pkg = std::env::var("RAZDOR_STUDIO_PKG").expect("RAZDOR_STUDIO_PKG");
+    let mut ws = Workspace::open(Path::new(&pkg)).expect("package");
+    let map = fs::read_dir(Path::new(&pkg).join("maps")).unwrap().next().unwrap().unwrap().file_name().to_string_lossy().into_owned();
+    let i = ws.open_terrain(&map).unwrap();
+    let (w, h) = (ws.terrains[i].terrain.width, ws.terrains[i].terrain.height);
+    let file = format!("maps/{map}/map.toml");
+    let text = ws.text_of(&file).unwrap();
+    let cells: Vec<(i64, i64)> = ed::spans(&file, &text).unwrap().into_iter().filter_map(|(_, r)| brush::cell_of_fragment(&text[r])).collect();
+    let c = cells[cells.len() / 2];
+    let count = |sel: &Mask| ed::spans(&file, &text).unwrap().into_iter().filter(|(l, r)| l.kind != Kind::Hero && brush::cell_of_fragment(&text[r.clone()]).is_some_and(|(x, y)| sel.get(x, y))).count();
+    let mut r = 1i64;
+    let sel = loop {
+        let sel = Mask::of_rect(w, h, CellRect { x0: (c.0 - r) as i32, y0: (c.1 - r) as i32, x1: (c.0 + r) as i32, y1: (c.1 + r) as i32 });
+        if count(&sel) >= 50 || r > 500 {
+            break sel;
+        }
+        r += 1;
+    };
+    let target = region::Target::all();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("selection: radius {r}, {} tables", count(&sel));
+    let t = Instant::now();
+    region::copy_selection(&mut ws, &map, &sel, &target).unwrap();
+    eprintln!("copy (spans read): {:.1} ms", ms(t));
+    let t = Instant::now();
+    region::copy_selection(&mut ws, &map, &sel, &target).unwrap();
+    eprintln!("copy (spans cached): {:.1} ms", ms(t));
+    let t = Instant::now();
+    ws.with_spans(&file, |spans| spans.iter().filter(|(_, r)| brush::cell_of_fragment(&text[r.clone()]).is_some()).count()).unwrap();
+    eprintln!("cell of each table (toml parse per table, cached spans): {:.1} ms", ms(t));
+    let kept = ws.history.kept_bytes();
+    let t = Instant::now();
+    let n = region::clear(&mut ws, &map, &sel, &target, "delete").unwrap();
+    eprintln!("delete {n} tables: {:.1} ms, history keeps +{} bytes", ms(t), ws.history.kept_bytes() - kept);
+    let t = Instant::now();
+    ws.undo().unwrap();
+    eprintln!("undo of delete: {:.1} ms", ms(t));
+    assert_eq!(ws.text_of(&file).unwrap(), text, "undo restores the text exactly");
+    let t = Instant::now();
+    ws.redo().unwrap();
+    eprintln!("redo of delete: {:.1} ms", ms(t));
+    ws.undo().unwrap();
+    let t = Instant::now();
+    region::cut(&mut ws, &map, &sel, &target).unwrap();
+    eprintln!("cut: {:.1} ms", ms(t));
+    let t = Instant::now();
+    ws.undo().unwrap();
+    eprintln!("undo of cut: {:.1} ms", ms(t));
+    assert_eq!(ws.text_of(&file).unwrap(), text, "undo of the cut restores the text exactly");
+}
+
+#[test]
+fn a_dirty_file_changed_on_disk_is_not_saved_until_its_question_is_answered() {
+    let copy = Copy::of("hello-story");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    let idx = ws.open_doc("package.toml").unwrap();
+    let on_disk_before = fs::read_to_string(copy.0.join("package.toml")).unwrap();
+    ws.docs[idx].text.push_str("# typed\n");
+    let disk = format!("{}# disk\n", ws.docs[idx].saved);
+    assert!(matches!(ws.on_disk_change("package.toml", &disk), Reconcile::Asks { .. }));
+    assert!(ws.save(idx).is_err(), "a save would write over the disk text");
+    assert_eq!(fs::read_to_string(copy.0.join("package.toml")).unwrap(), on_disk_before);
+    ws.keep_mine("package.toml", &disk).unwrap();
+    ws.save(idx).unwrap();
+    assert!(!ws.docs[idx].is_dirty());
+    assert_eq!(fs::read_to_string(copy.0.join("package.toml")).unwrap(), ws.docs[idx].text);
+}
+
+#[test]
+fn a_text_file_whose_creation_is_undone_can_be_created_again() {
+    let copy = Copy::of("hello-story");
+    let mut ws = Workspace::open(&copy.0).unwrap();
+    ws.create_text_file("texts/new-lang.toml", "a = 1\n", "new text").unwrap();
+    assert!(ws.undo().unwrap().is_some());
+    ws.create_text_file("texts/new-lang.toml", "b = 2\n", "new text").unwrap();
+    let open: Vec<_> = ws.docs.iter().filter(|d| d.path == "texts/new-lang.toml").collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].text, "b = 2\n");
+    assert!(ws.create_text_file("texts/new-lang.toml", "c = 3\n", "new text").is_err(), "an open text is not created twice");
 }

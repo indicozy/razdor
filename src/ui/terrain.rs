@@ -644,11 +644,16 @@ fn code_texel(code: u8) -> [u8; 4] {
 /// blue = code(c + (0, 1)), alpha = code(c + (1, 1)), each code clamped to the map as
 /// [`edge_cell`] does, in the cell texel's encoding ([`code_texel`]).
 pub fn neighbour_texels(codes: &[u8], w: u32, h: u32) -> Vec<u8> {
+    neighbour_texels_in(codes, w, h, (0, 0, w as i32 + 1, h as i32 + 1))
+}
+
+/// [`neighbour_texels`] for the texels `x0..=x1` × `y0..=y1` only (texel coordinates, the ring included), row by row.
+pub fn neighbour_texels_in(codes: &[u8], w: u32, h: u32, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> Vec<u8> {
     let (wi, hi) = (w as i32, h as i32);
     let code = |x: i32, y: i32| codes[(edge_cell(y, hi) * wi + edge_cell(x, wi)) as usize];
-    let mut out = Vec::with_capacity(((wi + 2) * (hi + 2) * 4) as usize);
-    for ty in 0..hi + 2 {
-        for tx in 0..wi + 2 {
+    let mut out = Vec::with_capacity(((x1 - x0 + 1).max(0) * (y1 - y0 + 1).max(0) * 4) as usize);
+    for ty in y0..=y1 {
+        for tx in x0..=x1 {
             let (cx, cy) = (tx - 1, ty - 1);
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 out.push(code_texel(code(cx + dx, cy + dy))[0]);
@@ -656,6 +661,42 @@ pub fn neighbour_texels(codes: &[u8], w: u32, h: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The cell texture's texels for the cells `x0..=x1` × `y0..=y1` only, row by row ([`code_texel`]).
+fn code_texels_in(codes: &[u8], w: u32, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> Vec<u8> {
+    let mut out = Vec::with_capacity(((x1 - x0 + 1).max(0) * (y1 - y0 + 1).max(0) * 4) as usize);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            out.extend_from_slice(&code_texel(codes[(y as u32 * w + x as u32) as usize]));
+        }
+    }
+    out
+}
+
+/// An inclusive rectangle of texels or cells: `x0, y0, x1, y1`.
+type Rect4 = (i32, i32, i32, i32);
+
+/// The textures a change of `changed` cells (on a `w`×`h` map) touches, as inclusive rectangles: the cell texture's
+/// cells (the changed ones and one cell around) and the neighbours texture's texels (a change of cell `c` is read by
+/// the texels around it, see [`neighbour_texels`], so two around). `None` when no cell is on the map.
+pub fn patch_rects(changed: &[(u32, u32)], w: u32, h: u32) -> Option<(Rect4, Rect4)> {
+    let (wi, hi) = (w as i32, h as i32);
+    let inside = changed.iter().filter(|&&(x, y)| x < w && y < h).map(|&(x, y)| (x as i32, y as i32));
+    let (x0, y0, x1, y1) = inside.fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |(a, b, c, d), (x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
+    if x0 > x1 {
+        return None;
+    }
+    let cells = ((x0 - 1).max(0), (y0 - 1).max(0), (x1 + 1).min(wi - 1), (y1 + 1).min(hi - 1));
+    let texels = ((x0 - 1).max(0), (y0 - 1).max(0), (x1 + 2).min(wi + 1), (y1 + 2).min(hi + 1));
+    Some((cells, texels))
+}
+
+/// Uploads the RGBA8 bytes of the inclusive rectangle `(x0, y0, x1, y1)` into `tex` (`patch_codes`).
+fn upload_rect(tex: &Texture2D, bytes: Vec<u8>, (x0, y0, x1, y1): (i32, i32, i32, i32)) {
+    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+    let image = macroquad::texture::Image { bytes, width: w as u16, height: h as u16 };
+    tex.update_part(&image, x0, y0, w, h);
 }
 
 /// The textures one map's draws bind (clones share the texture).
@@ -1219,6 +1260,44 @@ impl TerrainLayer {
         tex
     }
 
+    /// Patches the cached cell textures of a map kept by its codes (the Studio's paint stroke; `gen` None) for the
+    /// `changed` cells: their codes in the cache, and the cell and neighbour textures around them (`patch_rects`),
+    /// uploaded in place. The road bake, the water, the weather and the paths keep what the last full build made
+    /// until [`TerrainLayer::invalidate_cells`]. Returns false, and changes nothing, when no such cache of this size
+    /// is there (the next draw then makes the textures in full). Cells not in `changed` must equal the cache's codes.
+    pub fn patch_codes(&self, codes: &[u8], (w, h): (u32, u32), changed: &[(u32, u32)]) -> bool {
+        let mut cache = self.cells.borrow_mut();
+        let Some(c) = cache.as_mut() else { return false };
+        if c.gen.is_some() || c.size != (w, h) || c.codes.len() != codes.len() || codes.len() != (w * h) as usize {
+            return false;
+        }
+        let Some((cells, texels)) = patch_rects(changed, w, h) else { return true };
+        for &(x, y) in changed.iter().filter(|&&(x, y)| x < w && y < h) {
+            let i = (y * w + x) as usize;
+            c.codes[i] = codes[i];
+        }
+        upload_rect(&c.tex.cells, code_texels_in(codes, w, cells), cells);
+        upload_rect(&c.tex.neighbours, neighbour_texels_in(codes, w, h, texels), texels);
+        true
+    }
+
+    /// The cells whose codes differ from the cached ones (`patch_codes`' input for a change made outside a stroke, such
+    /// as a fill, a cut, an undo or a paste). `None` when there is no cache of this size, or the cache is keyed by a
+    /// generation (the next draw then makes the textures in full).
+    pub fn changed_cells(&self, codes: &[u8], (w, h): (u32, u32)) -> Option<Vec<(u32, u32)>> {
+        let cache = self.cells.borrow();
+        let c = cache.as_ref()?;
+        if c.gen.is_some() || c.size != (w, h) || c.codes.len() != codes.len() || codes.len() != (w * h) as usize {
+            return None;
+        }
+        Some(diff_cells(&c.codes, codes, w))
+    }
+
+    /// Drops the cached textures of the map's codes: the next draw makes them in full (the Studio's stroke end).
+    pub fn invalidate_cells(&self) {
+        *self.cells.borrow_mut() = None;
+    }
+
     /// The weather's masks of a `w`×`h` map (kept with the cells: rebuilt only when the codes or the
     /// flow change). `flow` as in [`TerrainLayer::draw`].
     pub fn weather_masks(&self, codes: &[u8], (w, h): (u32, u32), flow: &[(f32, f32)], gen: Option<u64>) -> WeatherMasks {
@@ -1689,8 +1768,57 @@ mod shading_rate {
     pub fn end() {}
 }
 
+/// The cells at which `new` differs from `old` (both `w` cells wide, index `y * w + x`), in index order.
+fn diff_cells(old: &[u8], new: &[u8], w: u32) -> Vec<(u32, u32)> {
+    old.iter()
+        .zip(new)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| ((i as u32) % w, (i as u32) / w))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diff_cells_lists_the_changed_cells_in_order() {
+        let old = [0u8, 1, 2, 3, 4, 5];
+        let new = [0u8, 9, 2, 3, 4, 7];
+        assert_eq!(super::diff_cells(&old, &new, 3), vec![(1, 0), (2, 1)]);
+        assert!(super::diff_cells(&old, &old, 3).is_empty());
+    }
+
+    /// CPU part of the full terrain rebuild on a 200x200 map (run with `--ignored --nocapture`): the bank distance,
+    /// the wide water, the safe cells, the road bake and the weather masks (the texture uploads are not timed).
+    #[test]
+    #[ignore]
+    fn full_rebuild_cpu_timing_200x200() {
+        let (w, h) = (200u32, 200u32);
+        let codes: Vec<u8> = (0..w * h).map(|i| { let (x, y) = (i % w, i / w); if (x / 20 + y / 30) % 3 == 0 { (i * 7 % 16) as u8 } else { (x / 9 % 4) as u8 } }).collect();
+        let n = 5u32;
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = crate::ui::water::bank_distance(&codes, (w, h)); }
+        eprintln!("bank_distance: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let bank = crate::ui::water::bank_distance(&codes, (w, h));
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = crate::ui::water::wide_water(&bank, (w, h)); }
+        eprintln!("wide_water: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = super::road_bake::safe_cells(&codes, w, h); }
+        eprintln!("safe_cells: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = super::road_bake::bake_for_map(&codes, w, h); }
+        eprintln!("bake_for_map: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = crate::ui::weather::mask_texels(&codes, false); }
+        eprintln!("mask_texels: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let mut changed = codes.clone();
+        changed[777] ^= 1;
+        let t = std::time::Instant::now();
+        for _ in 0..100 { let _ = super::diff_cells(&codes, &changed, w); }
+        eprintln!("diff_cells (one changed cell, the edit frame's extra): {:.4} ms", t.elapsed().as_secs_f64() * 1000.0 / 100.0);
+    }
+
     use super::{variants_to_evict, MAX_TERRAIN_VARIANTS};
 
     #[test]
@@ -1935,6 +2063,100 @@ mod tests {
         let (tx, ty) = (i.clamp(-1, w) + 1, j.clamp(-1, h) + 1);
         let at = ((ty * (w + 2) + tx) * 4) as usize;
         [0, 1, 2, 3].map(|c| ((tex[at + c] as f32 / 255.0) * 15.0 + 0.5).floor() as u8)
+    }
+
+    /// Copies `bytes` (the rectangle `rect`, row by row) into a texture's bytes `stride` texels wide: what
+    /// `upload_rect` does on the GPU.
+    fn blit(mirror: &mut [u8], stride: i32, (x0, y0, x1, y1): (i32, i32, i32, i32), bytes: &[u8]) {
+        let row = ((x1 - x0 + 1) * 4) as usize;
+        for (r, y) in (y0..=y1).enumerate() {
+            let at = ((y * stride + x0) * 4) as usize;
+            mirror[at..at + row].copy_from_slice(&bytes[r * row..(r + 1) * row]);
+        }
+    }
+
+    #[test]
+    fn patched_cell_textures_equal_a_full_rebuild() {
+        // A 13×9 map of pseudo-random codes; 24 changed cells, the corners and the edges among them.
+        let (w, h) = (13u32, 9u32);
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as u32
+        };
+        let old: Vec<u8> = (0..w * h).map(|_| (next() % 16) as u8).collect();
+        let mut new = old.clone();
+        let mut changed = vec![(0u32, 0u32), (w - 1, h - 1), (0, h - 1), (w - 1, 0)];
+        changed.extend((0..20).map(|_| (next() % w, next() % h)));
+        for &(x, y) in &changed {
+            new[(y * w + x) as usize] = (next() % 16) as u8;
+        }
+        // The CPU data of the cached textures: the cell texture and the neighbours texture, built for the old codes.
+        let full_cells = |codes: &[u8]| code_texels_in(codes, w, (0, 0, w as i32 - 1, h as i32 - 1));
+        let mut mirror_cells = full_cells(&old);
+        let mut mirror_nb = neighbour_texels(&old, w, h);
+        assert_ne!(mirror_cells, full_cells(&new), "the change is visible before the patch");
+        let ((cx0, cy0, cx1, cy1), texels) = patch_rects(&changed, w, h).expect("cells on the map");
+        // The rectangles reach one cell around the change, and the texels that read it (two around it).
+        let (xs, ys): (Vec<i32>, Vec<i32>) = changed.iter().map(|&(x, y)| (x as i32, y as i32)).unzip();
+        assert_eq!(cx0, (xs.iter().min().unwrap() - 1).max(0));
+        assert_eq!(cy1, (ys.iter().max().unwrap() + 1).min(h as i32 - 1));
+        assert_eq!(texels.2, (xs.iter().max().unwrap() + 2).min(w as i32 + 1));
+        blit(&mut mirror_cells, w as i32, (cx0, cy0, cx1, cy1), &code_texels_in(&new, w, (cx0, cy0, cx1, cy1)));
+        blit(&mut mirror_nb, w as i32 + 2, texels, &neighbour_texels_in(&new, w, h, texels));
+        assert_eq!(mirror_cells, full_cells(&new), "the patched cell texture is the full rebuild");
+        assert_eq!(mirror_nb, neighbour_texels(&new, w, h), "the patched neighbours texture is the full rebuild");
+        assert!(patch_rects(&[(w, h)], w, h).is_none(), "no cell on the map: nothing to patch");
+    }
+
+    /// CPU time of a painted stroke frame against a full rebuild, on a real map (`RAZDOR_STUDIO_PKG`: a package
+    /// folder; run with `--ignored --nocapture`). The GPU uploads are not timed (they need GL).
+    #[test]
+    #[ignore]
+    fn stroke_frame_cpu_timing_on_a_real_map() {
+        let pkg = std::env::var("RAZDOR_STUDIO_PKG").expect("RAZDOR_STUDIO_PKG");
+        let mut ws = razdor::studio::Workspace::open(std::path::Path::new(&pkg)).expect("package");
+        let map = std::fs::read_dir(std::path::Path::new(&pkg).join("maps")).unwrap().next().unwrap().unwrap().file_name().to_string_lossy().into_owned();
+        let i = ws.open_terrain(&map).expect("terrain");
+        let (codes, w, h) = (ws.terrains[i].terrain.cells.clone(), ws.terrains[i].terrain.width, ws.terrains[i].terrain.height);
+        let ms = |t: std::time::Instant, n: u32| t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+        let n = 20u32;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(road_bake::bake_for_map(&codes, w, h));
+        }
+        eprintln!("road bake: {:.2} ms per full rebuild", ms(t, n));
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            let bank = super::water::bank_distance(&codes, (w, h));
+            let wide = super::water::wide_water(&bank, (w, h));
+            std::hint::black_box(bank_texels(&bank, &wide, &road_bake::safe_cells(&codes, w, h)));
+        }
+        eprintln!("water bank and safe cells: {:.2} ms per full rebuild", ms(t, n));
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(crate::ui::weather::mask_texels(&codes, false));
+        }
+        eprintln!("weather masks: {:.2} ms per full rebuild", ms(t, n));
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(code_texels_in(&codes, w, (0, 0, w as i32 - 1, h as i32 - 1)));
+            std::hint::black_box(neighbour_texels(&codes, w, h));
+        }
+        eprintln!("cell and neighbour texels: {:.3} ms per full rebuild", ms(t, n));
+        // A stroke frame: 24 cells painted (a brush of about 5 cells wide, moving on).
+        let mut edited = codes.clone();
+        let changed: Vec<(u32, u32)> = (0..24u32).map(|k| (100 + k % 5, 100 + k / 5)).collect();
+        for &(x, y) in &changed {
+            edited[(y * w + x) as usize] ^= 3;
+        }
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            let ((cx0, cy0, cx1, cy1), texels) = patch_rects(&changed, w, h).unwrap();
+            std::hint::black_box(code_texels_in(&edited, w, (cx0, cy0, cx1, cy1)));
+            std::hint::black_box(neighbour_texels_in(&edited, w, h, texels));
+        }
+        eprintln!("stroke frame (24 cells), patch CPU: {:.3} ms", ms(t, n));
     }
 
     #[test]

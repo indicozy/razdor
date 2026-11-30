@@ -11,19 +11,18 @@
 //! a file changed on disk is reconciled with the open text (`reconcile`), and tables are added and
 //! removed (`place`).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use toml_edit::DocumentMut;
-
 use crate::dt::install::DtInstall;
 use crate::pack::compile::Compiled;
 use crate::pack::diag::{Diagnostic, Report, Severity};
 use crate::pack::files::{refused_path, Files};
-use crate::pack::load::{line_of, Package};
-use crate::pack::reach::Site;
+use crate::pack::load::Package;
 use crate::pack::terrain::Palette;
 
 pub mod brush;
@@ -40,12 +39,15 @@ pub mod reconcile;
 pub mod geometry;
 pub mod guarded;
 pub mod newpkg;
+pub mod objects;
 pub mod region;
 pub mod select;
 pub mod texts;
 pub mod worker;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod feature_tests;
 
 pub use edit::{Edit, Kind, Locator};
 pub use history::{Change, Step};
@@ -77,6 +79,12 @@ pub struct Workspace {
     pub stale: Vec<Stale>,
     /// The undo and redo stacks of the package.
     pub history: history::History,
+    /// The open documents whose disk text changed under them and that the user has not answered yet
+    /// (`Reconcile::Asks`). Such a document is not saved: that would write over the disk text.
+    pub unanswered: Vec<String>,
+    /// The table spans of the TOML files read so far, each kept with the text it was read from (see
+    /// [`Workspace::with_spans`]).
+    spans_cache: RefCell<HashMap<String, SpanCache>>,
     /// The text burst being typed: its file and the file's text before the burst.
     burst: Option<(String, String)>,
     /// The paint stroke in progress: its terrain's path and the cells it touched, each with the
@@ -84,6 +92,16 @@ pub struct Workspace {
     stroke: Option<Stroke>,
     /// The changes of the operation in progress (`begin_group`): they become one undo step.
     group: Option<Vec<history::Change>>,
+}
+
+/// The table spans of one TOML file and the text they were read from: they hold for that text only.
+#[derive(Debug)]
+struct SpanCache {
+    text: String,
+    spans: Vec<(Locator, Range<usize>)>,
+    /// The object rows of the text (`brush::object_rows`), read once and then moved with the
+    /// fast edits (see [`shift_rows`]); `None` until a brush asks for them.
+    rows: Option<Arc<Vec<brush::ObjectRow>>>,
 }
 
 /// A paint stroke: the cells it touched and their codes before the stroke.
@@ -134,13 +152,13 @@ impl Stale {
     }
 }
 
-/// What an installed rebuild gave the screens: the map it is of, its compile and its unreached
-/// story cells. Empty when the rebuild was not taken (a stale document).
+/// What an installed fast stage gave the screens: the map it is of, its compile and the map's table
+/// spans. Empty when the stage was not taken (a stale document).
 #[derive(Default)]
 pub struct Installed {
     pub map: Option<String>,
     pub compiled: Option<Result<Compiled, Report>>,
-    pub unreached: Option<Vec<Site>>,
+    pub spans: Option<build::MapSpans>,
 }
 
 impl Workspace {
@@ -163,6 +181,8 @@ impl Workspace {
             package: None,
             stale: Vec::new(),
             history: history::History::default(),
+            unanswered: Vec::new(),
+            spans_cache: RefCell::new(HashMap::new()),
             burst: None,
             stroke: None,
             group: None,
@@ -218,6 +238,9 @@ impl Workspace {
     pub fn save(&mut self, idx: usize) -> Result<(), String> {
         let doc = self.docs.get(idx).ok_or_else(|| format!("no open document {idx}"))?;
         let (path, text) = (doc.path.clone(), doc.text.clone());
+        if self.unanswered.contains(&path) {
+            return Err(format!("cannot save {path}: it changed on disk, and the change is not answered yet"));
+        }
         self.write_package_file(&path, text.as_bytes())?;
         let doc = &mut self.docs[idx];
         doc.saved = doc.text.clone();
@@ -322,20 +345,48 @@ impl Workspace {
         build::Job { root: self.root.clone(), overlays, map, lang: lang.to_string(), install }
     }
 
-    /// Takes a finished rebuild. A document that does not parse keeps the last good package (and is
-    /// listed in [`Workspace::stale`]): then the rebuild's own results are not taken either. The
-    /// checks' problems replace the last ones.
-    pub fn install(&mut self, built: build::Built) -> Installed {
-        self.stale = stale_docs(&self.docs);
+    /// Takes a finished fast stage. A document that does not parse keeps the last good package (and is
+    /// listed in [`Workspace::stale`], with the stale list the build read): then the stage is not taken
+    /// (`None`), and neither is its slow stage. The stale list is the one the build computed from its
+    /// own texts, so it describes the package this stage holds.
+    pub fn install_fast(&mut self, fast: build::Fast) -> Option<Installed> {
+        self.stale = fast.stale;
         if !self.stale.is_empty() && self.package.is_some() {
             let mut problems: Vec<Diagnostic> = self.stale.iter().map(Stale::diagnostic).collect();
             problems.extend(self.problems.iter().filter(|d| !self.stale.iter().any(|s| s.path == d.file)).cloned());
             self.problems = problems;
-            return Installed::default();
+            return None;
         }
-        self.problems = built.report.diagnostics;
-        self.package = Some(Arc::new(built.package));
-        Installed { map: built.map, compiled: built.compiled, unreached: built.unreached }
+        self.package = Some(fast.package);
+        let mut spans = fast.spans;
+        // The shown map's spans come with the text they were read from: a Place needs no parse.
+        if let Some(ms) = spans.as_mut() {
+            if let Some(text) = ms.text.take() {
+                let file = format!("maps/{}/map.toml", ms.map);
+                // The object rows read for this very text are kept (a build of the text a brush works on).
+                let mut cache = self.spans_cache.borrow_mut();
+                let rows = cache.get(&file).filter(|c| c.text == text).and_then(|c| c.rows.clone());
+                cache.insert(file, SpanCache { text, spans: ms.spans.clone(), rows });
+            }
+        }
+        Some(Installed { map: fast.map, compiled: fast.compiled, spans })
+    }
+
+    /// Takes the checks' problems of a finished slow stage (the one of the fast stage taken last).
+    pub fn install_slow(&mut self, report: Report) {
+        self.problems = report.diagnostics;
+    }
+
+    /// Takes a whole rebuild: its fast stage, then its slow one when the fast one was taken. Empty
+    /// when the fast stage was not taken (a stale document).
+    pub fn install(&mut self, built: build::Built) -> Installed {
+        match self.install_fast(built.fast) {
+            Some(done) => {
+                self.install_slow(built.slow.report);
+                done
+            }
+            None => Installed::default(),
+        }
     }
 
     /// Re-reads the package from the disk with the open documents' text over their files, runs the
@@ -387,14 +438,121 @@ impl Workspace {
         let file = edit.locator().file.clone();
         let idx = self.open_doc(&file)?;
         let before = self.docs[idx].text.clone();
-        if let Some((line, message)) = edit::parse_error(&before) {
-            return Err(format!("stale: {file} line {line}: {message}"));
-        }
-        let after = edit::apply_to_text(&before, &edit)?;
+        let after = match self.edit_fast(&file, &before, &edit) {
+            Some(after) => after,
+            None => {
+                if let Some((line, message)) = edit::parse_error(&before) {
+                    return Err(format!("stale: {file} line {line}: {message}"));
+                }
+                edit::apply_to_text(&before, &edit)?
+            }
+        };
         let label = edit.label();
         self.docs[idx].text = after.clone();
         self.record(Step::text(file, before, after, label));
         Ok(())
+    }
+
+    /// Applies several edits of one map file as one undo step named `label`, through the cached
+    /// spans (each edit reads the text the last one left). Nothing changes when one of them fails.
+    /// Edits of several files are applied one by one.
+    pub fn apply_all(&mut self, label: &str, edits: Vec<Edit>) -> Result<(), String> {
+        let Some(file) = edits.first().map(|e| e.locator().file.clone()) else { return Ok(()) };
+        if edits.iter().any(|e| e.locator().file != file) {
+            return edits.into_iter().try_for_each(|e| self.apply(e));
+        }
+        self.end_text_edit();
+        let idx = self.open_doc(&file)?;
+        let before = self.docs[idx].text.clone();
+        let taken = self.spans_cache.borrow_mut().remove(&file).filter(|c| c.text == before);
+        let (mut spans, mut rows) = match taken {
+            Some(c) => (c.spans, c.rows),
+            None => match edit::spans(&file, &before) {
+                Ok(spans) => (spans, None),
+                Err(_) => {
+                    let (line, message) = edit::parse_error(&before).unwrap_or((1, "does not parse".into()));
+                    return Err(format!("stale: {file} line {line}: {message}"));
+                }
+            },
+        };
+        // Table edits go in one splice (the burn of a big map: one text, not one copy per edit); the
+        // others, and any batch the splice does not take, edit by edit. A batch of removals is one
+        // pass over the text too (`remove_all_in_place`).
+        let mut text = before.clone();
+        let removed: Vec<Locator> = edits.iter().filter_map(|e| if let Edit::Remove { at } = e { Some(at.clone()) } else { None }).collect();
+        let batch = if removed.len() == edits.len() {
+            edit::remove_all_in_place(&before, &mut spans, &removed)
+        } else {
+            edit::edit_batch_in_place(&before, &mut spans, &edits)
+        };
+        match batch {
+            Some((after, shifts)) => {
+                if let Some(rows) = rows.as_mut() {
+                    if removed.len() == edits.len() {
+                        // The removals' shifts go one by one, as the edits one by one would move the rows.
+                        for shift in &shifts {
+                            shift_rows(Arc::make_mut(rows), shift);
+                        }
+                    } else {
+                        shift_rows_changed(Arc::make_mut(rows), &shifts);
+                    }
+                }
+                text = after;
+            }
+            None => {
+                for edit in &edits {
+                    match edit::edit_in_place(&text, &mut spans, edit) {
+                        Some((after, shift)) => {
+                            if let Some(rows) = rows.as_mut() {
+                                shift_rows(Arc::make_mut(rows), &shift);
+                            }
+                            text = after;
+                        }
+                        None => {
+                            text = edit::apply_to_text(&text, edit)?;
+                            spans = edit::spans(&file, &text)?;
+                            rows = None;
+                        }
+                    }
+                }
+            }
+        }
+        if text != before {
+            self.docs[idx].text = text.clone();
+            self.record(Step::text(file.clone(), before, text.clone(), label));
+        }
+        self.spans_cache.borrow_mut().insert(file, SpanCache { text, spans, rows });
+        Ok(())
+    }
+
+    /// A table edit (see [`edit::edit_in_place`]) on the cached spans of `before`, which are read
+    /// (and kept) when they are not cached yet. `None` when the fast path does not take the edit,
+    /// or the text does not parse: the full path then decides, and names the line. A text that the
+    /// spans read is one that parses, so the fast path needs no parse check of its own.
+    fn edit_fast(&mut self, file: &str, before: &str, edit: &Edit) -> Option<String> {
+        let cached = self.spans_cache.borrow().get(file).is_some_and(|c| c.text == before);
+        if !cached {
+            let spans = edit::spans(file, before).ok()?;
+            self.spans_cache.borrow_mut().insert(file.to_string(), SpanCache { text: before.to_string(), spans, rows: None });
+        }
+        let mut cache = self.spans_cache.borrow_mut();
+        let entry = cache.get_mut(file)?;
+        let (after, shift) = edit::edit_in_place(before, &mut entry.spans, edit)?;
+        if let Some(rows) = entry.rows.as_mut() {
+            shift_rows(Arc::make_mut(rows), &shift);
+        }
+        entry.text = after.clone();
+        Some(after)
+    }
+
+    /// The `[[object]]` rows of a TOML file (`brush::object_rows`), read once per text and then kept
+    /// up to date by the fast edits. Empty when the text does not parse.
+    pub fn object_rows(&self, path: &str) -> Result<Arc<Vec<brush::ObjectRow>>, String> {
+        self.with_spans(path, |_| ())?;
+        let mut cache = self.spans_cache.borrow_mut();
+        let entry = cache.get_mut(path).ok_or_else(|| format!("no spans of {path}"))?;
+        let rows = entry.rows.get_or_insert_with(|| Arc::new(brush::object_rows(&entry.text)));
+        Ok(rows.clone())
     }
 
     /// Applies table edits to one text file (a package file, opened if it is not) as one undo step
@@ -449,13 +607,24 @@ impl Workspace {
     /// Creates a text file of the package (its text is `text`; not on disk until saved). Refused
     /// when the file exists or the path is not a package path. One undo step: undo empties it.
     pub fn create_text_file(&mut self, file: &str, text: &str, label: &str) -> Result<(), String> {
-        if self.root.join(file).exists() || self.docs.iter().any(|d| d.path == file) {
+        if self.root.join(file).exists() {
+            return Err(format!("{file} already exists"));
+        }
+        // A never-saved document, emptied by the undo of its creation, is open with no text: it is reused.
+        let reuse = self.docs.iter().position(|d| d.path == file);
+        if reuse.is_some_and(|i| !self.docs[i].text.is_empty() || !self.docs[i].saved.is_empty()) {
             return Err(format!("{file} already exists"));
         }
         safe_rel(file)?;
         self.end_text_edit();
-        self.docs.push(Doc { path: file.to_string(), text: text.to_string(), saved: String::new() });
-        self.record(Step::text(file, "", text, label));
+        let before = match reuse {
+            Some(i) => std::mem::replace(&mut self.docs[i].text, text.to_string()),
+            None => {
+                self.docs.push(Doc { path: file.to_string(), text: text.to_string(), saved: String::new() });
+                String::new()
+            }
+        };
+        self.record(Step::text(file, before.as_str(), text, label));
         Ok(())
     }
 
@@ -596,13 +765,7 @@ impl Workspace {
                 self.terrains[i].set_rect(*x, *y, *w, *h, codes);
                 Ok(())
             }
-            Change::Group(members) => {
-                if undo {
-                    members.iter().rev().try_for_each(|c| self.apply_change(c, true))
-                } else {
-                    members.iter().try_for_each(|c| self.apply_change(c, false))
-                }
-            }
+            Change::Group(members) => self.apply_members(members, undo),
             Change::File { path, before, after } => {
                 let bytes = if undo { before } else { after };
                 match bytes {
@@ -612,6 +775,35 @@ impl Workspace {
                 self.refresh_entries()
             }
         }
+    }
+
+    /// Applies a group's members: undo from the last to the first, redo from the first to the last. A
+    /// text that several members change is put in once, as its first member's before (undo) or its
+    /// last member's after (redo): the same text the one-by-one order ends with.
+    fn apply_members(&mut self, members: &[Change], undo: bool) -> Result<(), String> {
+        let mut finals: HashMap<&str, &str> = HashMap::new();
+        for c in members {
+            if let Change::Text { path, before, after } = c {
+                if undo {
+                    finals.entry(path.as_str()).or_insert(before.as_str());
+                } else {
+                    finals.insert(path.as_str(), after.as_str());
+                }
+            }
+        }
+        let order: Vec<&Change> = if undo { members.iter().rev().collect() } else { members.iter().collect() };
+        for c in order {
+            match c {
+                Change::Text { path, .. } => {
+                    if let Some(text) = finals.remove(path.as_str()) {
+                        let i = self.open_doc(path)?;
+                        self.docs[i].text = text.to_string();
+                    }
+                }
+                other => self.apply_change(other, undo)?,
+            }
+        }
+        Ok(())
     }
 
     /// Removes a file of the package (and its folder when that is left empty). Refused for a
@@ -703,7 +895,22 @@ impl Workspace {
 
     /// The byte ranges of the map tables of a TOML file (see `studio::edit::spans`).
     pub fn spans(&self, path: &str) -> Result<Vec<(Locator, Range<usize>)>, String> {
-        edit::spans(path, &self.text_of(path)?)
+        self.with_spans(path, <[_]>::to_vec)
+    }
+
+    /// Calls `f` with the table spans of a TOML file. They are kept with the text they were read
+    /// from, and used while the file's text is that text (compared, so an edit or an undo that
+    /// changes the text reads them again): a Place of a big map then parses nothing. An error when
+    /// the text does not parse.
+    pub fn with_spans<R>(&self, path: &str, f: impl FnOnce(&[(Locator, Range<usize>)]) -> R) -> Result<R, String> {
+        let text = self.text_of(path)?;
+        let cached = self.spans_cache.borrow().get(path).is_some_and(|c| c.text == text);
+        if !cached {
+            let spans = edit::spans(path, &text)?;
+            self.spans_cache.borrow_mut().insert(path.to_string(), SpanCache { text, spans, rows: None });
+        }
+        let cache = self.spans_cache.borrow();
+        Ok(f(&cache[path].spans))
     }
 
     /// The map table that holds byte `offset` of the file, if any.
@@ -746,16 +953,66 @@ impl Workspace {
     }
 }
 
-/// The open TOML documents whose text does not parse, with the parser's line and message.
-fn stale_docs(docs: &[Doc]) -> Vec<Stale> {
-    docs.iter()
-        .filter(|d| d.path.ends_with(".toml"))
-        .filter_map(|d| {
-            let err = d.text.parse::<DocumentMut>().err()?;
-            let line = err.span().map_or(1, |s| line_of(&d.text, s.start));
-            Some(Stale { path: d.path.clone(), line, message: err.message().to_string() })
-        })
-        .collect()
+/// Moves the cached object rows with a fast edit's shift: the rows keep the index of their table among
+/// the `[[object]]` tables. Other kinds leave them alone.
+fn shift_rows(rows: &mut Vec<brush::ObjectRow>, shift: &edit::Shift) {
+    use edit::Shift;
+    use edit::Kind;
+    match shift {
+        Shift::Removed { kind: Kind::Object, index } => {
+            rows.retain(|r| r.index != *index);
+            for r in rows.iter_mut().filter(|r| r.index > *index) {
+                r.index -= 1;
+            }
+        }
+        Shift::Added { kind: Kind::Object, first, fragment } => {
+            for mut r in brush::object_rows(fragment) {
+                r.index += first;
+                rows.push(r);
+            }
+        }
+        Shift::Changed { kind: Kind::Object, index, fragment } => {
+            rows.retain(|r| r.index != *index);
+            if let Some(mut r) = brush::object_rows(fragment).into_iter().next() {
+                r.index = *index;
+                let pos = rows.partition_point(|x| x.index < *index);
+                rows.insert(pos, r);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// [`shift_rows`] of many `Shift::Changed` at once, in one pass over the rows (a burn changes thousands
+/// of tables, and each `shift_rows` moves the whole list). The same rows as the shifts one after the
+/// other; the other shifts are not for this function (the batch of `edit_batch_in_place` only has
+/// `Changed` ones).
+fn shift_rows_changed(rows: &mut Vec<brush::ObjectRow>, shifts: &[edit::Shift]) {
+    use edit::{Kind, Shift};
+    let mut changed: std::collections::BTreeMap<usize, Option<brush::ObjectRow>> = std::collections::BTreeMap::new();
+    for shift in shifts {
+        if let Shift::Changed { kind: Kind::Object, index, fragment } = shift {
+            let row = brush::object_rows(fragment).into_iter().next().map(|mut r| {
+                r.index = *index;
+                r
+            });
+            changed.insert(*index, row);
+        }
+    }
+    if changed.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(rows.len() + changed.len());
+    for r in std::mem::take(rows) {
+        match changed.remove(&r.index) {
+            None => out.push(r),
+            Some(Some(new)) => out.push(new),
+            Some(None) => {}
+        }
+    }
+    out.extend(changed.into_values().flatten());
+    out.sort_by_key(|r| r.index);
+    *rows = out;
 }
 
 /// Whether `path` is a text file the studio opens (by its extension, any case).
