@@ -281,6 +281,28 @@ fn the_bench_battles_are_held_out() {
     }
 }
 
+/// A start met again is dropped, and the one kept is held out if either copy was.
+#[test]
+fn a_start_met_twice_is_kept_once_and_held_out_if_either_copy_is() {
+    let (mut starts, _) = gen::starts(&small(Path::new("."), 1));
+    let at = starts.iter().position(|s| s.split == 0).expect("a train battle");
+    let first = starts.remove(at);
+    let twin = gen::Start {
+        install: first.install,
+        set: first.set,
+        index: first.index,
+        split: 1,
+        name: format!("{} again", first.name),
+        battle: first.battle.clone(),
+    };
+    let (kept, dropped) = gen::dedupe_starts(vec![first, twin]);
+    assert_eq!(dropped, 1);
+    assert_eq!(kept.len(), 1, "one start for the two copies");
+    assert_eq!(kept[0].1.split, 1, "held out: the copy that is dropped was");
+    let (kept, dropped) = gen::dedupe_starts(kept.into_iter().map(|(_, s)| s).chain(starts.drain(..1)).collect());
+    assert_eq!((kept.len(), dropped), (2, 0), "a different battle is kept");
+}
+
 /// The lab's run by hand (`--ignored --nocapture`): `RAZDOR_VALUE_OUT` names the folder.
 #[test]
 #[ignore]

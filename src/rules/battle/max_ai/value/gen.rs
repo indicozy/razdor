@@ -188,7 +188,7 @@ impl Config {
 
 /// A battle as a game would begin it.
 pub(super) struct Start {
-    install: usize,
+    pub(super) install: usize,
     pub(super) set: usize,
     /// Its place among the install's battles of its set (`meta.battle`).
     pub(super) index: usize,
@@ -196,7 +196,7 @@ pub(super) struct Start {
     /// out of the training.
     pub(super) split: u8,
     pub(super) name: String,
-    battle: Battle,
+    pub(super) battle: Battle,
 }
 
 /// An install, for the manifest (`meta.install` is its place: the demo's is 0).
@@ -232,6 +232,8 @@ pub(crate) struct Counts {
     pub searches: u64,
     /// Max decisions inside `mm` games.
     pub mm_decisions: u64,
+    /// Starts dropped because an earlier start has the same key (`dedupe_starts`).
+    pub duplicate_starts: u64,
     pub games: [u64; 4],
     pub game_steps: [u64; 4],
     pub features_ns: u64,
@@ -244,7 +246,7 @@ impl Counts {
         macro_rules! sum {
             ($($f:ident),* $(,)?) => { $(self.$f = self.$f.saturating_add(o.$f);)* };
         }
-        sum!(starts, positions, unique, saturated, rollouts, rollout_steps, rollout_ns, rollout_unfinished, selfplay_games, selfplay_decisions, selfplay_steps, selfplay_nodes, selfplay_ns, selfplay_unfinished, searches, mm_decisions, features_ns);
+        sum!(starts, positions, unique, saturated, rollouts, rollout_steps, rollout_ns, rollout_unfinished, selfplay_games, selfplay_decisions, selfplay_steps, selfplay_nodes, selfplay_ns, selfplay_unfinished, searches, mm_decisions, duplicate_starts, features_ns);
         for k in 0..4 {
             (self.games[k], self.game_steps[k]) = (self.games[k] + o.games[k], self.game_steps[k] + o.game_steps[k]);
         }
@@ -733,6 +735,53 @@ fn play(run: &Run, b: &mut Battle, kind: u8, start: &Start, part: &mut Part, c: 
 
 /// A worker: takes starts until none are left (or the cap is reached), each from the
 /// thread's own patch globals, into its own part.
+/// The key of a start: its first position's [`Battle::max_key`], begun as the worker begins it
+/// (the patch's START globals, no log). `None`: no unit to act, so it is no start at all.
+fn start_key(start: &Start) -> Option<u128> {
+    let saved = patch_globals();
+    set_patch_globals(PatchGlobals::START);
+    let mut b = start.battle.clone();
+    b.log_on = false;
+    b.begin();
+    let key = b.active().map(|id| b.max_key(b.fighters[id].team));
+    set_patch_globals(saved);
+    key
+}
+
+/// Keeps each start once, by [`start_key`], in the order given (nothing is sorted). A start whose
+/// key was seen is dropped, and the kept one is held out (split 1) if either copy was. Returns the
+/// kept starts with their keys, and how many were dropped (`Counts::duplicate_starts`).
+pub(super) fn dedupe_starts(starts: Vec<Start>) -> (Vec<(u128, Start)>, u64) {
+    let mut seen: HashMap<u128, usize> = HashMap::new();
+    let mut kept: Vec<(u128, Start)> = Vec::new();
+    let mut dropped = 0;
+    for start in starts {
+        let Some(key) = start_key(&start) else { continue };
+        match seen.get(&key) {
+            Some(&j) => {
+                dropped += 1;
+                if start.split == 1 {
+                    kept[j].1.split = 1;
+                }
+            }
+            None => {
+                seen.insert(key, kept.len());
+                kept.push((key, start));
+            }
+        }
+    }
+    (kept, dropped)
+}
+
+/// `starts.tsv`: one line per kept start, `key_hex \t install \t set \t index \t split \t name`.
+fn write_starts(dir: &Path, starts: &[(u128, Start)]) -> std::io::Result<()> {
+    let mut w = BufWriter::new(File::create(dir.join("starts.tsv"))?);
+    for (key, s) in starts {
+        writeln!(w, "{key:032x}\t{}\t{}\t{}\t{}\t{}", s.install, s.set, s.index, s.split, s.name.replace(['\t', '\n'], " "))?;
+    }
+    w.flush()
+}
+
 fn worker(run: &Run, part: &mut Part, c: &mut Counts) {
     loop {
         let start = {
@@ -807,10 +856,14 @@ pub(crate) fn run(cfg: &Config) -> Counts {
     assert!(!manifest_path.exists(), "{} holds a dataset already: remove it or choose another folder", manifest_path.display());
     std::fs::create_dir_all(&cfg.out).expect("the dataset's folder");
     let (starts, installs) = starts(cfg);
-    let mut total = Counts { load_ns: t0.elapsed().as_nanos() as u64, ..Default::default() };
+    let (kept, dropped) = dedupe_starts(starts);
+    write_starts(&cfg.out, &kept).expect("the starts' file");
+    let mut total = Counts { load_ns: t0.elapsed().as_nanos() as u64, duplicate_starts: dropped, ..Default::default() };
+    let starts: Vec<Start> = kept.into_iter().map(|(_, s)| s).collect();
     let run = &Run { cfg, store: Store::new(), queue: Mutex::new(starts), met: AtomicU64::new(0), taken: AtomicU64::new(0) };
     let n = run.queue.lock().unwrap_or_else(|e| e.into_inner()).len();
     println!("{} installs, {n} starts, {} threads; «Максимум» at {} actions and {} positions; one position in {} gets a self-play label", installs.len(), cfg.threads, cfg.depth, cfg.nodes, cfg.selfplay_mod);
+    println!("  {dropped} duplicate starts dropped (each kept once, held out if any copy was)");
     let t1 = Instant::now();
     // The threads still working; the progress line waits for all of them to finish.
     let active = &AtomicU64::new(cfg.threads as u64);
