@@ -597,7 +597,7 @@ Trap: `bench::Slot` is a cell; `std::cell::Cell` is the bench's own too (its `lo
   equal (`dt::dtm_dump::diff`), imports it twice to the same bytes, and plays 30 days on original and converted maps to
   the same fingerprint; `src/pack/import_gaps_ratchet.txt` holds gap counts per install.
 - Razdor Studio: the model in `src/studio/` (no UI), the screens in `src/ui/studio/` behind cargo feature `studio`
-  (default on desktop; compiled out of Android and iOS). `razdor --studio <folder>`, or «Редактор» in the main menu.
+  (default on every build, phones included; on a phone the packages live in the `packages` folder of the app's folder, and the folder pickers are desktop only). `razdor --studio <folder>`, or «Редактор» in the main menu (a tile on the phones).
   Not ported yet from `v2-packages`: records, story, scenarios, testers, the AI dock, generators.
 - Studio rebuilds (`studio/build.rs`, `studio/worker.rs`, `ui/studio/mod.rs`) run on the build thread in two stages.
   The fast stage (folder read, overlays, parse, the shown map compiled, its table spans, the stale TOML list) is applied

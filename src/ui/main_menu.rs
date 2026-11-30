@@ -41,7 +41,7 @@ pub enum Pick {
     /// The same window on its Mods tab: the last entry of the Mods link's list («Скачать моды…»).
     HubMods,
     /// Razdor Studio (`ui::studio`).
-    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(feature = "studio")]
     Studio,
 }
 
@@ -70,8 +70,11 @@ fn button_centre(i: usize) -> f32 {
 const PORTRAIT_SCALE: f32 = 1.6;
 /// The smallest touch target of a phone's link, in dp.
 const TOUCH_DP: f32 = 48.0;
-/// A tile of the bottom bar held upright, in dp (the mockup's four tiles, 64–72 dp tall).
+/// A tile of the bottom bar held upright, in dp (the mockup's tiles, 64–72 dp tall).
 const TILE_DP: f32 = 68.0;
+/// The link tiles: the custom battle, the maps and mods, «Редактор» (a build with the studio), the
+/// Discord and the Mods tile (`chip_links`); the bottom bar held upright, or the stack held sideways.
+const LINKS: usize = if cfg!(feature = "studio") { 5 } else { 4 };
 /// The bottom bar's margin at the screen's sides and the gap between its tiles, in dp.
 const CHIP_MARGIN_DP: f32 = 12.0;
 const CHIP_GAP_DP: f32 = 8.0;
@@ -761,9 +764,9 @@ struct PortraitMenu {
     /// of at least [`TOUCH_DP`]).
     chip_top: f32,
     chip_h: f32,
-    /// The four tiles, left to right (upright) or top to bottom (sideways): the custom battle, the
-    /// maps and mods, the Discord and the Mods tile (`chip_links`).
-    chips: [Rect; 4],
+    /// The tiles, left to right (upright) or top to bottom (sideways): the custom battle, the maps
+    /// and mods, «Редактор», the Discord and the Mods tile (`chip_links`).
+    chips: [Rect; LINKS],
     /// The baseline of the version line, just above the tiles (upright) or the bottom (sideways).
     foot_y: f32,
     /// The top of the logo: the space above it is free for the not-found block.
@@ -822,14 +825,14 @@ fn portrait_menu(sw: f32, sh: f32, k: f32, dp: f32, safe_top: f32, reserve: f32)
     let buttons = std::array::from_fn(|i| Rect::new(x, first + i as f32 * (size.y + gap), size.x, size.y));
     let margin = CHIP_MARGIN_DP * dp;
     let gap = CHIP_GAP_DP * dp;
-    let w = (sw - 2.0 * margin - 3.0 * gap) / 4.0;
+    let w = (sw - 2.0 * margin - (LINKS - 1) as f32 * gap) / LINKS as f32;
     let chips = std::array::from_fn(|j| Rect::new(margin + j as f32 * (w + gap), chip_top, w, chip_h));
     PortraitMenu { buttons, chip_top, chip_h, chips, foot_y, logo_top, scale: PORTRAIT_SCALE }
 }
 
 /// The menu held sideways on a phone (`dp` screen px per dp, `safe_top` as `portrait_menu`): the
 /// five ovals stay in the original's column (`landscape_buttons`, unchanged), the logo and the
-/// version line stay where the landscape menu puts them, and the four links are big tiles stacked
+/// version line stay where the landscape menu puts them, and the link tiles are a stack
 /// down the right edge (the owner's choice, 2026-11-09). The stack starts right of the logo and
 /// the column, ends above the version line, and each tile is [`TILE_DP`] tall or less to fit
 /// (never under [`TOUCH_DP`]).
@@ -853,8 +856,8 @@ fn landscape_menu(sw: f32, sh: f32, k: f32, dp: f32, safe_top: f32) -> PortraitM
     let left = right - room / 2.0;
     let top = safe_top + 8.0 * k;
     let bottom = version_y - VERSION_PHONE_DP * dp - 12.0 * k;
-    let tile_h = (TILE_DP * dp).min((bottom - top - 3.0 * gap) / 4.0);
-    let total = 4.0 * tile_h + 3.0 * gap;
+    let tile_h = (TILE_DP * dp).min((bottom - top - (LINKS - 1) as f32 * gap) / LINKS as f32);
+    let total = LINKS as f32 * tile_h + (LINKS - 1) as f32 * gap;
     let first = top + ((bottom - top) - total) / 2.0;
     let chips = std::array::from_fn(|j| Rect::new(left, first + j as f32 * (tile_h + gap), right - left, tile_h));
     PortraitMenu { buttons, chip_top: first, chip_h: tile_h, chips, foot_y, logo_top, scale: 1.0 }
@@ -1258,8 +1261,8 @@ fn sideways_promo(k: f32, dp: f32, promo: &super::ads::Promo) {
 /// The links in the landscape corners, over the original's version line: the custom battle, the
 /// maps and mods and the Discord at the left, the itch.io page too on desktop only (phones keep
 /// their tiles), the Mods link at the right (the mod played, or
-/// «Моды»; where the language link was, 2026-11-13). «Редактор» opens Razdor Studio on desktop builds (feature `studio`,
-/// default since 2026-11-30); the old `.DTm` editor stays unlinked. Returns what was picked.
+/// «Моды»; where the language link was, 2026-11-13). «Редактор» opens Razdor Studio on every build (feature `studio`);
+/// the old `.DTm` editor stays unlinked. Returns what was picked.
 fn corner_links(k: f32, mods: &[(String, razdor::hub::Text)], mod_choice: Option<&super::new_game::ModChoice>) -> Option<Pick> {
     let mut pick = None;
     let y = screen_height() - 22.0 * k - sideways_foot_extra(k);
@@ -1274,7 +1277,7 @@ fn corner_links(k: f32, mods: &[(String, razdor::hub::Text)], mod_choice: Option
         pick = Some(Pick::Hub);
     }
     x += measure(tr("Maps and mods"), size).width + 28.0 * k;
-    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(feature = "studio")]
     {
         let studio = tr("Editor");
         if link(studio, x, y, false, size) {
@@ -1306,42 +1309,48 @@ fn corner_links(k: f32, mods: &[(String, razdor::hub::Text)], mod_choice: Option
     pick
 }
 
-/// The links held upright: a bottom bar of four equal tiles (the mockup's), each a marble frame
+/// The links held upright: a bottom bar of equal tiles (the mockup's), each a marble frame
 /// with its icon (the game bar's own art, when the install has it) and its label under it. A
-/// tile is a touch target of [`TILE_DP`] high. The four: the custom battle, the maps and mods, the
-/// Discord and the Mods tile (where the language tile was, 2026-11-13).
+/// tile is a touch target of [`TILE_DP`] high. The tiles: the custom battle, the maps and mods,
+/// «Редактор» (label only), the Discord and the Mods tile (where the language tile was, 2026-11-13).
 fn chip_links(m: &PortraitMenu, k: f32, mods: &[(String, razdor::hub::Text)], mod_choice: Option<&super::new_game::ModChoice>) -> Option<Pick> {
     let mut pick = None;
     let dp = super::display::dp_px().unwrap_or(1.0);
-    let labels: [&str; 4] = [tr("Custom battle"), tr("Maps and mods"), "Discord", mods_label(mod_choice)];
-    // The game bar's icons (`button-icon-N`): 6 the crossed swords, 8 the map; the Discord and the
-    // Mods tiles have no icon in the install and show their label alone.
-    let icons: [Option<&str>; 4] = [Some("button-icon-6"), Some("button-icon-8"), None, None];
+    // The tiles in order, each with its label, its game bar icon (`button-icon-N`: 6 the crossed
+    // swords, 8 the map; the others have none in the install and show their label alone), and its
+    // link. «Редактор» is a tile only in a build with the studio.
+    let mut tiles: Vec<(&str, Option<&str>, Tile)> = vec![(tr("Custom battle"), Some("button-icon-6"), Tile::Custom), (tr("Maps and mods"), Some("button-icon-8"), Tile::Hub)];
+    #[cfg(feature = "studio")]
+    tiles.push((tr("Editor"), None, Tile::Studio));
+    tiles.push(("Discord", None, Tile::Discord));
+    tiles.push((mods_label(mod_choice), None, Tile::Mods));
     let w = m.chips[0].w;
     let marble = chrome::win("Win-marble");
     // Sideways the tiles are narrow: the labels keep their size and wrap inside the tile (`label_lines`).
     let wrap = screen_width() > screen_height();
-    // One size for the four labels (grown by `button_grow`): the largest that fits the widest of the
+    // One size for the labels (grown by `button_grow`): the largest that fits the widest of the
     // fixed ones. The Mods tile's text (the mod's title, say) wraps in its tile instead.
     let size = super::dt_font::legacy_metrics_if(true, || {
         let base = 14.0 * dp * super::display::button_grow();
         if wrap {
             return base;
         }
-        [tr("Custom battle"), tr("Maps and mods"), "Discord", tr(n_("Mods"))].iter().fold(base, |size, l| {
+        tiles.iter().map(|(label, _, tile)| if *tile == Tile::Mods { tr(n_("Mods")) } else { *label }).fold(base, |size, l| {
             let tw = measure(l, size).width;
             if tw > w - 8.0 * dp { size * (w - 8.0 * dp) / tw } else { size }
         })
     });
-    for (j, label) in labels.iter().enumerate() {
+    for (j, (label, icon, tile)) in tiles.iter().enumerate() {
         let r = m.chips[j];
         let lines = super::dt_font::legacy_metrics_if(true, || label_lines(label, r.w - 8.0 * dp, size, wrap));
-        let pressed = chip_tile(r, k, dp, &lines, size, icons[j], marble.as_ref());
-        match j {
-            0 if pressed => pick = Some(Pick::Custom),
-            1 if pressed => pick = Some(Pick::Hub),
-            2 if pressed => open_link(DISCORD_INVITE),
-            3 => {
+        let pressed = chip_tile(r, k, dp, &lines, size, *icon, marble.as_ref());
+        match tile {
+            Tile::Custom if pressed => pick = Some(Pick::Custom),
+            Tile::Hub if pressed => pick = Some(Pick::Hub),
+            #[cfg(feature = "studio")]
+            Tile::Studio if pressed => pick = Some(Pick::Studio),
+            Tile::Discord if pressed => open_link(DISCORD_INVITE),
+            Tile::Mods => {
                 if let Some(p) = mod_link_action(r, pressed, mods, mod_choice, k) {
                     pick = Some(p);
                 }
@@ -1350,6 +1359,17 @@ fn chip_links(m: &PortraitMenu, k: f32, mods: &[(String, razdor::hub::Text)], mo
         }
     }
     pick
+}
+
+/// The kinds of the link tiles (`chip_links`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tile {
+    Custom,
+    Hub,
+    #[cfg(feature = "studio")]
+    Studio,
+    Discord,
+    Mods,
 }
 
 /// The lines of a tile's label within `room` px: one line when it fits, else (and always sideways,
@@ -4755,13 +4775,14 @@ mod tests {
     }
 
     #[test]
-    fn the_mods_tile_is_the_fourth_of_the_bottom_row_at_the_margin() {
-        // Four equal tiles in one row at the bottom; the last (the Mods tile, where the language
+    fn the_mods_tile_is_the_last_of_the_bottom_row_at_the_margin() {
+        // The link tiles in one row at the bottom; the last (the Mods tile, where the language
         // tile was) ends at the margin.
         let (sw, sh, k, dp) = PHONE;
         let m = portrait_menu(sw, sh, k, dp, 0.0, 0.0);
-        let [a, b, c, d] = m.chips;
-        assert!(a.x < b.x && b.x < c.x && c.x < d.x, "left to right");
+        let a = m.chips[0];
+        let d = m.chips[LINKS - 1];
+        assert!(m.chips.windows(2).all(|p| p[0].x < p[1].x), "left to right");
         assert!(m.chips.iter().all(|t| close(t.y, m.chip_top) && close(t.w, a.w) && close(t.h, m.chip_h)), "one row of equal tiles");
         assert!(close(d.x + d.w, sw - CHIP_MARGIN_DP * dp), "the last tile ends at the margin");
         assert!(m.chip_h >= TOUCH_DP * dp, "tiles are {} px tall", m.chip_h);

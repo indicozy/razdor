@@ -45,7 +45,7 @@ toml_edit = "0.25"
 # Line diffs of a file changed on disk (`studio::reconcile`).
 similar = "3.2"
 # Razdor Studio's UI: egui 0.31 inside macroquad's window (`ui::studio`) and its docks.
-# Desktop only: the studio feature is compiled out of Android and iOS (see below).
+# On every build, phones included: a phone keeps its packages in the app's folder (`ui::studio::start`).
 egui-macroquad = { version = "0.17.3", optional = true }
 egui_dock = { version = "0.16", optional = true, features = ["serde"] }
 # Phosphor Regular icons for the studio's buttons (MIT; `data/fonts/Phosphor-MIT.txt`): egui 0.31.
@@ -97,7 +97,7 @@ depth-model = ["dep:earcutr", "dep:half", "dep:image", "dep:imageproc", "dep:tra
 # Build with `--no-default-features` for a silent game without it.
 audio = ["macroquad/audio"]
 # Razdor Studio: the editor for `.rzpack` packages (`razdor --studio`), egui over the game's window.
-# Compiled out of Android and iOS (the gated code is `cfg(all(feature = "studio", not(any(android, ios))))`).
+# On every build, Android and iOS included (the gated code is `cfg(feature = "studio")`).
 studio = ["dep:egui-macroquad", "dep:egui_dock", "dep:egui-phosphor", "dep:notify"]
 # Gamepads (gilrs): the sticks and buttons drive the pointer, its clicks and some keys
 # (`ui::gamepad`). On Linux it links libudev. Without it the game is mouse and keyboard only.
