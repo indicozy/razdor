@@ -1,11 +1,11 @@
-//! The built-in addresses Razdor reads and downloads from, each list in the order it is tried:
-//! GitHub first, then the owner's own server (`razdor.indicozy.dev/hub/`, see
-//! `docs/specs/own-mirror-2026-11-24.md`). They are the defaults of the remote config
+//! The built-in addresses Razdor reads and downloads from, each list in the order it is tried: the
+//! owner's own server (`razdor.indicozy.dev/hub/`, see `docs/specs/own-mirror-2026-11-24.md`) or GitHub
+//! first, by the kind of file ([`Prefer`]). They are the defaults of the remote config
 //! (`remote_config::Config::builtin`): the lists in use are the config's, which the app takes from
 //! `config.json` (see `remote_config`).
 //!
-//! The rule (the owner's decision, 2026-11-24): GitHub is tried first on every request, the own server
-//! is only that request's fallback. Nothing is learned or remembered between requests or launches: a
+//! The rule: the preferred host is tried first on every request (GitHub for big files, the own server
+//! for small ones, the owner's decision of 2026-11-30), the other is only that request's fallback. Nothing is learned or remembered between requests or launches: a
 //! failure in one request does not change the order of the next. The list is always the config's order
 //! ([`order`]). A host paused by a throttle (429, 503) goes last for its requests while the pause lasts
 //! (`throttled`, `wait_host`); a stalled own server pauses for [`OWN_STALL_PAUSE`]; the pauses are per
@@ -24,19 +24,19 @@ use web_time::Instant;
 /// The owner's own server's root for the mirror (`/hub/`, filled from GitHub by `razdor-mirror`).
 pub const OWN_HUB: &str = "https://razdor.indicozy.dev/hub";
 
-/// The built-in update feed: the release list in the GitHub API's shape. GitHub's Pages copy is a
-/// static file of the community's Pages, tried first (it answers 404 today); the API is the next
-/// fallback (it allows 60 anonymous requests an hour per IP); the own server's generated copy of the
-/// same list comes last. A copy that is not there (404) gives way to the next.
-pub const UPDATE_FEED: [&str; 3] = [
-    "https://indicozy.github.io/razdor-community/releases.json",
-    "https://api.github.com/repos/indicozy/razdor/releases?per_page=30",
+/// The built-in update feed: the release list in the GitHub API's shape. The own server's generated copy
+/// is tried first (small and often fetched, so it asks the own server first); the API is the fallback
+/// (it allows 60 anonymous requests an hour per IP). GitHub's Pages copy was dead and is dropped. A copy
+/// that is not there (404) gives way to the next.
+pub const UPDATE_FEED: [&str; 2] = [
     "https://razdor.indicozy.dev/hub/pages/razdor-community/releases.json",
+    "https://api.github.com/repos/indicozy/razdor/releases?per_page=30",
 ];
 
 /// The built-in hub folders: the catalog's `index.json` names the files, resolved against the folder
-/// that gave the catalog. GitHub's is `hub::DEFAULT_SOURCE`, then the own server's copy of it.
-pub const HUB: [&str; 2] = [crate::hub::DEFAULT_SOURCE, "https://razdor.indicozy.dev/hub/indicozy/razdor-community/releases/latest/download"];
+/// that gave the catalog. The own server's copy comes first (the catalog is small and often fetched);
+/// GitHub's is `hub::DEFAULT_SOURCE`, the fallback.
+pub const HUB: [&str; 2] = ["https://razdor.indicozy.dev/hub/indicozy/razdor-community/releases/latest/download", crate::hub::DEFAULT_SOURCE];
 
 /// The built-in game archive (`gdrive::game` gives the one in use): GitHub's release file, then the
 /// own server's copy.
@@ -62,6 +62,15 @@ pub enum Host {
 /// own copy.
 const MIRRORED_OWNER: &str = "indicozy";
 const MIRRORED_REPOS: [&str; 2] = ["razdor", "razdor-community"];
+
+/// Which copy of a file is asked first. Small, often-fetched files (the update feed, the remote config,
+/// the hub catalog) ask the own server first; big, rarely-fetched files (the program, the game archive,
+/// the hub's maps and mods) ask GitHub first (owner, 2026-11-30, docs/specs/release-targets-2026-11-30.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prefer {
+    Own,
+    GitHub,
+}
 
 /// How long a stalled own server is paused (see [`stalled`]).
 pub const OWN_STALL_PAUSE: Duration = Duration::from_secs(60);
@@ -130,14 +139,19 @@ fn mirrored(owner: &str, repo: &str) -> bool {
     owner == MIRRORED_OWNER && MIRRORED_REPOS.contains(&repo)
 }
 
-/// The addresses to try for one file, in order: a GitHub address first, then its own copy
-/// (`[github, own]`); an own address first as its GitHub copy, then itself (`[github, own]`).
-/// Any other address is alone. Nothing is learned: the same list on every request.
-pub fn expand(url: &str) -> Vec<String> {
-    match Host::of(url) {
-        Some(Host::GitHub) => std::iter::once(url.to_string()).chain(own_copy(url)).collect(),
-        Some(Host::Own) => github_copy(url).into_iter().chain(std::iter::once(url.to_string())).collect(),
-        None => vec![url.to_string()],
+/// The addresses to try for one file, in order: both copies of an owner's file, the one `prefer` names
+/// first (`[own, github]` for [`Prefer::Own`], `[github, own]` for [`Prefer::GitHub`]), whichever of the two
+/// address is given. Any other address, and an API address with no copy, is alone. Nothing is learned:
+/// the same list on every request.
+pub fn expand(url: &str, prefer: Prefer) -> Vec<String> {
+    let (github, own) = match Host::of(url) {
+        Some(Host::GitHub) => (Some(url.to_string()), own_copy(url)),
+        Some(Host::Own) => (github_copy(url), Some(url.to_string())),
+        None => return vec![url.to_string()],
+    };
+    match prefer {
+        Prefer::Own => own.into_iter().chain(github).collect(),
+        Prefer::GitHub => github.into_iter().chain(own).collect(),
     }
 }
 
@@ -411,13 +425,13 @@ mod tests {
     }
 
     #[test]
-    fn the_addresses_are_github_first_and_the_own_server_the_fallback() {
-        assert_eq!(UPDATE_FEED[0], "https://indicozy.github.io/razdor-community/releases.json", "the Pages copy first");
-        assert!(UPDATE_FEED[1].starts_with("https://api.github.com/"), "the API is the next");
-        assert!(UPDATE_FEED[2].starts_with("https://razdor.indicozy.dev/hub/"), "the own server's copy is the last");
-        assert!(HUB[0].starts_with("https://github.com/"));
-        assert!(HUB[1].starts_with("https://razdor.indicozy.dev/hub/"));
-        assert_eq!(HUB[0], crate::hub::DEFAULT_SOURCE);
+    fn the_small_lists_ask_the_own_server_first_and_the_game_asks_github_first() {
+        assert_eq!(UPDATE_FEED[0], "https://razdor.indicozy.dev/hub/pages/razdor-community/releases.json", "the own copy first");
+        assert!(UPDATE_FEED[1].starts_with("https://api.github.com/"), "the API is the fallback");
+        assert_eq!(UPDATE_FEED.len(), 2, "the dead Pages copy is dropped");
+        assert!(HUB[0].starts_with("https://razdor.indicozy.dev/hub/"), "the own catalog first");
+        assert!(HUB[1].starts_with("https://github.com/"));
+        assert_eq!(HUB[1], crate::hub::DEFAULT_SOURCE);
         assert!(GAME[0].starts_with("https://github.com/"));
         assert!(GAME[1].starts_with("https://razdor.indicozy.dev/hub/"));
         for list in [&UPDATE_FEED[..], &HUB[..], &GAME[..]] {
@@ -463,13 +477,17 @@ mod tests {
     }
 
     #[test]
-    fn expand_puts_github_first_and_the_own_copy_after_it() {
+    fn expand_puts_the_preferred_copy_first_and_the_other_after_it() {
         let gh = "https://github.com/indicozy/razdor/releases/download/v1.6.0/razdor-1.6.0-linux";
         let own = "https://razdor.indicozy.dev/hub/indicozy/razdor/releases/download/v1.6.0/razdor-1.6.0-linux";
-        assert_eq!(expand(gh), vec![gh.to_string(), own.to_string()]);
-        assert_eq!(expand(own), vec![gh.to_string(), own.to_string()], "an own address is tried as its GitHub copy first");
-        assert_eq!(expand(OTHER), vec![OTHER.to_string()], "any other address is alone");
-        assert_eq!(expand(GH), vec![GH.to_string(), "https://api.github.com/repos/indicozy/razdor/releases?per_page=30".to_string()].into_iter().take(1).chain(own_copy(GH)).collect::<Vec<_>>(), "an API address has no copy");
+        assert_eq!(expand(gh, Prefer::GitHub), vec![gh.to_string(), own.to_string()]);
+        assert_eq!(expand(gh, Prefer::Own), vec![own.to_string(), gh.to_string()]);
+        assert_eq!(expand(own, Prefer::GitHub), vec![gh.to_string(), own.to_string()], "an own address is tried as its GitHub copy first");
+        assert_eq!(expand(own, Prefer::Own), vec![own.to_string(), gh.to_string()], "an own address keeps its own copy first");
+        assert_eq!(expand(OTHER, Prefer::Own), vec![OTHER.to_string()], "any other address is alone");
+        assert_eq!(expand(OTHER, Prefer::GitHub), vec![OTHER.to_string()], "any other address is alone");
+        assert_eq!(expand(GH, Prefer::Own), vec![GH.to_string()], "an API address has no copy");
+        assert_eq!(expand(GH, Prefer::GitHub), vec![GH.to_string()], "an API address has no copy");
     }
 
     #[test]

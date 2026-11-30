@@ -1258,16 +1258,16 @@ pub fn reuse_download(existing: Option<&str>, want: &str) -> bool {
 fn install_now(r: &Release) -> Result<bool, String> {
     let asset = asset_name().ok_or("no release for this system")?;
     let program = program().ok_or("the program's file is unknown")?;
-    let sums = mirror::first_ok("release sums", &mirror::expand(&r.sums_url)[..], |u| fetch(u, 60))?;
+    let sums = mirror::first_ok("release sums", &mirror::expand(&r.sums_url, mirror::Prefer::GitHub)[..], |u| fetch(u, 60))?;
     // The sum is the program's: for an archive, the file inside it (its member), else the file itself.
     let want = expected_sum(&sums, r.member.as_deref().unwrap_or(&r.asset))?;
     let part = part_path(&program, asset);
     let bytes = match &r.member {
-        None => mirror::first_ok("release file", &mirror::expand(&r.program_url)[..], |u| download_to(u, &part, 900, archive::MAX_MEMBER)).and_then(|()| std::fs::read(&part).map_err(|e| format!("{}: {e}", part.display()))),
+        None => mirror::first_ok("release file", &mirror::expand(&r.program_url, mirror::Prefer::GitHub)[..], |u| download_to(u, &part, 900, archive::MAX_MEMBER)).and_then(|()| std::fs::read(&part).map_err(|e| format!("{}: {e}", part.display()))),
         Some(member) => {
             // The archive is kept beside the program only while its member is taken out of it.
             let zip = program.with_file_name(format!(".{asset}.zip.update"));
-            let got = mirror::first_ok("release file", &mirror::expand(&r.program_url)[..], |u| download_to(u, &zip, 900, archive::MAX_MEMBER)).and_then(|()| archive::member(&zip, member));
+            let got = mirror::first_ok("release file", &mirror::expand(&r.program_url, mirror::Prefer::GitHub)[..], |u| download_to(u, &zip, 900, archive::MAX_MEMBER)).and_then(|()| archive::member(&zip, member));
             let _ = std::fs::remove_file(&zip);
             got
         }
@@ -1295,7 +1295,7 @@ fn install_now(r: &Release) -> Result<bool, String> {
         // The phones' releases are plain files (the APK); an archive is not unpacked here.
         return Err(format!("{} is an archive: the phone takes the APK itself", r.asset));
     }
-    let sums = mirror::first_ok("release sums", &mirror::expand(&r.sums_url)[..], |u| fetch(u, 60))?;
+    let sums = mirror::first_ok("release sums", &mirror::expand(&r.sums_url, mirror::Prefer::GitHub)[..], |u| fetch(u, 60))?;
     let want = expected_sum(&sums, &r.asset)?;
     let dir = phone::cache_dir()?;
     let apk = dir.join(apk_file_name(r.version));
@@ -1306,7 +1306,7 @@ fn install_now(r: &Release) -> Result<bool, String> {
         let _ = std::fs::remove_file(&apk);
         let part = dir.join(format!("{}.part", apk_file_name(r.version)));
         let _ = std::fs::remove_file(&part);
-        let fetched = mirror::first_ok("release file", &mirror::expand(&r.program_url)[..], |u| phone::download(u, &part, 900))
+        let fetched = mirror::first_ok("release file", &mirror::expand(&r.program_url, mirror::Prefer::GitHub)[..], |u| phone::download(u, &part, 900))
             .and_then(|()| std::fs::read(&part).map_err(|e| format!("{}: {e}", part.display())))
             .and_then(|bytes| check_sum(&bytes, &want))
             .and_then(|()| std::fs::rename(&part, &apk).map_err(|e| format!("{}: {e}", apk.display())));
@@ -1398,8 +1398,8 @@ mod tests {
     fn a_release_file_is_tried_on_github_then_on_the_own_copy() {
         let gh = "https://github.com/indicozy/razdor/releases/download/v1.6.0/razdor-1.6.0-linux";
         let own = "https://razdor.indicozy.dev/hub/indicozy/razdor/releases/download/v1.6.0/razdor-1.6.0-linux";
-        assert_eq!(mirror::expand(gh), [gh, own]);
-        assert_eq!(mirror::expand(own), [gh, own], "an own address is asked as its GitHub copy first");
+        assert_eq!(mirror::expand(gh, mirror::Prefer::GitHub), [gh, own]);
+        assert_eq!(mirror::expand(own, mirror::Prefer::GitHub), [gh, own], "an own address is asked as its GitHub copy first");
     }
 
 

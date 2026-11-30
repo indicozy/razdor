@@ -166,7 +166,7 @@ pub fn download_game(net: &dyn Net, archive: &Archive, dest: &Path, progress: &P
     let mut last = String::from("no address");
     let mut links: Vec<String> = Vec::new();
     for address in archive.links.iter() {
-        for copy in crate::mirror::expand(address) {
+        for copy in crate::mirror::expand(address, crate::mirror::Prefer::GitHub) {
             if !links.contains(&copy) {
                 links.push(copy);
             }
