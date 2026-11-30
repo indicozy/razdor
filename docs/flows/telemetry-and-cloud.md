@@ -254,7 +254,13 @@ capture is tested with synthetic starts (`hook::tap_tests`). The verifier (`razd
 replays a battle on the owner's install: its test plays a real battle and checks the honest record, a changed
 result and an illegal act (it needs `RAZDOR_DT_DIR`). It reads the battle as `GET /v1/battles/{id}` returns it;
 the server checked the record's hash on ingest, so the verifier does not. `tools/stats/verify_battles.py` runs it
-on the pending battles and posts the verdicts. Open points:
+on the pending battles and posts the verdicts.
+
+The decision analysis (`razdor-decisions`, `telemetry::decisions`, driven by `tools/stats/battle_decisions.py`)
+replays the same battles and, for each decision the player made by hand, gives the original AI's and «Максимум»'s
+choice in that position, whether the player's act matches either, and the three positions' rollout scores.
+It writes one JSONL row per decision and a Markdown summary. It is analysis only: no rule, AI, record or
+server change, no posts, and the output stays in a private folder. Open points:
 `mod_hash` is always none (the client keeps no hub mod hash); the reload tag is set when a save is loaded
 while a battle is open; whether the battle screen can load a save at all was not checked, so the tag may never be sent;
 the hour cap counts only the items queued for one send time (boundary plus offset), so backlog from earlier hours that retries into
