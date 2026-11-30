@@ -159,6 +159,7 @@ Days = Дней
 # The Scores tab (milestone 7): Richness and Health, each with its breakdown (studio/richness.rs,
 # studio/health.rs, ui/studio/scores.rs). Figures and names are the words the breakdown lines use.
 Armies = Армии
+Buildings = Здания
 Events = События
 Points = Точки
 question = вопрос

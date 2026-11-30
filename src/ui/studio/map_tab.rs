@@ -91,6 +91,10 @@ pub enum Pick {
     Hills,
     Forest(Forest),
     Object(&'static str),
+    /// A building kind of the bar's list (`BUILDING_NAMES`).
+    Building(&'static str),
+    /// An army model of the bar's list (`ARMY_MODELS`).
+    Army(&'static str),
 }
 
 impl Pick {
@@ -101,6 +105,8 @@ impl Pick {
             Pick::Hills => Tool::Hills,
             Pick::Forest(_) => Tool::Forests,
             Pick::Object(_) => Tool::Object,
+            Pick::Building(_) => Tool::Building,
+            Pick::Army(_) => Tool::Army,
         }
     }
 
@@ -113,6 +119,39 @@ impl Pick {
             Pick::Hills => {}
             Pick::Forest(f) => canvas.forest = f,
             Pick::Object(kind) => canvas.object_kind = kind.to_string(),
+            Pick::Building(name) => canvas.building_kind = name.to_string(),
+            Pick::Army(name) => canvas.army_model = name.to_string(),
+        }
+    }
+}
+
+/// The body the left panel shows: the palette of the active tool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PanelBody {
+    #[default]
+    Terrain,
+    Hills,
+    Forests,
+    Objects,
+    Buildings,
+    Armies,
+    Stamps,
+    /// A tool with no palette: the panel keeps the body it showed last.
+    None,
+}
+
+impl Tool {
+    /// The panel body the tool shows.
+    pub fn panel(self) -> PanelBody {
+        match self {
+            Tool::Terrain | Tool::Fill | Tool::Eyedrop | Tool::Wand | Tool::Eraser => PanelBody::Terrain,
+            Tool::Hills => PanelBody::Hills,
+            Tool::Forests => PanelBody::Forests,
+            Tool::Object => PanelBody::Objects,
+            Tool::Building => PanelBody::Buildings,
+            Tool::Army => PanelBody::Armies,
+            Tool::Stamp => PanelBody::Stamps,
+            Tool::Select | Tool::Point | Tool::Marquee | Tool::Lasso | Tool::Hand => PanelBody::None,
         }
     }
 }
@@ -256,6 +295,8 @@ pub struct Canvas {
     pub thumbs: Thumbs,
     /// The palette's search text.
     pub palette_query: String,
+    /// The body the left panel last showed; a tool with no palette keeps it.
+    pub panel_last: PanelBody,
     /// The snapshot's hovered cell (`hover=x,y`), when no pointer is over the canvas.
     pub snap_hover: Option<(i32, i32)>,
 }
@@ -327,6 +368,7 @@ impl Default for Canvas {
             hover_info: None,
             thumbs: Thumbs::default(),
             palette_query: String::new(),
+            panel_last: PanelBody::default(),
             snap_hover: None,
         }
     }
@@ -1277,65 +1319,125 @@ impl Viewer<'_> {
     /// install's thumbnails (name and icon without an install), a search field, and X swapping the last
     /// two picks. A click makes the choice the current one.
     pub(super) fn palette_dock(&mut self, ui: &mut Ui) {
+        let body = match self.canvas.tool.panel() {
+            PanelBody::None => self.canvas.panel_last,
+            body => body,
+        };
+        self.canvas.panel_last = body;
+        if body == PanelBody::Stamps {
+            self.stamps_dock(ui);
+            return;
+        }
         ui.add(egui::TextEdit::singleline(&mut self.canvas.palette_query).hint_text(tr("Search")).desired_width(f32::INFINITY));
         ui.add_space(4.0);
         let query = self.canvas.palette_query.trim().to_lowercase();
-        let shown = |name: &str| query.is_empty() || name.to_lowercase().contains(&query);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.label(egui::RichText::new(tr("Terrain").to_uppercase()).size(11.0).color(super::theme::FAINT).strong());
-            for code in 0..DEFAULT_PALETTE.len() as u8 {
-                let name = terrain_title(code);
-                if !shown(name) {
-                    continue;
-                }
-                let on = self.canvas.pick == Pick::Terrain(code);
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), super::theme::ROW_H), Sense::click());
-                palette_row_frame(ui, r, &resp, on);
-                let [red, green, blue] = DEFAULT_PALETTE[code as usize].1;
-                let chip = egui::Rect::from_min_size(r.min + egui::vec2(6.0, 5.0), egui::vec2(14.0, 14.0));
-                ui.painter().rect_filled(chip, CornerRadius::same(2), Color32::from_rgb(red, green, blue));
-                ui.painter().text(r.min + egui::vec2(28.0, r.height() / 2.0), Align2::LEFT_CENTER, name, FontId::proportional(super::theme::TEXT_SIZE), if on { super::theme::TEXT } else { super::theme::DIM });
-                if resp.clicked() {
-                    self.pick(Pick::Terrain(code));
-                }
-                resp.on_hover_text(name);
-            }
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(tr("Objects").to_uppercase()).size(11.0).color(super::theme::FAINT).strong());
-            let objects = [
-                (Pick::Hills, "hills", tr("Hills"), ic::MOUNTAINS),
-                (Pick::Forest(Forest::Family(0)), "trees", tr("Forest"), ic::TREE),
-                (Pick::Forest(Forest::Family(8)), "dead_trees", tr("Dead forest"), ic::TREE),
-                (Pick::Forest(Forest::Thicket), "thicket", tr("Thicket"), ic::PLANT),
-                (Pick::Object("mountains"), "mountains", tr("Mountains"), ic::MOUNTAINS),
-                (Pick::Object("stones"), "stones", tr("Stones"), ic::CUBE),
-            ];
-            for (pick, kind, name, icon) in objects {
-                if !shown(name) {
-                    continue;
-                }
-                let on = self.canvas.pick == pick;
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), Sense::click());
-                palette_row_frame(ui, r, &resp, on);
-                let thumb = egui::Rect::from_min_size(r.min + egui::vec2(4.0, 4.0), egui::vec2(36.0, 36.0));
-                match self.canvas.thumbs.texture(ui.ctx(), Group::Object, kind) {
-                    Some(tex) => {
-                        ui.painter().image(tex.id(), thumb, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    None => {
-                        ui.painter().rect_filled(thumb, CornerRadius::same(3), super::theme::RAISED);
-                        ui.painter().text(thumb.center(), Align2::CENTER_CENTER, icon, FontId::proportional(18.0), super::theme::FAINT);
-                    }
-                }
-                ui.painter().text(r.min + egui::vec2(48.0, r.height() / 2.0), Align2::LEFT_CENTER, name, FontId::proportional(super::theme::TEXT_SIZE), if on { super::theme::TEXT } else { super::theme::DIM });
-                if resp.clicked() {
-                    self.pick(pick);
-                }
-                resp.on_hover_text(name);
+            match body {
+                PanelBody::Terrain => self.panel_terrain(ui, &query),
+                PanelBody::Hills => self.panel_hills(ui, &query),
+                PanelBody::Forests => self.panel_forests(ui, &query),
+                PanelBody::Objects => self.panel_objects(ui, &query),
+                PanelBody::Buildings => self.panel_buildings(ui, &query),
+                PanelBody::Armies => self.panel_armies(ui, &query),
+                PanelBody::Stamps | PanelBody::None => {}
             }
             ui.add_space(6.0);
             ui.label(egui::RichText::new(tr("X swaps the last two picks")).size(super::theme::SMALL).color(super::theme::FAINT));
         });
+    }
+
+    fn panel_terrain(&mut self, ui: &mut Ui, query: &str) {
+        panel_heading(ui, tr("Terrain"));
+        for code in 0..DEFAULT_PALETTE.len() as u8 {
+            let name = terrain_title(code);
+            if !shows(query, name) {
+                continue;
+            }
+            let on = self.canvas.pick == Pick::Terrain(code);
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), super::theme::ROW_H), Sense::click());
+            palette_row_frame(ui, r, &resp, on);
+            let [red, green, blue] = DEFAULT_PALETTE[code as usize].1;
+            let chip = egui::Rect::from_min_size(r.min + egui::vec2(6.0, 5.0), egui::vec2(14.0, 14.0));
+            ui.painter().rect_filled(chip, CornerRadius::same(2), Color32::from_rgb(red, green, blue));
+            ui.painter().text(r.min + egui::vec2(28.0, r.height() / 2.0), Align2::LEFT_CENTER, name, FontId::proportional(super::theme::TEXT_SIZE), if on { super::theme::TEXT } else { super::theme::DIM });
+            if resp.clicked() {
+                self.pick(Pick::Terrain(code));
+            }
+            resp.on_hover_text(name);
+        }
+    }
+
+    fn panel_hills(&mut self, ui: &mut Ui, query: &str) {
+        panel_heading(ui, tr("Hills"));
+        self.thumb_row(ui, query, (Some((Group::Object, "hills")), ic::MOUNTAINS), tr("Hills"), Pick::Hills, 44.0);
+    }
+
+    fn panel_forests(&mut self, ui: &mut Ui, query: &str) {
+        panel_heading(ui, tr("Forest"));
+        for f in (0..10).map(Forest::Family).chain(std::iter::once(Forest::Thicket)) {
+            let art = match f {
+                Forest::Family(0) => (Some((Group::Object, "trees")), ic::TREE),
+                Forest::Family(8) => (Some((Group::Object, "dead_trees")), ic::TREE),
+                Forest::Thicket => (Some((Group::Object, "thicket")), ic::PLANT),
+                Forest::Family(_) => (None, ic::TREE),
+            };
+            let label = forest_label(f);
+            self.thumb_row(ui, query, art, &label, Pick::Forest(f), 32.0);
+        }
+    }
+
+    fn panel_objects(&mut self, ui: &mut Ui, query: &str) {
+        panel_heading(ui, tr("Objects"));
+        // Hills and the forests have their own bodies, so only the rest of the object kinds are listed here.
+        for (kind, _, _) in OBJECT_KINDS.into_iter().filter(|(k, _, _)| !matches!(*k, "hills" | "trees" | "dead_trees" | "thicket")) {
+            let (label, icon) = match kind {
+                "mountains" => (tr("Mountains"), ic::MOUNTAINS),
+                _ => (tr("Stones"), ic::CUBE),
+            };
+            self.thumb_row(ui, query, (Some((Group::Object, kind)), icon), label, Pick::Object(kind), 44.0);
+        }
+    }
+
+    fn panel_buildings(&mut self, ui: &mut Ui, query: &str) {
+        panel_heading(ui, tr("Buildings"));
+        for name in BUILDING_NAMES {
+            self.thumb_row(ui, query, (Some((Group::Building, name)), ""), name, Pick::Building(name), 32.0);
+        }
+    }
+
+    fn panel_armies(&mut self, ui: &mut Ui, query: &str) {
+        panel_heading(ui, tr("Armies"));
+        for (name, _, _) in ARMY_MODELS {
+            self.thumb_row(ui, query, (Some((Group::Army, name)), ""), name, Pick::Army(name), 32.0);
+        }
+    }
+
+    /// One palette row with a thumbnail (or the icon when there is none) and a label; `height` is the row's height.
+    fn thumb_row(&mut self, ui: &mut Ui, query: &str, art: (Option<(Group, &str)>, &str), label: &str, pick: Pick, height: f32) {
+        if !shows(query, label) {
+            return;
+        }
+        let (thumb, icon) = art;
+        let on = self.canvas.pick == pick;
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
+        palette_row_frame(ui, r, &resp, on);
+        let side = height - 8.0;
+        let square = egui::Rect::from_min_size(r.min + egui::vec2(4.0, 4.0), egui::vec2(side, side));
+        let texture = thumb.and_then(|(group, kind)| self.canvas.thumbs.texture(ui.ctx(), group, kind));
+        match texture {
+            Some(tex) => {
+                ui.painter().image(tex.id(), square, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                ui.painter().rect_filled(square, CornerRadius::same(3), super::theme::RAISED);
+                ui.painter().text(square.center(), Align2::CENTER_CENTER, icon, FontId::proportional(side * 0.5), super::theme::FAINT);
+            }
+        }
+        ui.painter().text(r.min + egui::vec2(height + 4.0, r.height() / 2.0), Align2::LEFT_CENTER, label, FontId::proportional(super::theme::TEXT_SIZE), if on { super::theme::TEXT } else { super::theme::DIM });
+        if resp.clicked() {
+            self.pick(pick);
+        }
+        resp.on_hover_text(label);
     }
 
     /// Makes a palette choice the current one; the one before it is kept for X.
@@ -1516,6 +1618,16 @@ fn brush_controls(ui: &mut Ui, canvas: &mut Canvas, density: bool) {
 }
 
 /// A palette row's background: the active choice and the hovered row are filled, the rest are not.
+/// A section heading of the palette panel.
+fn panel_heading(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text.to_uppercase()).size(11.0).color(super::theme::FAINT).strong());
+}
+
+/// Whether a palette row shows for the search text (lowercased and trimmed; empty shows all).
+fn shows(query: &str, name: &str) -> bool {
+    query.is_empty() || name.to_lowercase().contains(query)
+}
+
 fn palette_row_frame(ui: &Ui, rect: egui::Rect, resp: &egui::Response, on: bool) {
     if on || resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(4), if on { super::theme::HOVER } else { super::theme::RAISED });
@@ -2056,5 +2168,51 @@ mod tests {
         assert!(!switch_map(&mut maps, &mut canvas, &mut selection, "a"), "the same map is not");
         assert!(switch_map(&mut maps, &mut canvas, &mut selection, "b"));
         assert_eq!(maps.map.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn every_tool_has_a_panel_body() {
+        let table = [
+            (Tool::Select, PanelBody::None),
+            (Tool::Army, PanelBody::Armies),
+            (Tool::Point, PanelBody::None),
+            (Tool::Object, PanelBody::Objects),
+            (Tool::Building, PanelBody::Buildings),
+            (Tool::Terrain, PanelBody::Terrain),
+            (Tool::Hills, PanelBody::Hills),
+            (Tool::Forests, PanelBody::Forests),
+            (Tool::Fill, PanelBody::Terrain),
+            (Tool::Marquee, PanelBody::None),
+            (Tool::Lasso, PanelBody::None),
+            (Tool::Wand, PanelBody::Terrain),
+            (Tool::Eraser, PanelBody::Terrain),
+            (Tool::Eyedrop, PanelBody::Terrain),
+            (Tool::Stamp, PanelBody::Stamps),
+            (Tool::Hand, PanelBody::None),
+        ];
+        assert_eq!(table.len(), 16);
+        for (tool, body) in table {
+            assert_eq!(tool.panel(), body, "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn a_building_pick_sets_the_tool_and_the_kind() {
+        let mut canvas = Canvas::default();
+        let pick = Pick::Building("town");
+        pick.apply(&mut canvas);
+        assert_eq!(canvas.tool, Tool::Building);
+        assert_eq!(canvas.building_kind, "town");
+        assert_eq!(pick.tool(), Tool::Building);
+    }
+
+    #[test]
+    fn an_army_pick_sets_the_tool_and_the_model() {
+        let mut canvas = Canvas::default();
+        let pick = Pick::Army("feudal");
+        pick.apply(&mut canvas);
+        assert_eq!(canvas.tool, Tool::Army);
+        assert_eq!(canvas.army_model, "feudal");
+        assert_eq!(pick.tool(), Tool::Army);
     }
 }
