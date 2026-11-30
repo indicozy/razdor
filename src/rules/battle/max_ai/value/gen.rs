@@ -230,6 +230,8 @@ pub(crate) struct Counts {
     pub selfplay_unfinished: u64,
     /// Self-play games whose first decision was searched (more than one move).
     pub searches: u64,
+    /// Max decisions inside `mm` games.
+    pub mm_decisions: u64,
     pub games: [u64; 4],
     pub game_steps: [u64; 4],
     pub features_ns: u64,
@@ -242,7 +244,7 @@ impl Counts {
         macro_rules! sum {
             ($($f:ident),* $(,)?) => { $(self.$f = self.$f.saturating_add(o.$f);)* };
         }
-        sum!(starts, positions, unique, saturated, rollouts, rollout_steps, rollout_ns, rollout_unfinished, selfplay_games, selfplay_decisions, selfplay_steps, selfplay_nodes, selfplay_ns, selfplay_unfinished, searches, features_ns);
+        sum!(starts, positions, unique, saturated, rollouts, rollout_steps, rollout_ns, rollout_unfinished, selfplay_games, selfplay_decisions, selfplay_steps, selfplay_nodes, selfplay_ns, selfplay_unfinished, searches, mm_decisions, features_ns);
         for k in 0..4 {
             (self.games[k], self.game_steps[k]) = (self.games[k] + o.games[k], self.game_steps[k] + o.game_steps[k]);
         }
@@ -527,7 +529,7 @@ pub(super) fn starts(cfg: &Config) -> (Vec<Start>, Vec<InstallInfo>) {
                         g.drain_events();
                         g.improved_ai = true;
                         g.foe = Some(Foe::Army(i));
-                        let held_out = counted[base + SET_HERO] % 4 == 0;
+                        let held_out = counted[base + SET_HERO].is_multiple_of(4);
                         push(&mut out, &mut counted, install, SET_HERO, u8::from(held_out), format!("{} hero {class:?} vs army {i}", m.name), g.start_battle());
                     }
                 }
@@ -643,7 +645,7 @@ impl Run<'_> {
         c.rollout_unfinished += u64::from(eval.abs() <= WIN / 2);
         [labels[L_ROLLOUT_EVAL], labels[L_ROLLOUT_OWN], labels[L_ROLLOUT_OTHER], labels[L_ROLLOUT_STEPS]] = [eval, own, other, steps as i64];
 
-        if key % self.cfg.selfplay_mod as u128 == 0 {
+        if key.is_multiple_of(self.cfg.selfplay_mod as u128) {
             let t = Instant::now();
             if let Some(sp) = selfplay_from(b, self.cfg.budget(), &mut part.roll) {
                 c.selfplay_ns += t.elapsed().as_nanos() as u64;
@@ -684,10 +686,11 @@ impl Run<'_> {
 /// kept, and an `mm` game's end is the `mm` label of each position it passed through.
 fn play(run: &Run, b: &mut Battle, kind: u8, start: &Start, part: &mut Part, c: &mut Counts) {
     let budget = run.cfg.budget();
-    let max_side = match kind {
-        MO => Some(Team::Player),
-        OM => Some(Team::Enemy),
-        _ => None,
+    let max_plays = |team: Team| match kind {
+        MM => true,
+        MO => team == Team::Player,
+        OM => team == Team::Enemy,
+        _ => false,
     };
     let tables = [MaxTables::default(), MaxTables::default()];
     let mut path: Vec<(u128, Team)> = Vec::new();
@@ -699,13 +702,21 @@ fn play(run: &Run, b: &mut Battle, kind: u8, start: &Start, part: &mut Part, c: 
         if kind == MM {
             path.push((key, team));
         }
-        match max_side {
-            Some(side) if side == team => match b.max_choice_with(budget, Some(&tables[team.index()]), None) {
-                Some(r) => b.play_max_move(r.choice),
-                None => b.auto_step(),
-            },
-            _ => b.auto_step(),
-        };
+        if max_plays(team) {
+            match b.max_choice_with(budget, Some(&tables[team.index()]), None) {
+                Some(r) => {
+                    if kind == MM {
+                        c.mm_decisions += 1;
+                    }
+                    b.play_max_move(r.choice);
+                }
+                None => {
+                    b.auto_step();
+                }
+            }
+        } else {
+            b.auto_step();
+        }
         steps += 1;
     }
     let k = kind.trailing_zeros() as usize;
@@ -786,7 +797,7 @@ pub(crate) fn report(c: &Counts) {
         per_s(c.selfplay_decisions, c.selfplay_ns)
     );
     let games: Vec<String> = KINDS.iter().enumerate().map(|(k, n)| format!("{n}: {} games, {:.1} actions each", c.game_steps[k] as f64 / c.games[k].max(1) as f64, c.games[k])).collect();
-    println!("  games by kind ({}): {}", KINDS.join(", "), games.join("; "));
+    println!("  games by kind ({}): {}; Max decisions in mm games: {}", KINDS.join(", "), games.join("; "), c.mm_decisions);
 }
 
 /// The run: writes the dataset into `cfg.out`; its counts.
@@ -796,8 +807,7 @@ pub(crate) fn run(cfg: &Config) -> Counts {
     assert!(!manifest_path.exists(), "{} holds a dataset already: remove it or choose another folder", manifest_path.display());
     std::fs::create_dir_all(&cfg.out).expect("the dataset's folder");
     let (starts, installs) = starts(cfg);
-    let mut total = Counts::default();
-    total.load_ns = t0.elapsed().as_nanos() as u64;
+    let mut total = Counts { load_ns: t0.elapsed().as_nanos() as u64, ..Default::default() };
     let run = &Run { cfg, store: Store::new(), queue: Mutex::new(starts), met: AtomicU64::new(0), taken: AtomicU64::new(0) };
     let n = run.queue.lock().unwrap_or_else(|e| e.into_inner()).len();
     println!("{} installs, {n} starts, {} threads; «Максимум» at {} actions and {} positions; one position in {} gets a self-play label", installs.len(), cfg.threads, cfg.depth, cfg.nodes, cfg.selfplay_mod);

@@ -150,15 +150,18 @@ fn a_units_numbers_are_in_its_cell() {
         }
         assert_eq!(features::schema().names.iter().zip(&v).filter(|(n, x)| n.ends_with(".active") && **x == 1).count(), 1, "one unit to act");
         assert_eq!(features::schema().names.iter().zip(&v).filter(|(n, x)| n.ends_with(".listed") && **x == 1).count(), standing);
-        assert_eq!(v[col("g_count_own")] + v[col("g_count_other")] > 0, true);
+        assert!(v[col("g_count_own")] + v[col("g_count_other")] > 0);
     }
 }
+
+/// One position of a dataset read back: its features, labels and meta.
+type Row = (Vec<i16>, Vec<i64>, Vec<i64>);
 
 /// A dataset read back from its files: by key, its features, labels and meta.
 struct Dataset {
     records: usize,
     features: usize,
-    rows: BTreeMap<u128, (Vec<i16>, Vec<i64>, Vec<i64>)>,
+    rows: BTreeMap<u128, Row>,
 }
 
 fn read(dir: &Path) -> Dataset {
@@ -217,6 +220,7 @@ fn the_pipeline_keeps_each_position_once_and_labels_it_as_the_search_does() {
     assert_eq!(x.rows, y.rows, "the same positions, features, labels and meta in any run");
     assert_eq!((ca.unique as usize, cb.unique as usize), (x.records, y.records));
     assert!(x.records > 200, "{} positions kept of 26 starts", x.records);
+    assert!(ca.mm_decisions > 0 && cb.mm_decisions > 0, "the `mm` games are played by Max on both sides");
     assert_eq!(x.features, features::features());
     assert_eq!(ca.positions, x.rows.values().map(|r| r.2[6]).sum::<i64>() as u64, "a position met again is counted, not kept twice");
     assert!(x.rows.values().any(|r| r.2[6] > 1), "some positions are met more than once");
