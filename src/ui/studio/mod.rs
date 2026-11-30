@@ -485,7 +485,10 @@ impl StudioScreen {
         let Some(map) = done.map else { return };
         if let Some(compiled) = done.compiled {
             self.map_problems = self.maps.install(&map, compiled);
-            self.canvas.moving = None;
+            // Only a committed move waits for this compile; a drag in progress goes on.
+            if self.canvas.moving.as_ref().is_some_and(|m| m.serial.is_some()) {
+                self.canvas.moving = None;
+            }
         }
     }
 
@@ -631,6 +634,10 @@ impl StudioScreen {
         let key = self.ws_kind.key();
         // The Map workspace's tool strip, a column of its own at the left edge, unless Tab hid it.
         let on_map = self.ws_kind == WsKind::Map;
+        // A gesture does not outlive its workspace: a drag begun on the Map ends when the Map is left.
+        if !on_map {
+            self.canvas.drop_gesture();
+        }
         let show_side = on_map && !self.side_hidden;
         let mut strip_cmd: Option<&'static str> = None;
         if show_side {
@@ -872,6 +879,7 @@ impl StudioScreen {
             "check" => self.check(),
             "drawer" => self.drawer_open = !self.drawer_open,
             "cancel" => {
+                self.canvas.drop_gesture();
                 self.canvas.paste = false;
                 self.canvas.float = false;
                 // Esc leaves a placement too: the tool goes back to Select.
@@ -991,10 +999,8 @@ impl StudioScreen {
         self.canvas.tool = tool;
         self.canvas.paste = false;
         self.canvas.float = false;
-        self.canvas.sel_shape = None;
-        self.canvas.lasso.clear();
-        self.canvas.moving = None;
-        self.canvas.paint_last = None;
+        self.canvas.drop_gesture();
+        self.canvas.move_mode = false;
         if tool == Tool::Stamp {
             if self.canvas.clip.is_some() {
                 self.canvas.paste = true;
