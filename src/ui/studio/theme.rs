@@ -67,9 +67,11 @@ pub fn scale_pct(pct: u32) -> u32 {
     *SCALES.iter().min_by_key(|s| s.abs_diff(pct)).unwrap_or(&100)
 }
 
-/// The egui zoom factor of a scale in per cent.
+/// The egui zoom factor of a scale in per cent. On a phone it is also the screen's px per dp
+/// (`display::dp_px`), so one egui point is one dp and the text reads at the phone's size; the
+/// desktop's factor is the scale alone.
 pub fn zoom(pct: u32) -> f32 {
-    scale_pct(pct) as f32 / 100.0
+    scale_pct(pct) as f32 / 100.0 * crate::ui::display::dp_px().unwrap_or(1.0)
 }
 
 /// A text size, raised so that it draws at least `MIN_TEXT_PX` on screen at this zoom: at 80 % the

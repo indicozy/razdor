@@ -300,7 +300,7 @@ async fn main() {
     }
     // `--studio [<folder>]`: start in Razdor Studio, on the given package folder
     // (the last-used default when none is named).
-    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(feature = "studio")]
     if let Some(result) = ui::studio::requested() {
         match result {
             Ok(folder) => {

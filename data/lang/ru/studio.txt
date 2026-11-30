@@ -87,6 +87,8 @@ Unknown building = Неизвестное здание
 Terrain = Местность
 not a package folder = не папка пакета
 The file picker cannot be opened. = Не открывается окно выбора папки.
+The packages folder cannot be made. = Папку пакетов не создать.
+No package in the packages folder yet. = В папке пакетов пока нет пакетов.
 
 # Claude dock and the MCP server
 

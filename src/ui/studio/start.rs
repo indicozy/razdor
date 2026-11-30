@@ -2,10 +2,12 @@
 //! main menu's «Редактор», and after «Закрыть пакет»). The recent packages (up to 8, each with its
 //! name, its map count and when it was opened), the actions (a new package, a folder to open, the
 //! example «Пепельная Марка»), the wiki's guide and the version. The folder pickers are the desktop's
-//! own dialogs (`rfd`), run on a thread like the map import's (on macOS on the main thread).
+//! own dialogs (`rfd`), run on a thread like the map import's (on macOS on the main thread). On the
+//! phones there are no dialogs: the packages live in the `packages` folder of the app's folder, the new
+//! package goes there, and «Открыть папку пакета…» lists the packages found in it.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui_macroquad::egui;
@@ -33,8 +35,9 @@ pub enum Action {
     Open(PathBuf),
 }
 
-/// Which folder a picker is for.
+/// Which folder a picker is for (desktop only: the phones have no picker).
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 enum For {
     /// The package to open.
     Open,
@@ -59,20 +62,67 @@ pub struct StartPage {
     error: Option<String>,
     recent: Vec<Entry>,
     example: Option<PathBuf>,
+    /// The phones' «Открыть папку пакета…» list is open; `found` is its packages, read on opening.
+    listing: bool,
+    found: Vec<Entry>,
 }
 
 impl Default for StartPage {
     fn default() -> StartPage {
+        let (new_parent, error) = new_parent_default();
         StartPage {
             picker: None,
             new_name: "my-package".into(),
-            new_parent: dirs::home_dir(),
+            new_parent,
             new_open: false,
-            error: None,
+            error,
             recent: Vec::new(),
             example: example_folder(),
+            listing: false,
+            found: Vec::new(),
         }
     }
+}
+
+/// The folder a new package goes into when the page opens, and the error it starts with when there is none.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn new_parent_default() -> (Option<PathBuf>, Option<String>) {
+    (dirs::home_dir(), None)
+}
+
+/// The folder a new package goes into on a phone: `packages` in the app's folder (made when missing).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn packages_folder() -> Option<PathBuf> {
+    let dir = razdor::platform::app_dir()?.join("packages");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn new_parent_default() -> (Option<PathBuf>, Option<String>) {
+    match packages_folder() {
+        Some(dir) => (Some(dir), None),
+        None => (None, Some(tr("The packages folder cannot be made.").to_string())),
+    }
+}
+
+/// The package folders in the phone's packages folder (subfolders with a `package.toml`), by name.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn phone_packages() -> Vec<Entry> {
+    let Some(dir) = packages_folder() else { return Vec::new() };
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.join("package.toml").is_file()).collect())
+        .unwrap_or_default();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| Entry {
+            name: path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()),
+            maps: map_count(&path),
+            opened: 0,
+            path,
+        })
+        .collect()
 }
 
 /// The example package's folder: the working directory's `examples/packs`, else the source tree's.
@@ -88,6 +138,7 @@ fn example_folder() -> Option<PathBuf> {
 /// Opens a folder dialog for `title`. The answer comes on the receiver (`None` when cancelled).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn pick_folder(title: String) -> Result<Receiver<Option<PathBuf>>, String> {
+    use std::sync::mpsc::channel;
     let (tx, rx) = channel();
     let dialog = move || rfd::FileDialog::new().set_title(title).pick_folder();
     if cfg!(target_os = "macos") {
@@ -251,7 +302,31 @@ impl StartPage {
                 self.new_open = !self.new_open;
             }
             if right.add(Button::new(format!("{} {}", ic::FOLDER_OPEN, tr("Open package folder…"))).min_size(wide)).clicked() {
-                self.start_pick(For::Open, tr("Open package folder…"));
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    self.start_pick(For::Open, tr("Open package folder…"));
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    self.found = phone_packages();
+                    self.listing = !self.listing;
+                }
+            }
+            if self.listing {
+                // The phone's packages, as the recent list's rows: a click opens one.
+                right.add_space(4.0);
+                if self.found.is_empty() {
+                    right.label(RichText::new(tr("No package in the packages folder yet.")).color(theme::DIM));
+                }
+                egui::ScrollArea::vertical().id_salt("studio-phone-packages").max_height(260.0).show(right, |ui| {
+                    for e in &self.found {
+                        let text = format!("{}\n{} · {}: {}", e.name, e.path.display(), tr("Maps"), e.maps);
+                        let resp = ui.add(Button::new(RichText::new(text).size(theme::TEXT_SIZE)).min_size(egui::vec2(ui.available_width(), 46.0)));
+                        if resp.clicked() {
+                            action = Some(Action::Open(e.path.clone()));
+                        }
+                    }
+                });
             }
             let example = self.example.clone();
             let example_text = format!("{} {} «Пепельная Марка»", ic::STACK, tr("Open the example"));
@@ -282,8 +357,11 @@ impl StartPage {
         ui.label(tr("Where"));
         let shown = self.new_parent.as_ref().map_or_else(|| "—".to_string(), |p| p.display().to_string());
         ui.label(RichText::new(shown).color(theme::DIM).text_style(egui::TextStyle::Small));
-        if ui.button(tr("Choose folder…")).clicked() {
-            self.start_pick(For::Parent, tr("Choose folder…"));
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            if ui.button(tr("Choose folder…")).clicked() {
+                self.start_pick(For::Parent, tr("Choose folder…"));
+            }
         }
         ui.add_space(6.0);
         let ready = !self.new_name.trim().is_empty() && self.new_parent.is_some();
@@ -302,6 +380,7 @@ impl StartPage {
         self.error = Some(e);
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn start_pick(&mut self, purpose: For, title: &str) {
         match pick_folder(title.to_string()) {
             Ok(rx) => self.picker = Some((purpose, rx)),
