@@ -34,6 +34,15 @@ no phone-specific layout this round.
 | Q15a | Extras this round | Play-test from Studio; live checks + usages (jump to where a variable, dialog or area is used); trigger templates |
 | Q15b | Out of scope | Converting raw DT events into typed triggers; Lua editing; a dialog node graph; scenario-wide settings editing |
 
+## Changes after the grilling (the owner over Telegram, 2026-12-01)
+
+- AI goals are IN this round: `army_goal`, `army_speed`, the `army_arrives` event (v2 `src/rules/ai/goals.rs` and its
+  hooks). The hooks act only with a package loaded; a state-hash test proves a DT game's AI is unchanged.
+- The editor must be AI ready: every package check and compile error carries a stable code, the file and line, the
+  field, and a hint how to fix it; `razdor-pack check` / compile give `--json`; every Studio action stays a
+  `razdor-pack` subcommand, so an agent can drive and fix a package without the UI. New slice S12.
+- Field battles (`start_battle`) and Lua stay out (backlog).
+
 ## Backlog (wanted, not this round)
 
 - Lua for custom fights and other triggers (Q4).
