@@ -1,67 +1,83 @@
 ---
-title: Map Editor
-description: A guide on using the Razdor scenario editor to create and edit .DTm format maps.
+title: Razdor Studio editor
+description: How to open Razdor Studio, work with .rzpack package maps, and what the editor cannot do yet.
 sidebar:
   order: 1
 ---
 
-:::caution
-Razdor's map editor is abandoned and no longer updated. It may have bugs. To make maps, use the original editor, DTMapEdit.
-:::
+Razdor Studio ("Editor" in the main menu) edits Razdor packages: folders in the `.rzpack` format that hold maps, texts and other data. The Studio shows a package map, lets you paint terrain and place objects, buildings, armies and points, and saves your changes into the package files.
 
-Razdor includes a built-in scenario editor that allows you to create `.DTm` format maps. These maps are compatible with both the original game and the Razdor engine.
+The Studio is part of the desktop builds of Razdor (Linux, Windows, macOS). It is not on phones.
 
-![The map editor](../../../../assets/shots/editor.webp)
+![Razdor Studio with a package map](../../../../assets/shots/studio.webp)
 
-## Launching the Editor
+## Opening the Studio
 
-There are two ways to launch the editor:
-The game's menu has no editor button yet: the editor is not ready. Start it by launching the game with the `--editor` flag (for example `Razdor-<version>.exe --editor` on Windows or `./razdor-<version>-linux --editor` on Linux).
+In the main menu, at the bottom left next to "Maps and mods", click "Editor". A start page opens: recent packages (up to eight), buttons for a new package and for choosing a folder, and the example package "Pepelnaya Marka".
 
-:::tip
-If the `RAZDOR_DT_DIR` environment variable is set on your system, the editor will use original graphics, load object and building images, and use the names of warriors, artifacts, and spells from your installed game. If the variable is not set, placeholders will be displayed instead.
-:::
+You can open the Studio straight on a package from the command line:
 
-## Basic Tools
+```
+razdor --studio <package-folder>
+```
 
-Editing tools are located in the right column. For convenience, you can use hotkeys:
+Without a folder, the example opens.
 
-* **"Select and Move"** (`V`): standard operation mode.
-* **"Terrain"** (`T`): allows you to work with 16 types of surfaces. Brush modes (size 1/3/5/9), fill, and rectangle drawing are available.
-* **"Objects"** (`O`): placement of hills, mountains, rocks, and trees. Multiple objects can be placed on a single tile.
-* **"Eraser"** (`E`): removing objects.
-* **"Building"** (`B`): placing buildings. The tile you click will become the bottom-right corner of the building. If the building does not fit, the preview will be red.
-* **"Army"** (`A`): creating armies.
-* **"Point"** (`P`): placing lanterns or event points.
+## Windows
 
-## Toolbar and Controls
+* On the left, the palette: the "Palette" tab for terrain and objects (hills, forest, dead forest and others), and the "Stamps" tab.
+* In the centre, the map.
+* On the right, the package file tree ("Files") and "Layers" with the minimap.
+* At the bottom, "Problems" (package errors) and "Output".
 
-The top panel contains the main commands for file management and settings:
+You can drag, close and reopen the windows. The layout is kept.
 
-* **"New"**: create a new map (you can choose a size: 50/100/200 or set your own).
-* **"Open"**: load game maps, your own maps, or specify a file path.
-* **"Save"** (`Ctrl+S`) and **"Save As"** (`Ctrl+Shift+S`).
-* **"Settings"**: here you can set the name, description, starting date, victory/defeat conditions, the hero's three beginnings, faction relations, campaign parameters, and named characters.
-* **"Check"**: error list. If there are errors in the list, you will not be able to save the map. Clicking on an error line will take you to the problematic area.
-* **"Playtest"**: launch the map in game mode. To return to the editor, press `Esc` and select "Main menu".
+## Map tools
 
-:::note
-When editing buildings, armies, or points, you can change their properties (names, descriptions, garrisons, goods, spells, AI settings, etc.) via the panels that open. The `Delete` key removes the selected element, after which the numbers and references in the scenario are automatically recalculated.
-:::
+| Tool | Key | What it does |
+|---|---|---|
+| Select and move | `V` | selects objects and moves them |
+| Brush | `B` | paints the terrain chosen in the palette |
+| Eraser | `E` | removes objects |
+| Fill | `G` | fills an area with one terrain type |
+| Eyedropper | `I` | takes the terrain type from a cell |
+| Marquee | `M` | selects a rectangle of cells |
+| Lasso | `L` | selects cells with a freehand shape |
+| Magic wand | `W` | selects neighbouring cells of the same type |
+| Stamp | `S` | places a set of objects from the "Stamps" tab |
+| Army | `A` | places and moves armies |
+| Building | `U` | places and moves buildings |
+| Point | `P` | places lanterns and event points |
+| Hand | `H` | moves the view and does not change the map |
 
-## Map Search
+Trigger zones show in the layers, but you cannot draw them yet: the package format does not describe them. The "Trigger zone" tool (`R`) is disabled.
 
-The search function (`Ctrl+F`) opens a window in the top right corner. It allows you to find:
-* **Buildings** (by name, number, type, owner, garrison, etc.);
-* **Armies** (by name, number, leader, troops, or items);
-* **Points and Events** (by number, name, or message text);
-* **Objects and Hero Beginnings** (by class).
+## Layers and overlays
 
-To search for a specific number, use the `#` prefix (e.g., `#10`). Press `F3` to jump to the next result.
+Each layer (terrain, objects, buildings, armies, points, trigger zones) can be hidden with its eye icon or locked with its lock icon, so you do not change it by accident. The overlays show reach, the grid and building areas.
 
-## Saving Maps
+## Commands and search
 
-The editor automatically determines where to write the file. By default, maps are saved to your user map folder, to `RAZDOR_MAPS_DIR`, or to `~/.local/share/razdor/maps`.
+The "Commands and objects" box at the top and the `Ctrl+Shift+P` shortcut open the command palette. Use it to find a command or an object by name. You can change the keys in the settings (the gear icon at the top right).
 
-* Maps opened from the game folder (`Maps_Rus`) **will never overwrite** the original game files when saved.
-* The **"Save to game folder"** button allows you to write changes directly to `Maps_Rus`, but only after your confirmation. If you attempt to replace an existing shipped map, the editor will ask for confirmation a second time.
+## Undo and saving
+
+* `Ctrl+Z` undoes the last action. `Ctrl+Y` or `Ctrl+Shift+Z` redoes it.
+* Typing in a script file is one undo step, recorded after a short pause.
+* `Ctrl+S` saves the current file. `Ctrl+Shift+S` saves everything.
+* The Studio rebuilds the package about 0.3 seconds after your last change. While a build runs, the window shows the last good result.
+
+The Studio watches the package folder. If a file changes in another program, the Studio reads the change itself.
+
+## What the Studio cannot do yet
+
+* Unit and item forms.
+* Story and dialogues.
+* Scenario forms.
+* The battle tester.
+
+Maps imported from `.DTm` open and edit only in part: data the package format does not know yet is kept as it is and does not change in the Studio. See [Importing .DTm maps](./import-dtm/).
+
+## The old editor
+
+The old `.DTm` map editor (started with the `--editor` flag) is abandoned: it is not updated and may have bugs. For maps in the original game's format, use the original DTMapEdit.
