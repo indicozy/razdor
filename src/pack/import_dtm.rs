@@ -104,11 +104,14 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
     // The buildings: typed fields and the raw facts in `building.ext.dtm`.
     let (buildings_toml, buildings_texts, mut building_gaps) = buildings(s)?;
 
+    // The armies: typed fields, the raw ext, the texts, and the raw whole-list named characters.
+    let (armies_toml, armies_texts, raw_named_characters, mut army_gaps) = armies(s)?;
+
     // The files.
     let mut files = Files::default();
     files.insert("package.toml", manifest(map_id, source_name));
-    files.insert("texts/ru.toml", texts(map_id, &title, &description, &buildings_texts));
-    files.insert(&format!("maps/{map_id}/map.toml"), map_toml(s, map_id, hero_cell, &classes, &troops, preset, (&start_date, start_time), &buildings_toml));
+    files.insert("texts/ru.toml", texts(map_id, &title, &description, &buildings_texts, &armies_texts));
+    files.insert(&format!("maps/{map_id}/map.toml"), map_toml(s, map_id, hero_cell, &classes, &troops, preset, (&start_date, start_time), &buildings_toml, &armies_toml, raw_named_characters.as_deref()));
     let png = terrain::encode(&terrain::Terrain { width: w, height: h, cells: s.terrain.clone() }, &terrain::Palette::default());
     files.insert(&format!("maps/{map_id}/terrain.png"), png);
 
@@ -146,9 +149,7 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
         }
     }
     gaps.append(&mut building_gaps);
-    if !s.armies.is_empty() {
-        gaps.push(gap("dropped", "armies", format!("{} armies are not converted yet (slice 2)", s.armies.len())));
-    }
+    gaps.append(&mut army_gaps);
 
     // One raw gap per point, listing the fields kept raw.
     for (i, _p) in s.points.iter().enumerate() {
@@ -181,6 +182,365 @@ fn unit_alias(unit: u8) -> Option<&'static str> {
     unit_names(DtKind::Unit).find(|name| unit_resolve(DtKind::Unit, name) == Some(unit as u32))
 }
 
+
+/// The armies: typed `[[army]]` blocks and the `army.<id>.*` / `leader.<id>.name` texts.
+///
+/// Typed fields carry everything compile can produce from typed fields; the rest goes raw in a
+/// `army.ext.dtm` table, one only when it differs from what compile would produce. Every army
+/// keeps its scenario order. An army whose typed fields cannot be written (a leader index outside
+/// the named characters, a leader unit without a dt: alias, a leader level that does not fit the
+/// format) keeps the army and carries the leader bytes raw — including the `named_character` byte.
+/// The whole `named_characters` list goes raw in the header `ext.dtm` as `[{ unit, name }, …]`,
+/// in scenario order, so unused characters round-trip exactly: compile resolves every entry's
+/// text key and re-fills the header slots from the list; typed leaders keep their
+/// `named_character` index by matching `(unit, name)`.
+fn armies(s: &Scenario) -> Result<(String, String, Option<String>, Vec<Gap>), String> {
+    let mut toml_out = String::new();
+    let mut texts_out = String::new();
+    let mut gaps = Vec::new();
+    let mut used_characters: Vec<usize> = Vec::new();
+    for (i, a) in s.armies.iter().enumerate() {
+        let id = format!("army-{}", a.id);
+        // Faction: a known name is typed; an unknown code keeps a valid typed placeholder with
+        // the raw code as an override.
+        let mut raw_entries: Vec<(String, String)> = Vec::new();
+        let mut raw_names: Vec<&'static str> = Vec::new();
+        let mut push_raw = |name: &'static str, value: String| {
+            raw_entries.push((name.to_string(), value));
+            raw_names.push(name);
+        };
+        let faction_name = if (1..=4).contains(&a.faction) {
+            crate::pack::compile::FACTIONS[a.faction as usize - 1]
+        } else {
+            push_raw("faction", write::int(a.faction as i64));
+            crate::pack::compile::FACTIONS[3] // enemy: the placeholder, always valid
+        };
+        // Model: a known name is typed; an unknown code keeps a valid typed placeholder with the
+        // raw code as an override. The model's default behaviour and the inactive flag come from
+        // the typed model, so those raw fields are written only when they differ.
+        let typed_model_name = crate::pack::compile::ARMY_MODELS.iter().find(|m| m.1 == a.model).map(|m| m.0).unwrap_or(crate::pack::compile::ARMY_MODELS[0].0);
+        if crate::pack::compile::ARMY_MODELS.iter().all(|m| m.1 != a.model) {
+            push_raw("model", write::int(a.model as i64));
+        }
+        let model_entry = crate::pack::compile::ARMY_MODELS.iter().find(|m| m.0 == typed_model_name).expect("known model");
+        let behaviour_default = model_entry.2;
+        let inactive_default = u8::from(typed_model_name == "inactive");
+        // Ship: a known name is typed (written only when non-`none`); an unknown code is raw
+        // under the `none` placeholder.
+        let typed_ship_name = crate::pack::compile::SHIPS.iter().enumerate().find(|(code, _)| *code as u8 == a.ship).map(|(_, name)| *name);
+        if typed_ship_name.is_none() {
+            push_raw("ship", write::int(a.ship as i64));
+        }
+        // The typed fields' defaults: relations (the header matrix's row for the typed faction),
+        // behaviour and inactive (the typed model), garrison strength, the exp correction, and
+        // the typed id (the position + 1).
+        let typed_faction_code = crate::pack::compile::faction_code(faction_name).unwrap_or(4);
+        let relations_default = s.header.relations[typed_faction_code as usize - 1];
+
+        // Typed troops: non-empty slots, in order, only when the slots are contiguous from slot 0
+        // and every unit has a dt: alias; otherwise the whole array goes raw (raw unit codes,
+        // stored levels).
+        let mut troops: Vec<(u8, u8, u8)> = Vec::new();
+        let mut troop_slots: Vec<usize> = Vec::new();
+        for (slot, t) in a.troops.iter().enumerate() {
+            if !t.is_empty() {
+                troop_slots.push(slot);
+                troops.push((t.unit, t.level, t.count));
+            }
+        }
+        let contiguous = troop_slots.iter().enumerate().all(|(k, &slot)| slot == k);
+        let alias_ok = troops.iter().all(|&(unit, _, _)| unit_alias(unit).is_some());
+        let level_ok = troops.iter().all(|&(_, level, _)| level < 255);
+        if !troop_slots.is_empty() && (!contiguous || !alias_ok || !level_ok) {
+            let arr = a.troops.iter().map(|t| format!("{{ unit = {}, level = {}, count = {} }}", t.unit, t.level, t.count)).collect::<Vec<_>>().join(", ");
+            push_raw("troops", format!("[{arr}]"));
+            // The typed block keeps a checker-valid placeholder: the first troop when it can
+            // be typed; the raw override wins at compile time. A first troop that cannot be
+            // typed (no alias, or a level that cannot be written) is left out of the typed
+            // block — the raw array still carries it.
+            let first = a.troops.iter().find(|t| !t.is_empty()).expect("a non-empty troop exists");
+            troops = if unit_alias(first.unit).is_some() && first.level < 255 {
+                vec![(first.unit, first.level, first.count)]
+            } else {
+                Vec::new()
+            };
+        }
+
+        // The named leader: a named character whose unit is the army's leader unit. The typed
+        // leader carries the unit and the level; its name is a text key. The raw whole-list
+        // `named_characters` override (header ext) carries the character's own entry.
+        let mut leader: Option<(String, u8)> = None; // (unit alias key, stored level)
+        let mut leader_raw_pushed = false;
+        let mut leader_name_key = String::new();
+        let mut char_text_key: Option<String> = None;
+        if a.named_character != 0 {
+            let entry = s.named_characters.get((a.named_character - 1) as usize);
+            // The typed leader: an existing character whose unit matches the army's leader
+            // unit, a unit with a dt: alias and a level that fits the format. Otherwise the
+            // army is kept and the leader travels raw — the raw named_character byte is kept
+            // with it, exactly like the "leader byte disagrees" case.
+            let typed_ok = match entry {
+                Some(e) => e.unit == a.leader_unit && unit_alias(a.leader_unit).is_some() && a.leader_level != 255,
+                None => false,
+            };
+            if !typed_ok {
+                push_raw("leader_unit", write::int(a.leader_unit as i64));
+                push_raw("leader_level", write::int(a.leader_level as i64));
+                if !a.leader_name.is_empty() {
+                    push_raw("leader_name", write::string(&a.leader_name));
+                }
+                push_raw("named_character", write::int(a.named_character as i64));
+                leader_raw_pushed = true;
+                leader_name_key = format!("leader.{id}.name");
+                if let Some(entry) = entry {
+                    used_characters.push((a.named_character - 1) as usize);
+                    let char_key = format!("leader.{id}.named.name");
+                    texts_out.push_str(&write::nested_table_header(&format!("leader.{id}.named")));
+                    texts_out.push('\n');
+                    texts_out.push_str(&write::line("name", &write::string(&entry.name)));
+                    texts_out.push('\n');
+                    char_text_key = Some(char_key);
+                }
+            } else {
+                let entry = entry.expect("typed_ok implies an entry");
+                let alias = unit_alias(a.leader_unit).expect("alias checked above");
+                let key = format!("leader.{id}.name");
+                texts_out.push_str(&write::nested_table_header(&format!("leader.{id}")));
+                texts_out.push('\n');
+                texts_out.push_str(&write::line("name", &write::string(&a.leader_name)));
+                texts_out.push('\n');
+                leader = Some((format!("dt:{alias}"), a.leader_level));
+                leader_name_key = key.clone();
+                used_characters.push((a.named_character - 1) as usize);
+                let char_key = format!("leader.{id}.named.name");
+                texts_out.push_str(&write::nested_table_header(&format!("leader.{id}.named")));
+                texts_out.push('\n');
+                texts_out.push_str(&write::line("name", &write::string(&entry.name)));
+                texts_out.push('\n');
+                char_text_key = Some(char_key);
+            }
+        }
+
+        // The raw facts the typed fields cannot produce, in a fixed order.
+        if a.tactical_cost_1 != 0 {
+            push_raw("tactical_cost_1", write::int(a.tactical_cost_1 as i64));
+        }
+        if a.speed_correction != 0 {
+            push_raw("speed_correction", write::int(a.speed_correction as i64));
+        }
+        if a.exp_like_player != 0 {
+            push_raw("exp_like_player", write::int(a.exp_like_player as i64));
+        }
+        if a.hire_bonus_exp != 0 {
+            push_raw("hire_bonus_exp", write::int(a.hire_bonus_exp as i64));
+        }
+        if a.home_building != 0 {
+            push_raw("home_building", write::int(a.home_building as i64));
+        }
+        if a.artifacts.iter().any(|&v| v != 0) {
+            push_raw("artifacts", write::int_array(&a.artifacts.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if a.behaviour != behaviour_default {
+            push_raw("behaviour", write::int(a.behaviour as i64));
+        }
+        if a.patrols != 0 {
+            push_raw("patrols", write::int(a.patrols as i64));
+        }
+        if a.patrol_radius != 0 {
+            push_raw("patrol_radius", write::int(a.patrol_radius as i64));
+        }
+        if a.no_money != 0 {
+            push_raw("no_money", write::int(a.no_money as i64));
+        }
+        if a.inactive != inactive_default {
+            push_raw("inactive", write::int(a.inactive as i64));
+        }
+        if a.relations != relations_default {
+            push_raw("relations", write::int_array(&a.relations.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if a.aggression != 0 {
+            push_raw("aggression", write::int(a.aggression as i64));
+        }
+        if a.respawn_days != 0 {
+            push_raw("respawn_days", write::int(a.respawn_days as i64));
+        }
+        if a.exp_correction != 100 {
+            push_raw("exp_correction", write::int(a.exp_correction as i64));
+        }
+        if a.tactical_cost_2 != 0 {
+            push_raw("tactical_cost_2", write::int(a.tactical_cost_2 as i64));
+        }
+        if a.ignored_by_ai != 0 {
+            push_raw("ignored_by_ai", write::int(a.ignored_by_ai as i64));
+        }
+        if a.hunts_player_only != 0 {
+            push_raw("hunts_player_only", write::int(a.hunts_player_only as i64));
+        }
+        if a.no_random_targets != 0 {
+            push_raw("no_random_targets", write::int(a.no_random_targets as i64));
+        }
+        if a.no_socialising != 0 {
+            push_raw("no_socialising", write::int(a.no_socialising as i64));
+        }
+        if a.unknown_80 != 0 {
+            push_raw("unknown_80", write::int(a.unknown_80 as i64));
+        }
+        if a.no_building_interest != 0 {
+            push_raw("no_building_interest", write::int(a.no_building_interest as i64));
+        }
+        if a.garrison_strength != 50 {
+            push_raw("garrison_strength", write::int(a.garrison_strength as i64));
+        }
+        if a.respawn_all != 0 {
+            push_raw("respawn_all", write::int(a.respawn_all as i64));
+        }
+        if a.spell != 0 {
+            push_raw("spell", write::int(a.spell as i64));
+        }
+        if a.target_model != 0 {
+            push_raw("target_model", write::int(a.target_model as i64));
+        }
+        if a.unknown_8 != 0 {
+            push_raw("unknown_8", write::int(a.unknown_8 as i64));
+        }
+        if a.unknown_9.iter().any(|&v| v != 0) {
+            push_raw("unknown_9", write::int_array(&a.unknown_9.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if a.unknown_15.iter().any(|&v| v != 0) {
+            push_raw("unknown_15", write::int_array(&a.unknown_15.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if a.unknown_21.iter().any(|&v| v != 0) {
+            push_raw("unknown_21", write::int_array(&a.unknown_21.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if a.unknown_46.iter().any(|&v| v != 0) {
+            push_raw("unknown_46", write::int_array(&a.unknown_46.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if a.unknown_53.iter().any(|&v| v != 0) {
+            push_raw("unknown_53", write::int_array(&a.unknown_53.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if a.unknown_73 != 0 {
+            push_raw("unknown_73", write::int(a.unknown_73 as i64));
+        }
+        if a.unknown_86.iter().any(|&v| v != 0) {
+            push_raw("unknown_86", write::int_array(&a.unknown_86.iter().map(|&v| v as i64).collect::<Vec<_>>()));
+        }
+        if !a.description.is_empty() {
+            push_raw("description", write::string(&a.description));
+        }
+        if (i + 1) as u8 != a.id {
+            push_raw("id", write::int(a.id as i64));
+        }
+        // A no-leader army derives its leader fields from the first troop at compile time;
+        // differing bytes travel raw (leader byte mismatches keep the army, raw).
+        if leader.is_none() {
+            let (first_unit, first_level) = match troops.first() {
+                Some(&(unit, level, _)) => (unit, level),
+                None => match a.troops.iter().find(|t| !t.is_empty()) {
+                    Some(t) => (t.unit, t.level),
+                    None => (0, 0),
+                },
+            };
+            if !leader_raw_pushed {
+                if a.leader_unit != first_unit {
+                    push_raw("leader_unit", write::int(a.leader_unit as i64));
+                }
+                if a.leader_level != first_level {
+                    push_raw("leader_level", write::int(a.leader_level as i64));
+                }
+            }
+            if !a.leader_name.is_empty() && leader_name_key.is_empty() {
+                push_raw("leader_name", write::string(&a.leader_name));
+            }
+        }
+
+        // The typed block.
+        let mut t = String::new();
+        t.push_str("[[army]]\n");
+        t.push_str(&write::line("id", &write::string(&id)));
+        t.push('\n');
+        t.push_str(&write::line("name", &write::string(&format!("army.{id}.name"))));
+        t.push('\n');
+        t.push_str(&write::line("cell", &format!("[{}, {}]", a.x, a.y)));
+        t.push('\n');
+        t.push_str(&write::line("faction", &write::string(faction_name)));
+        t.push('\n');
+        t.push_str(&write::line("model", &write::string(typed_model_name)));
+        t.push('\n');
+        if a.ship != 0 {
+            if let Some(name) = typed_ship_name {
+                t.push_str(&write::line("ship", &write::string(name)));
+                t.push('\n');
+            }
+        }
+        t.push_str(&write::line("gold", &write::int(a.gold_income as i64)));
+        t.push('\n');
+        if !troops.is_empty() {
+            let mut clean: Vec<String> = Vec::new();
+            for (unit, level, count) in &troops {
+                let alias = unit_alias(*unit).expect("alias checked above");
+                clean.push(format!("{{ unit = {}, level = {}, count = {} }}", write::string(&format!("dt:{alias}")), *level as i64 + 1, *count));
+            }
+            t.push_str(&write::line("troops", &format!("[{}]", clean.join(", "))));
+            t.push('\n');
+        }
+        if let Some((unit, level)) = leader {
+            t.push('\n');
+            t.push_str(&write::nested_table_header("army.leader"));
+            t.push('\n');
+            t.push_str(&write::line("unit", &write::string(&unit)));
+            t.push('\n');
+            t.push_str(&write::line("level", &write::int(level as i64 + 1)));
+            t.push('\n');
+            t.push_str(&write::line("name", &write::string(&leader_name_key)));
+            t.push('\n');
+        }
+        if !raw_entries.is_empty() {
+            t.push('\n');
+            t.push_str(&write::nested_table_header("army.ext.dtm"));
+            t.push('\n');
+            for (name, value) in &raw_entries {
+                t.push_str(&write::line(name, value));
+                t.push('\n');
+            }
+            gaps.push(gap("raw", format!("armies[{i}]"), format!("kept raw, not editable yet: {}", raw_names.join(", "))));
+        }
+        toml_out.push('\n');
+        toml_out.push_str(&t);
+
+        // Texts, in scenario order.
+        texts_out.push_str(&write::nested_table_header(&format!("army.{id}")));
+        texts_out.push('\n');
+        texts_out.push_str(&write::line("name", &write::string(&a.name)));
+        texts_out.push('\n');
+        // The named character entry text table is pushed inside the leader branch above.
+        let _ = char_text_key;
+    }
+
+    // The unused named characters, in scenario order.
+    let mut raw_entries: Vec<(u8, String)> = Vec::new();
+    for (pos, nc) in s.named_characters.iter().enumerate() {
+        if used_characters.contains(&pos) {
+            // The typed leader's character entry: resolve its text key.
+            let army_id = format!("army-{}", s.armies.iter().find(|a| a.named_character == pos as u8 + 1).map(|a| a.id).unwrap_or(0));
+            raw_entries.push((nc.unit, format!("leader.{army_id}.named.name")));
+        } else {
+            let key = format!("named.{}.name", pos + 1);
+            texts_out.push_str(&write::nested_table_header(&format!("named.{}", pos + 1)));
+            texts_out.push('\n');
+            texts_out.push_str(&write::line("name", &write::string(&nc.name)));
+            texts_out.push('\n');
+            raw_entries.push((nc.unit, key));
+        }
+    }
+    let raw_named = if s.named_characters.is_empty() {
+        None
+    } else {
+        let arr = raw_entries.iter().map(|(u, k)| format!("{{ unit = {}, name = {} }}", u, write::string(k))).collect::<Vec<_>>().join(", ");
+        Some(format!("[{arr}]"))
+    };
+
+    Ok((toml_out, texts_out, raw_named, gaps))
+}
 
 /// The buildings: typed `[[building]]` blocks and the `building.<id>.*` texts.
 ///
@@ -435,7 +795,7 @@ fn manifest(map_id: &str, source_name: &str) -> String {
 
 /// `texts/ru.toml`: the map's title and description under one table, the buildings'
 /// names and descriptions in `[building.<id>]` tables.
-fn texts(map_id: &str, title: &str, description: &str, buildings_texts: &str) -> String {
+fn texts(map_id: &str, title: &str, description: &str, buildings_texts: &str, armies_texts: &str) -> String {
     let mut t = String::new();
     t.push_str(&write::nested_table_header(map_id));
     t.push('\n');
@@ -444,12 +804,13 @@ fn texts(map_id: &str, title: &str, description: &str, buildings_texts: &str) ->
     t.push_str(&write::line("description", &write::string(description)));
     t.push('\n');
     t.push_str(buildings_texts);
+    t.push_str(armies_texts);
     t
 }
 
 /// `maps/<id>/map.toml`: fixed key order, the hero's typed fields and the raw ext.
 #[allow(clippy::too_many_arguments)]
-fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], troops: &[(u8, u8, u8)], hero_preset: &crate::dt::dtm::HeroPreset, start: (&str, Option<u32>), buildings_toml: &str) -> String {
+fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], troops: &[(u8, u8, u8)], hero_preset: &crate::dt::dtm::HeroPreset, start: (&str, Option<u32>), buildings_toml: &str, armies_toml: &str, raw_named_characters: Option<&str>) -> String {
     let (start_date, start_time) = start;
     let mut t = String::new();
     t.push_str(&write::line("title", &write::string(&format!("{map_id}.title"))));
@@ -484,6 +845,10 @@ fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], t
     t.push('\n');
     t.push_str(&write::line("named_character_slots", &write::int_array(&slots32(&s.header.named_character_slots))));
     t.push('\n');
+    if let Some(named) = raw_named_characters {
+        t.push_str(&write::line("named_characters", named));
+        t.push('\n');
+    }
     t.push_str(&write::line("scenario_kind", &write::int(s.header.scenario_kind as i64)));
     t.push('\n');
     t.push_str(&write::line("carry_over", &write::int_array(&carry_over(&s.header.carry_over))));
@@ -572,6 +937,9 @@ fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], t
 
     // The buildings: typed blocks in scenario order, each with a raw ext table only when raw.
     t.push_str(buildings_toml);
+
+    // The armies: typed blocks in scenario order, each with a raw ext table only when raw.
+    t.push_str(armies_toml);
 
     // The victory: a reach at the hero's cell, not converted yet.
     t.push('\n');
@@ -708,9 +1076,9 @@ mod tests {
         let heroes = [preset_knight, preset_archmage, preset_ranger];
 
         let mut named_character_slots = [0u8; 32];
-        for (i, slot) in named_character_slots.iter_mut().enumerate().take(5) {
-            *slot = (i + 1) as u8;
-        }
+        named_character_slots[0] = 12;
+        named_character_slots[1] = 13;
+        named_character_slots[2] = 15;
         let mut unknown_0x121 = [0u8; 14];
         for (i, b) in unknown_0x121.iter_mut().enumerate() {
             *b = (i + 1) as u8;
@@ -852,19 +1220,148 @@ mod tests {
         tavern.name = "Таверна".into();
         tavern.description = "Таверна у дороги.".into();
 
+        // Five armies: a named-leader feudal army, an army with troops in slots 0 and 2
+        // (slot 1 empty), an inactive patrolling army, a non-named model (code 3), and an
+        // army carrying every raw field non-zero.
+        let mut army1 = crate::dt::dtm::Army::default();
+        army1.x = 6;
+        army1.y = 5;
+        army1.id = 1;
+        army1.model = 4; // feudal
+        army1.name = "Пехота".into();
+        army1.faction = 4; // enemy
+        army1.relations = [-3, -2, -1, 3];
+        army1.gold_income = 10;
+        army1.troops[0] = crate::dt::dtm::Troop { unit: 12, level: 2, count: 3 };
+        army1.leader_unit = 12;
+        army1.leader_level = 4;
+        army1.named_character = 1; // the first named character
+        army1.leader_name = "Игорь".into();
+        army1.behaviour = 0;
+        army1.inactive = 0;
+        army1.garrison_strength = 50;
+        army1.exp_correction = 100;
+
+        let mut army2 = crate::dt::dtm::Army::default();
+        army2.x = 7;
+        army2.y = 5;
+        army2.id = 2;
+        army2.model = 4;
+        army2.faction = 3; // neighbour
+        army2.relations = [0, 1, 2, -1];
+        army2.name = "Разведка".into();
+        army2.troops[0] = crate::dt::dtm::Troop { unit: 12, level: 2, count: 2 };
+        army2.troops[2] = crate::dt::dtm::Troop { unit: 22, level: 0, count: 1 };
+        army2.leader_unit = 12;
+        army2.leader_level = 2;
+        army2.behaviour = 0;
+        army2.inactive = 0;
+        army2.exp_correction = 100;
+        army2.garrison_strength = 50;
+
+        let mut army3 = crate::dt::dtm::Army::default();
+        army3.x = 8;
+        army3.y = 5;
+        army3.id = 3;
+        army3.model = 7; // inactive
+        army3.name = "Засада".into();
+        army3.faction = 2; // ally
+        army3.relations = [1, 2, 1, -2];
+        army3.inactive = 1;
+        army3.behaviour = 2;
+        army3.patrols = 2;
+        army3.patrol_radius = 3;
+        army3.troops[0] = crate::dt::dtm::Troop { unit: 12, level: 1, count: 1 };
+        army3.leader_unit = 12;
+        army3.leader_level = 1;
+        army3.exp_correction = 100;
+        army3.garrison_strength = 50;
+
+        let mut army4 = crate::dt::dtm::Army::default();
+        army4.x = 9;
+        army4.y = 5;
+        army4.id = 4;
+        army4.model = 3; // not a known model: typed feudal + raw override
+        army4.name = "Чужие".into();
+        army4.faction = 2; // ally
+        army4.relations = [1, 2, 1, -2];
+        army4.troops[0] = crate::dt::dtm::Troop { unit: 11, level: 2, count: 1 };
+        army4.leader_unit = 11;
+        army4.leader_level = 2;
+        army4.behaviour = 0;
+        army4.inactive = 0;
+        army4.exp_correction = 100;
+        army4.garrison_strength = 50;
+
+        let mut army5 = crate::dt::dtm::Army::default();
+        army5.x = 10;
+        army5.y = 5;
+        army5.id = 9; // not 5: raw id override
+        army5.model = 4;
+        army5.name = "Армия 5".into();
+        army5.faction = 99; // not a known faction: typed enemy placeholder + raw override
+        army5.relations = [1, -2, 3, -4];
+        army5.ship = 5; // not a known ship: typed none placeholder + raw override
+        army5.gold_income = 123;
+        army5.tactical_cost_1 = 7;
+        army5.speed_correction = -3;
+        army5.exp_like_player = 1;
+        army5.hire_bonus_exp = 9;
+        army5.home_building = 2;
+        army5.artifacts = [1, 2, 3];
+        army5.behaviour = 5;
+        army5.patrols = 5;
+        army5.patrol_radius = 2;
+        army5.no_money = 1;
+        army5.inactive = 1;
+        army5.aggression = -5;
+        army5.respawn_days = 3;
+        army5.exp_correction = 80;
+        army5.tactical_cost_2 = 500;
+        army5.ignored_by_ai = 1;
+        army5.hunts_player_only = 1;
+        army5.no_random_targets = 1;
+        army5.no_socialising = 1;
+        army5.unknown_80 = 3;
+        army5.no_building_interest = 1;
+        army5.garrison_strength = 60;
+        army5.respawn_all = 1;
+        army5.spell = 7;
+        army5.target_model = 3;
+        army5.unknown_8 = 1;
+        army5.unknown_9 = [1, 2, 3, 4];
+        army5.unknown_15 = [5, 6];
+        army5.unknown_21 = [7, 8, 9, 10];
+        army5.unknown_46 = [11, 12, 13, 14];
+        army5.unknown_53 = [15, 16, 17, 18, 19];
+        army5.unknown_73 = 1;
+        army5.unknown_86 = [20, 21, 22];
+        army5.description = "Army five".into();
+        army5.troops[0] = crate::dt::dtm::Troop { unit: 12, level: 1, count: 1 };
+        army5.leader_unit = 14;
+        army5.leader_level = 3;
+        army5.leader_name = "Лорд".into();
+
+        let armies = vec![army1, army2, army3, army4, army5];
+        let named_characters = vec![
+            crate::dt::dtm::NamedCharacter { unit: 12, name: "Игорь".into() },
+            crate::dt::dtm::NamedCharacter { unit: 13, name: "Василий".into() },
+            crate::dt::dtm::NamedCharacter { unit: 15, name: "Леон".into() },
+        ];
+
         let mut scenario = Scenario {
             header,
             terrain,
             objects,
             buildings: vec![town, castle, village, bridge, tavern],
-            armies: Vec::new(),
+            armies,
             points,
             events: vec![crate::dt::dtm::Event { kind: 1, archetype: 1, ..Default::default() }],
             title: "The demo map".into(),
             description: "A demo scenario.".into(),
             campaign_name: "Demo campaign".into(),
             next_map: "next.DTm".into(),
-            named_characters: Vec::new(),
+            named_characters,
             scenario_picture: Some(vec![0xde, 0xad, 0xbe, 0xef]),
         };
         scenario.events[0].start_time = scenario.header.start_time;
@@ -901,7 +1398,7 @@ mod tests {
         // The victory is a reach at the hero's cell (step 8): compile adds one extra point at
         // that cell, after the scenario's own points — skip exactly that one.
         let victory_point = format!("points[{}]", scenario.points.len());
-        let skip = ["armies", "events", "named_characters", "scenario_picture", "header.victory_event", "header.defeat_event", victory_point.as_str()];
+        let skip = ["events", "scenario_picture", "header.victory_event", "header.defeat_event", victory_point.as_str()];
         let diff = diff(&scenario, &c.scenario, &skip);
         assert!(diff.is_empty(), "the round trip differs: {diff:?}");
     }
@@ -979,6 +1476,184 @@ mod tests {
     }
 
     fn imports_gaps_kinds(imported: &Imported) -> Vec<&'static str> { imported.gaps.iter().map(|g| g.kind).collect() }
+
+    /// A scenario whose armies all live on the grass block, with the named characters the
+    /// demo has.
+    fn armies_scenario() -> Scenario { demo_scenario() }
+
+    fn army2_toml(imported: &Imported) -> toml::Value {
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        v["army"].as_array().expect("armies")[1].clone()
+    }
+
+    #[test]
+    fn a_named_leader_army_round_trips_typed() {
+        let imported = super::import(&armies_scenario(), "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        let armies = v["army"].as_array().expect("armies");
+        let army = &armies[0];
+        assert_eq!(army["id"].as_str().unwrap(), "army-1");
+        assert_eq!(army["faction"].as_str().unwrap(), "enemy");
+        assert_eq!(army["model"].as_str().unwrap(), "feudal");
+        assert_eq!(army["leader"]["unit"].as_str().unwrap(), "dt:swordsman");
+        assert_eq!(army["leader"]["level"].as_integer().unwrap(), 5);
+        assert_eq!(army["leader"]["name"].as_str().unwrap(), "leader.army-1.name");
+        assert!(army.get("ext").is_none(), "army 1 keeps no raw ext: {army}");
+        // The named character entry: the first entry carries the leader's text key, and the two
+        // unused ones carry their own.
+        let text = imported.files.text("texts/ru.toml").expect("texts");
+        let texts: toml::Value = toml::from_str(text).unwrap();
+        assert_eq!(texts["leader"]["army-1"]["name"].as_str().unwrap(), "Игорь");
+        assert_eq!(texts["leader"]["army-1"]["named"]["name"].as_str().unwrap(), "Игорь");
+        assert_eq!(texts["named"]["2"]["name"].as_str().unwrap(), "Василий");
+        assert_eq!(texts["named"]["3"]["name"].as_str().unwrap(), "Леон");
+        let ext = v["ext"]["dtm"]["named_characters"].as_array().expect("named_characters");
+        assert_eq!(ext.len(), 3);
+        assert_eq!(ext[0]["unit"].as_integer().unwrap(), 12);
+        assert_eq!(ext[0]["name"].as_str().unwrap(), "leader.army-1.named.name");
+        assert_eq!(ext[1]["unit"].as_integer().unwrap(), 13);
+        assert_eq!(ext[1]["name"].as_str().unwrap(), "named.2.name");
+        assert_eq!(ext[2]["unit"].as_integer().unwrap(), 15);
+        assert_eq!(ext[2]["name"].as_str().unwrap(), "named.3.name");
+    }
+
+    #[test]
+    fn a_troop_slot_gap_writes_the_full_array_raw() {
+        let imported = super::import(&armies_scenario(), "demo", "demo.DTm").expect("import");
+        let army = army2_toml(&imported);
+        // The typed block carries a placeholder (the first troop): the checker sees it.
+        assert_eq!(army["troops"][0]["unit"].as_str().unwrap(), "dt:swordsman");
+        // The raw ext carries the full six-slot array, scenario order, stored levels.
+        let troops = army["ext"]["dtm"]["troops"].as_array().expect("raw troops");
+        assert_eq!(troops.len(), 6);
+        assert_eq!(troops[0]["unit"].as_integer().unwrap(), 12);
+        assert_eq!(troops[0]["level"].as_integer().unwrap(), 2);
+        assert_eq!(troops[1]["unit"].as_integer().unwrap(), 0);
+        assert_eq!(troops[2]["unit"].as_integer().unwrap(), 22);
+        assert_eq!(troops[2]["level"].as_integer().unwrap(), 0);
+    }
+
+    #[test]
+    fn an_inactive_patrolling_army_keeps_its_raw_fields() {
+        let imported = super::import(&armies_scenario(), "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        let army = &v["army"].as_array().expect("armies")[2];
+        assert_eq!(army["model"].as_str().unwrap(), "inactive");
+        let dtm = army["ext"]["dtm"].as_table().expect("raw ext");
+        assert_eq!(dtm["behaviour"].as_integer().unwrap(), 2);
+        assert_eq!(dtm["patrols"].as_integer().unwrap(), 2);
+        assert_eq!(dtm["patrol_radius"].as_integer().unwrap(), 3);
+        // inactive is the typed default of the model: no raw field.
+        assert_eq!(dtm.get("inactive"), None);
+    }
+
+    #[test]
+    fn a_non_named_model_is_typed_feudal_with_a_raw_override() {
+        let imported = super::import(&armies_scenario(), "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        let army = &v["army"].as_array().expect("armies")[3];
+        assert_eq!(army["model"].as_str().unwrap(), "feudal");
+        let dtm = army["ext"]["dtm"].as_table().expect("raw ext");
+        assert_eq!(dtm["model"].as_integer().unwrap(), 3);
+    }
+
+    #[test]
+    fn an_unknown_faction_and_ship_keep_typed_placeholders() {
+        let imported = super::import(&armies_scenario(), "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        let army = &v["army"].as_array().expect("armies")[4];
+        assert_eq!(army["faction"].as_str().unwrap(), "enemy");
+        assert!(army.get("ship").is_none());
+        let dtm = army["ext"]["dtm"].as_table().expect("raw ext");
+        assert_eq!(dtm["faction"].as_integer().unwrap(), 99);
+        assert_eq!(dtm["ship"].as_integer().unwrap(), 5);
+    }
+
+    #[test]
+    fn an_army_with_no_typed_leader_carries_its_leader_bytes_raw() {
+        let imported = super::import(&armies_scenario(), "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        let army = &v["army"].as_array().expect("armies")[4];
+        assert_eq!(army.get("leader"), None);
+        let dtm = army["ext"]["dtm"].as_table().expect("raw ext");
+        assert_eq!(dtm["leader_unit"].as_integer().unwrap(), 14);
+        assert_eq!(dtm["leader_level"].as_integer().unwrap(), 3);
+        assert_eq!(dtm["leader_name"].as_str().unwrap(), "Лорд");
+        assert_eq!(dtm["id"].as_integer().unwrap(), 9);
+    }
+
+    #[test]
+    fn a_troop_with_no_alias_goes_raw_with_the_whole_array() {
+        let mut scenario = armies_scenario();
+        scenario.armies[0].troops[0] = crate::dt::dtm::Troop { unit: 200, level: 0, count: 2 };
+        let imported = super::import(&scenario, "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        let army = &v["army"].as_array().expect("armies")[0];
+        let dtm = army["ext"]["dtm"].as_table().expect("raw ext");
+        let troops = dtm["troops"].as_array().expect("raw troops");
+        assert_eq!(troops[0]["unit"].as_integer().unwrap(), 200);
+        assert_eq!(troops[0]["level"].as_integer().unwrap(), 0);
+        assert_eq!(troops[0]["count"].as_integer().unwrap(), 2);
+    }
+
+    /// The kept-raw promise of the armies section: the army stays, the typed block carries no
+    /// `leader`, the raw ext carries the leader bytes and the named_character byte, and the
+    /// army round-trips through the package.
+    fn kept_raw_army(case_index: usize, slot: &str, mutate: impl FnOnce(&mut crate::dt::dtm::Army)) {
+        let mut scenario = armies_scenario();
+        let army = &mut scenario.armies[case_index];
+        mutate(army);
+        let imported = super::import(&scenario, "demo", "demo.DTm").expect("import");
+        let drops: Vec<&Gap> = imported.gaps.iter().filter(|g| g.kind == "dropped" && g.path == format!("armies[{case_index}]")).collect();
+        assert!(drops.is_empty(), "{:?}", imports_gaps_kinds(&imported));
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        assert!(map.contains("army-1"), "{map}");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        let army_toml = &v["army"].as_array().expect("armies")[case_index];
+        assert_eq!(army_toml.get("leader"), None, "{army_toml}");
+        // The package compiles and the kept army equals the original byte for byte.
+        let pkg = crate::pack::load::Package::parse(imported.files.clone()).0;
+        let report = check::check(&pkg);
+        assert!(!report.has_errors(), "{}", report.to_text());
+        let c = compile_demo(&pkg).unwrap_or_else(|r| panic!("{}", r.to_text()));
+        let victory_point = format!("points[{}]", scenario.points.len());
+        let skip = ["events", "scenario_picture", "header.victory_event", "header.defeat_event", victory_point.as_str()];
+        let diff = diff(&scenario, &c.scenario, &skip);
+        let army_diff: Vec<&String> = diff.iter().filter(|d| d.starts_with(&format!("armies[{case_index}]"))).collect();
+        assert!(army_diff.is_empty(), "{slot}: {army_diff:?}");
+    }
+
+    #[test]
+    fn a_named_character_outside_the_list_keeps_the_army_raw() {
+        kept_raw_army(0, "outside", |a| a.named_character = 7);
+    }
+
+    #[test]
+    fn a_leader_unit_without_an_alias_keeps_the_army_raw() {
+        kept_raw_army(0, "no alias", |a| a.leader_unit = 200);
+    }
+
+    #[test]
+    fn a_leader_level_of_255_keeps_the_army_raw() {
+        kept_raw_army(0, "level 255", |a| a.leader_level = 255);
+    }
+
+    #[test]
+    fn the_import_is_deterministic_for_the_armies() {
+        let a = super::import(&armies_scenario(), "demo", "demo.DTm").expect("import");
+        let b = super::import(&armies_scenario(), "demo", "demo.DTm").expect("import");
+        assert_eq!(a.gaps, b.gaps);
+        for p in a.files.paths() {
+            assert_eq!(a.files.get(p), b.files.get(p), "file {p} differs");
+        }
+    }
 
     #[test]
     fn a_contiguous_building_writes_no_raw_garrison_or_barracks() {

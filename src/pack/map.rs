@@ -162,6 +162,9 @@ pub struct ArmySpec {
     /// battle run by `scripts/<script>.lua` (`docs/reference/rzpack-format.md`, «Field battles»).
     #[serde(default)]
     pub battle: Option<String>,
+    /// Raw facts that the format cannot hold yet (an `ext.dtm` table written by the importer).
+    #[serde(default)]
+    pub ext: Option<toml::Table>,
 }
 
 /// A named leader of an army.

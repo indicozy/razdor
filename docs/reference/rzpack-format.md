@@ -441,6 +441,18 @@ gold = 150
 troops = [{ unit = "dt:swordsman", level = 1, count = 2 }]      # one to six
 leader = { unit = "dt:mounted_knight", level = 2, name = "leader.raider_chief.name" }   # optional named leader
 
+# The raw extras the typed form cannot say (like the buildings), for a hand-written package:
+[army.ext.dtm]
+tactical_cost_1 = 2
+behaviour = 2                     # differs from the typed model's default (0)
+patrol_radius = 3
+garrison_strength = 40            # a percentage, 50 when left out
+# ... and a handful of armies may carry patrol / relation / aggression / behaviour extras
+
+# The importer also writes raw fields per army when the source scenario
+# cannot be represented with typed values (unknown codes) — the same
+# honesty as the buildings.
+
 [[point]]                           # a lantern
 id = "gate"                         # optional: a campaign's travel enters the map here
 cell = [25, 20]
@@ -880,7 +892,7 @@ examples/packs/pepelnaya-marka --map siege-test --trace --seed 1`.
 
 ## Imported maps (`ext.dtm`)
 
-A map imported from a `.DTm` scenario carries the facts the format cannot hold yet in an `[ext.dtm]` table at the top of `maps/<id>/map.toml` (and `[hero.ext.dtm]` in the hero): the header's raw fields (an optional `start_time` — the exact u32 minutes — only when the start is not at midnight — plus `generator_seed`, `unknown_0x34`, `victory_event`, `defeat_event`, `unknown_0xd4`, `unknown_0xda`, `named_character_slots`, `scenario_kind`, `carry_over`, `unknown_0x117`, `scenario_picture_index`, `unknown_0x121`), the scenario's strings (`campaign_name`, `next_map`), and — in the hero's table — `heroes`, one full preset per offered class in the `classes` order. An `ext` key other than `dtm` is a warning (the format has only `dtm`), and `ext.dtm` itself is a warning (the package comes from an import and is not editable yet), never an error; the importer writes it, not a hand edit. `compile` applies the table back onto the header, hero presets and buildings by field name, and an unknown key, a missing value or a wrong type or range is a compile error.
+A map imported from a `.DTm` scenario carries the facts the format cannot hold yet in an `[ext.dtm]` table at the top of `maps/<id>/map.toml` (and `[hero.ext.dtm]` in the hero): the header's raw fields (an optional `start_time` — the exact u32 minutes — only when the start is not at midnight — plus `generator_seed`, `unknown_0x34`, `victory_event`, `defeat_event`, `unknown_0xd4`, `unknown_0xda`, `named_character_slots`, `scenario_kind`, `carry_over`, `unknown_0x117`, `scenario_picture_index`, `unknown_0x121`) and, when the scenario has named characters the typed form cannot carry, `named_characters` (the whole list, raw, in scenario order), the scenario's strings (`campaign_name`, `next_map`), and — in the hero's table — `heroes`, one full preset per offered class in the `classes` order. An `ext` key other than `dtm` is a warning (the format has only `dtm`), and `ext.dtm` itself is a warning (the package comes from an import and is not editable yet), never an error; the importer writes it, not a hand edit. Armies carry the same per-army `ext` table (`[army.ext.dtm]`) for the fields the typed form cannot hold; the whole-list `named_characters` entry is the one raw the compiler applies across the header, and it re-resolves each typed leader's named character by (unit, name). `compile` applies the table back onto the header, hero presets, buildings and armies by field name, and an unknown key, a missing value or a wrong type or range is a compile error.
 
 An import also writes a 
 

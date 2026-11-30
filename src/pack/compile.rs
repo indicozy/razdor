@@ -584,6 +584,8 @@ fn apply_ext(file: &str, m: &MapFile, header: &mut Header, campaign_name: &mut S
                     "unknown_0xd4" => header.unknown_0xd4 = ext_bytes::<4>(file, key, value)?,
                     "unknown_0xda" => header.unknown_0xda = ext_bytes::<4>(file, key, value)?,
                     "named_character_slots" => header.named_character_slots = ext_bytes::<32>(file, key, value)?,
+                    // Handled in `scenario_of` (it replaces the leader-derived list).
+                    "named_characters" => {}
                     "scenario_kind" => header.scenario_kind = ext_u8(file, key, value)?,
                     "carry_over" => header.carry_over = ext_bytes::<7>(file, key, value)?,
                     "unknown_0x117" => header.unknown_0x117 = ext_bytes::<5>(file, key, value)?,
@@ -643,6 +645,11 @@ fn apply_point_ext(file: &str, p: &mut Point, ext: &toml::Table, key: &str) -> R
     Ok(())
 }
 
+
+/// One signed i8 (`-128..=127`) of a raw ext.dtm field.
+fn ext_i8(file: &str, key: &str, value: &toml::Value) -> Result<i8, Report> {
+    Ok(ext_int(file, key, value, -128, 127)? as i8)
+}
 
 /// One signed i8 array (`[-3, 1, 0, 2]`) of a fixed size.
 fn ext_i8_array<const N: usize>(file: &str, key: &str, value: &toml::Value) -> Result<[i8; N], Report> {
@@ -704,6 +711,92 @@ fn apply_building_ext(file: &str, b: &mut Building, ext: &toml::Table, key: &str
         }
     }
     Ok(())
+}
+
+/// An army's raw facts (`army.ext.dtm`): applied after the typed fields, by field name.
+/// Every field the typed spec cannot produce is raw; an unknown key is a compile error.
+fn apply_army_ext(file: &str, a: &mut Army, ext: &toml::Table, key: &str) -> Result<(), Report> {
+    let Some(dtm) = ext.get("dtm") else {
+        return Ok(());
+    };
+    let dtm = dtm.as_table().ok_or_else(|| one_error(format!("{file}: {key}: ext.dtm is not a table")))?;
+    for (k, v) in dtm {
+        let label = format!("{key}.{k}");
+        match k.as_str() {
+            "id" => a.id = ext_u8(file, &label, v)?,
+            "model" => a.model = ext_u8(file, &label, v)?,
+            "faction" => a.faction = ext_u8(file, &label, v)?,
+            "ship" => a.ship = ext_u8(file, &label, v)?,
+            "tactical_cost_1" => a.tactical_cost_1 = ext_u16(file, &label, v)?,
+            "speed_correction" => a.speed_correction = ext_i8(file, &label, v)?,
+            "exp_like_player" => a.exp_like_player = ext_u8(file, &label, v)?,
+            "hire_bonus_exp" => a.hire_bonus_exp = ext_u16(file, &label, v)?,
+            "home_building" => a.home_building = ext_u8(file, &label, v)?,
+            "artifacts" => a.artifacts = ext_bytes::<3>(file, &label, v)?,
+            "behaviour" => a.behaviour = ext_u8(file, &label, v)?,
+            "patrols" => a.patrols = ext_u8(file, &label, v)?,
+            "patrol_radius" => a.patrol_radius = ext_u8(file, &label, v)?,
+            "no_money" => a.no_money = ext_u8(file, &label, v)?,
+            "inactive" => a.inactive = ext_u8(file, &label, v)?,
+            "relations" => a.relations = ext_i8_array::<4>(file, &label, v)?,
+            "aggression" => a.aggression = ext_i8(file, &label, v)?,
+            "respawn_days" => a.respawn_days = ext_u8(file, &label, v)?,
+            "exp_correction" => a.exp_correction = ext_u8(file, &label, v)?,
+            "tactical_cost_2" => a.tactical_cost_2 = ext_u16(file, &label, v)?,
+            "ignored_by_ai" => a.ignored_by_ai = ext_u8(file, &label, v)?,
+            "hunts_player_only" => a.hunts_player_only = ext_u8(file, &label, v)?,
+            "no_random_targets" => a.no_random_targets = ext_u8(file, &label, v)?,
+            "no_socialising" => a.no_socialising = ext_u8(file, &label, v)?,
+            "unknown_80" => a.unknown_80 = ext_u8(file, &label, v)?,
+            "no_building_interest" => a.no_building_interest = ext_u8(file, &label, v)?,
+            "garrison_strength" => a.garrison_strength = ext_u8(file, &label, v)?,
+            "respawn_all" => a.respawn_all = ext_u8(file, &label, v)?,
+            "spell" => a.spell = ext_u8(file, &label, v)?,
+            "target_model" => a.target_model = ext_u8(file, &label, v)?,
+            "unknown_8" => a.unknown_8 = ext_u8(file, &label, v)?,
+            "unknown_9" => a.unknown_9 = ext_bytes::<4>(file, &label, v)?,
+            "unknown_15" => a.unknown_15 = ext_bytes::<2>(file, &label, v)?,
+            "unknown_21" => a.unknown_21 = ext_bytes::<4>(file, &label, v)?,
+            "unknown_46" => a.unknown_46 = ext_bytes::<4>(file, &label, v)?,
+            "unknown_53" => a.unknown_53 = ext_bytes::<5>(file, &label, v)?,
+            "unknown_73" => a.unknown_73 = ext_u8(file, &label, v)?,
+            "unknown_86" => a.unknown_86 = ext_bytes::<3>(file, &label, v)?,
+            "description" => a.description = ext_string(file, &label, v)?,
+            "leader_unit" => a.leader_unit = ext_u8(file, &label, v)?,
+            "named_character" => a.named_character = ext_u8(file, &label, v)?,
+            "leader_level" => a.leader_level = ext_u8(file, &label, v)?,
+            "leader_name" => a.leader_name = ext_string(file, &label, v)?,
+            "troops" => {
+                a.troops = ext_troop_slots(file, &label, v)?;
+            }
+            other => return Err(one_error(format!("{file}: {key}: unknown ext.dtm field `{other}`"))),
+        }
+    }
+    Ok(())
+}
+
+/// A raw whole-list `named_characters` override (`ext.dtm`): every named character of the
+/// scenario, in scenario order, each its unit code and its name as a text key. Applied after the
+/// typed leaders are built and the raw header slots are in place (see `scenario_of`).
+fn ext_named_characters(file: &str, key: &str, value: &toml::Value) -> Result<Vec<(u8, String)>, Report> {
+    let arr = value.as_array().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}` is not an array")))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, slot) in arr.iter().enumerate() {
+        let table = slot.as_table().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}[{i}]` is not a table")))?;
+        let mut unit: Option<u8> = None;
+        let mut name: Option<String> = None;
+        for (k, v) in table {
+            match k.as_str() {
+                "unit" => unit = Some(ext_u8(file, &format!("{key}[{i}].unit"), v)?),
+                "name" => name = Some(ext_string(file, &format!("{key}[{i}].name"), v)?),
+                other => return Err(one_error(format!("{file}: ext.dtm field `{key}[{i}]` has an unknown field `{other}`"))),
+            }
+        }
+        let unit = unit.ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}[{i}]` is missing `unit`")))?;
+        let name = name.ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}[{i}]` is missing `name`")))?;
+        out.push((unit, name));
+    }
+    Ok(out)
 }
 
 /// A raw `garrison` array: exactly 6 slots, each an inline table of the troop's fields.
@@ -837,6 +930,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
 
     let mut armies: Vec<Army> = Vec::new();
     let mut named: Vec<NamedCharacter> = Vec::new();
+    let mut typed_leader: Vec<bool> = Vec::new();
     for (i, a) in m.army.iter().enumerate() {
         let a: &ArmySpec = a.get_ref();
         let faction = faction_code(&a.faction).ok_or_else(|| one_error(format!("{file}: army `{}`: faction `{}`", a.id, a.faction)))?;
@@ -853,7 +947,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
             }
             None => (first.unit, first.level, String::new(), 0),
         };
-        let army = Army {
+        let mut army = Army {
             x: a.cell[0] as u16,
             y: a.cell[1] as u16,
             id: (i + 1) as u8,
@@ -874,6 +968,10 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
             exp_correction: 100,
             ..Army::default()
         };
+        if let Some(ext) = &a.ext {
+            apply_army_ext(file, &mut army, ext, &format!("army[{i}]"))?;
+        }
+        typed_leader.push(a.leader.is_some());
         armies.push(army);
     }
 
@@ -938,6 +1036,34 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
     let mut campaign_name = String::new();
     let mut next_map = String::new();
     apply_ext(file, m, &mut header, &mut campaign_name, &mut next_map)?;
+    // A raw whole-list `named_characters` override (`ext.dtm`) replaces the leader-derived list:
+    // every named character of the scenario, in scenario order, with its unit code and resolved
+    // name. Typed leaders keep their `named_character` index by matching (unit, name); every
+    // untyped army keeps it at 0. The header slots re-fill from the list below.
+    if let Some(raw) = m
+        .ext
+        .as_ref()
+        .and_then(|e| e.get("dtm"))
+        .and_then(|d| d.as_table())
+        .and_then(|d| d.get("named_characters"))
+    {
+        let raw = ext_named_characters(file, "named_characters", raw)?;
+        let mut resolved = Vec::with_capacity(raw.len());
+        for (unit, key) in &raw {
+            resolved.push(NamedCharacter { unit: *unit, name: text(key)? });
+        }
+        for (i, army) in armies.iter_mut().enumerate() {
+            if !typed_leader[i] {
+                continue;
+            }
+            let pos = resolved
+                .iter()
+                .position(|nc| nc.unit == army.leader_unit && nc.name == army.leader_name)
+                .ok_or_else(|| one_error(format!("{file}: army[{i}] leader is not in the raw named_characters list")))?;
+            army.named_character = (pos + 1) as u8;
+        }
+        named = resolved;
+    }
     let event = Event {
         kind,
         start_time: header.start_time,
