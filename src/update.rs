@@ -939,6 +939,9 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 /// desktop; the phones take what the system's downloader gives).
 /// `floor` is the speed floor of a big download (`mirror::speed_floor` for its address; None for small
 /// files and the last address).
+/// Only the desktop's `install_now` calls it (the phones take the system's downloader), so it is
+/// not built for the phone targets (it would be dead code there).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn download_to(url: &str, path: &Path, seconds: u32, max_bytes: u64, floor: Option<u64>) -> Result<(), String> {
     download_known(url, path, seconds, max_bytes, None, floor)
 }
