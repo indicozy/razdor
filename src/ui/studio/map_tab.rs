@@ -44,7 +44,7 @@ use razdor::trf;
 
 use super::{commands, Viewer, WARNING_AMBER};
 use crate::ui::dt_art::DtArt;
-use super::canvas::{draw_map_layers, Cam, Overview};
+use super::canvas::{draw_map_layers, Cam, DrawList, Overview};
 
 /// Zoom factor for one mouse wheel notch (Ctrl+wheel): √2, about a GIMP / Photoshop zoom step.
 const ZOOM_PER_NOTCH: f32 = std::f32::consts::SQRT_2;
@@ -154,6 +154,13 @@ pub struct Canvas {
     pub ppp: f32,
     pub(super) hover: Option<(i32, i32)>,
     overview: Overview,
+    /// The map's items in view, sorted for drawing (kept while nothing they depend on changes).
+    pub draw_list: DrawList,
+    /// The cells a paint stroke changed since the last frame (their terrain textures are patched, not made
+    /// again), whether a stroke changed any (its end makes the textures in full once), and that end.
+    terrain_patch: Vec<(u32, u32)>,
+    terrain_stroke: bool,
+    terrain_full: bool,
     /// The move in progress, or the one applied and not compiled yet.
     pub moving: Option<Move>,
     /// The tool the bar picked.
@@ -254,6 +261,10 @@ impl Default for Canvas {
             ppp: 1.0,
             hover: None,
             overview: Overview::default(),
+            draw_list: DrawList::default(),
+            terrain_patch: Vec::new(),
+            terrain_stroke: false,
+            terrain_full: false,
             moving: None,
             tool: Tool::Select,
             brush: 1,
@@ -810,8 +821,10 @@ impl Viewer<'_> {
                                 for &(x, y) in cells {
                                     if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
                                         painted.push((x as u32, y as u32, code));
+                                        canvas.terrain_patch.push((x as u32, y as u32));
                                     }
                                 }
+                                canvas.terrain_stroke = true;
                                 self.edited = true;
                             }
                         }
@@ -820,6 +833,10 @@ impl Viewer<'_> {
                 }
                 if paint_end {
                     self.ws.paint_end();
+                    if canvas.terrain_stroke {
+                        canvas.terrain_stroke = false;
+                        canvas.terrain_full = true;
+                    }
                 }
                 // The marching ants: the selection's outline, or the outline a drag is making (its mode from
                 // the modifiers); a lasso in progress is a line. Drawn over the map with egui's painter.
@@ -1673,6 +1690,18 @@ fn site_has(site: &Site, (x, y): (i32, i32)) -> bool {
 /// egui pass and before egui is drawn over it. The minimap's picture and frame are drawn here too.
 pub fn draw(canvas: &mut Canvas, maps: &MapView, pkg: Option<&Package>, selection: Option<&Selection>, art: Option<&DtArt>) {
     let Some(good) = maps.current() else { return };
+    // The terrain textures follow the paint stroke: the changed cells are patched on each frame, and the stroke's
+    // end makes them in full once (the road bake and the rest wait for it).
+    if let Some(layer) = art.and_then(|a| a.terrain_layer()) {
+        let (w, h) = (good.compiled.scenario.width(), good.compiled.scenario.height());
+        if canvas.terrain_full {
+            layer.invalidate_cells();
+        } else if !canvas.terrain_patch.is_empty() {
+            layer.patch_codes(&good.compiled.scenario.terrain, (w, h), &canvas.terrain_patch);
+        }
+    }
+    canvas.terrain_full = false;
+    canvas.terrain_patch.clear();
     let tex = canvas.overview.texture(&good.compiled.scenario, good.serial);
     let spec = pkg.and_then(|p| p.maps.get(&good.map)).and_then(|m| m.spec.as_ref());
     if let (Some(mini), Some(tex)) = (canvas.mini, tex.as_ref()) {
@@ -1684,7 +1713,7 @@ pub fn draw(canvas: &mut Canvas, maps: &MapView, pkg: Option<&Package>, selectio
     scissor(Some(cam.view));
     let set = maps.map.as_ref().and_then(|m| canvas.layer_sets.get(m)).cloned().unwrap_or_default();
     let shown = [set.visible("terrain"), set.visible("objects"), set.visible("buildings"), set.visible("armies")];
-    draw_map_layers(&good.compiled.scenario, art, cam, tex.as_ref(), shown);
+    draw_map_layers(&good.compiled.scenario, good.serial, art, cam, tex.as_ref(), shown, &mut canvas.draw_list);
     let (w, h) = (good.compiled.scenario.width(), good.compiled.scenario.height());
     if canvas.footprints {
         for (x, y) in footprint_cells_of(&good.compiled) {

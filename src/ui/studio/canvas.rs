@@ -250,6 +250,18 @@ enum Item {
     Army(usize),
 }
 
+/// What the objects, buildings and armies in view were listed for: the map's compile generation, the cells the
+/// view reaches, whether the view is far out, and the layers shown (objects, buildings, armies).
+type ListKey = (u64, CellRect, bool, [bool; 3]);
+
+/// The map's items in view in painter's order (`draw_map_layers`), kept while their key stays the same: an idle
+/// frame, a paint frame (which changes the terrain only) and a move of the pointer then sort nothing.
+#[derive(Default)]
+pub struct DrawList {
+    key: Option<ListKey>,
+    items: Vec<(f32, Item)>,
+}
+
 fn placeholder_object(class: u8, sprite: u8, base: Vec2, s: f32) {
     let rgb = |r, g, b| Color::from_rgba(r, g, b, 255);
     match class {
@@ -310,19 +322,8 @@ fn draw_army_figure(art: Option<&DtArt>, cam: &Cam, x: u16, y: u16, model: u8, f
     draw_circle_lines(p.x, p.y + 3.0 * cam.zoom, 8.0 * cam.zoom + 2.0, 2.0, faction_color(faction));
 }
 
-/// The map: terrain, then objects, buildings and armies in painter's order.
-/// [`draw_map`] with the layers that show: terrain, objects, buildings and armies (`shown`, in that order;
-/// a hidden layer is not drawn, the studio's eye in the Слои tab).
-pub fn draw_map_layers(s: &Scenario, art: Option<&DtArt>, cam: &Cam, overview: Option<&Texture2D>, shown: [bool; 4]) {
-    let Some(vis) = cam.visible(s.width(), s.height()) else { return };
-    let [terrain, objects, buildings, armies] = shown;
-    if terrain {
-        draw_terrain(s, art, cam, vis, overview);
-    }
-    // Sprites stand on their cell and reach up to ~10 cells above it.
-    let (below, side) = (12, 10);
-    let reach = CellRect { x0: vis.x0 - side, y0: vis.y0, x1: vis.x1 + side, y1: vis.y1 + below };
-    let far = cam.zoom < 0.3;
+/// The list of the map's items in view (`DrawList`), in painter's order, made from the scenario `s`.
+fn list_items(s: &Scenario, reach: CellRect, far: bool, [objects, buildings, armies]: [bool; 3]) -> Vec<(f32, Item)> {
     let mut items: Vec<(f32, Item)> = Vec::new();
     if objects && (!far || s.objects.len() < 20_000) {
         for (i, o) in s.objects.iter().enumerate() {
@@ -344,9 +345,31 @@ pub fn draw_map_layers(s: &Scenario, art: Option<&DtArt>, cam: &Cam, overview: O
         }
     }
     items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    items
+}
+
+/// The map: terrain, then objects, buildings and armies in painter's order.
+/// [`draw_map`] with the layers that show: terrain, objects, buildings and armies (`shown`, in that order;
+/// a hidden layer is not drawn, the studio's eye in the Слои tab). `gen` is the map's compile generation
+/// (`Good::serial`): the item list is made again only when it, the view's reach or the layers change.
+pub fn draw_map_layers(s: &Scenario, gen: u64, art: Option<&DtArt>, cam: &Cam, overview: Option<&Texture2D>, shown: [bool; 4], list: &mut DrawList) {
+    let Some(vis) = cam.visible(s.width(), s.height()) else { return };
+    let [terrain, objects, buildings, armies] = shown;
+    if terrain {
+        draw_terrain(s, art, cam, vis, overview);
+    }
+    // Sprites stand on their cell and reach up to ~10 cells above it.
+    let (below, side) = (12, 10);
+    let reach = CellRect { x0: vis.x0 - side, y0: vis.y0, x1: vis.x1 + side, y1: vis.y1 + below };
+    let far = cam.zoom < 0.3;
+    let key: ListKey = (gen, reach, far, [objects, buildings, armies]);
+    if list.key != Some(key) {
+        list.items = list_items(s, reach, far, [objects, buildings, armies]);
+        list.key = Some(key);
+    }
     let atlas = art.and_then(|a| a.map_atlas());
     let unit = cam.cell_size().x;
-    for (_, it) in &items {
+    for (_, it) in &list.items {
         match it {
             Item::Object(i) => {
                 let o = &s.objects[*i];
