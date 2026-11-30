@@ -45,7 +45,7 @@ If you installed Razdor through the itch app, Steam, Flatpak or Snap, Razdor doe
 
 A plain download from GitHub, or from the itch.io page in a browser, still updates itself, as before.
 
-Razdor asks its own server first for update checks and the Hub catalog. Big files come from GitHub first. If a GitHub download is slow, Razdor finishes it from its own server, starting from the part already downloaded.
+Razdor asks its own server first for update checks and the Hub catalog. Big files come from GitHub first. If a GitHub download is slow, Razdor gets the file from its own server instead.
 
 ## Manual Checking (for Developers)
 
