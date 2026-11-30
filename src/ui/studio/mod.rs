@@ -24,6 +24,7 @@ mod commands;
 mod settings;
 mod theme;
 mod workspaces;
+mod thumbs;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -325,7 +326,7 @@ impl StudioScreen {
         self.canvas.mini = None;
         self.canvas.rect = None;
         // The palette's object thumbnails are read from the install's sprites before egui draws the frame.
-        self.canvas.prepare_thumbs(art);
+        self.canvas.thumbs.prepare(art, thumbs::PER_FRAME);
         // egui may run the frame's UI twice (a relayout pass): a pass's request is kept, a pass
         // without one does not clear it.
         egui_macroquad::ui(|ctx| {

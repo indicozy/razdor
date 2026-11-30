@@ -18,7 +18,7 @@
 //! the start (`studio::overlay`). Hovering a marked object or an unreached cell shows its messages.
 //! The Minimap dock draws the whole map with the view frame (`Canvas::mini`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, ComboBox, CornerRadius, FontId, PointerButton, RichText, ScrollArea, Sense, TextStyle, Ui};
@@ -46,6 +46,7 @@ use razdor::trf;
 use super::{commands, Viewer, WARNING_AMBER};
 use crate::ui::dt_art::DtArt;
 use super::canvas::{draw_map_layers, Cam, DrawList, Overview};
+use super::thumbs::{Group, Thumbs};
 
 /// Zoom factor for one mouse wheel notch (Ctrl+wheel): √2, about a GIMP / Photoshop zoom step.
 const ZOOM_PER_NOTCH: f32 = std::f32::consts::SQRT_2;
@@ -251,10 +252,8 @@ pub struct Canvas {
     pub pick_prev: Pick,
     /// What the status bar shows for the hovered cell: its terrain's name and the object under it.
     pub hover_info: Option<(String, Option<String>)>,
-    /// The palette's object thumbnails: the install's sprite as pixels (made once per kind) and the
-    /// texture the frame loads from them. Nothing is written to disk.
-    pub thumb_src: BTreeMap<&'static str, Option<egui::ColorImage>>,
-    pub thumb_tex: BTreeMap<&'static str, egui::TextureHandle>,
+    /// The palette thumbnails of the objects, buildings and armies (see `thumbs.rs`).
+    pub thumbs: Thumbs,
     /// The palette's search text.
     pub palette_query: String,
     /// The snapshot's hovered cell (`hover=x,y`), when no pointer is over the canvas.
@@ -326,8 +325,7 @@ impl Default for Canvas {
             pick: Pick::Terrain(6),
             pick_prev: Pick::Hills,
             hover_info: None,
-            thumb_src: BTreeMap::new(),
-            thumb_tex: BTreeMap::new(),
+            thumbs: Thumbs::default(),
             palette_query: String::new(),
             snap_hover: None,
         }
@@ -346,22 +344,6 @@ impl Canvas {
         self.paint_last = None;
     }
 
-    /// Makes the palette's thumbnails from the install's sprites, once per object kind: the sprite's
-    /// pixels, kept in memory only. Without an install nothing is made (the palette shows the icon).
-    pub fn prepare_thumbs(&mut self, art: Option<&DtArt>) {
-        let Some(art) = art else { return };
-        for &(kind, class, sprite) in OBJECT_KINDS.iter() {
-            if self.thumb_src.contains_key(kind) {
-                continue;
-            }
-            let image = art.object(class, sprite).map(|tex| {
-                let data = tex.get_texture_data();
-                egui::ColorImage::from_rgba_unmultiplied([usize::from(data.width), usize::from(data.height)], &data.bytes)
-            });
-            self.thumb_src.insert(kind, image);
-        }
-    }
-
     /// Zooms the view by `factor` about its centre (the zoom commands).
     pub fn zoom_by(&mut self, factor: f32) {
         if let Some(cam) = self.cam.as_mut() {
@@ -375,17 +357,6 @@ impl Canvas {
         self.cam.as_ref().map_or(1.0, |c| c.zoom)
     }
 
-
-    /// The palette's texture of an object kind: loaded from its pixels the first time it is shown.
-    pub fn thumbnail(&mut self, ctx: &egui::Context, kind: &'static str) -> Option<egui::TextureHandle> {
-        if let Some(tex) = self.thumb_tex.get(kind) {
-            return Some(tex.clone());
-        }
-        let image = self.thumb_src.get(kind)?.clone()?;
-        let tex = ctx.load_texture(format!("studio-thumb-{kind}"), image, egui::TextureOptions::LINEAR);
-        self.thumb_tex.insert(kind, tex.clone());
-        Some(tex)
-    }
 
 }
 
@@ -1347,7 +1318,7 @@ impl Viewer<'_> {
                 let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), Sense::click());
                 palette_row_frame(ui, r, &resp, on);
                 let thumb = egui::Rect::from_min_size(r.min + egui::vec2(4.0, 4.0), egui::vec2(36.0, 36.0));
-                match self.canvas.thumbnail(ui.ctx(), kind) {
+                match self.canvas.thumbs.texture(ui.ctx(), Group::Object, kind) {
                     Some(tex) => {
                         ui.painter().image(tex.id(), thumb, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                     }
