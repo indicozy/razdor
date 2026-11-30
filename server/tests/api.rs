@@ -113,9 +113,13 @@ async fn cloud_count(h: &Harness, sql: &'static str) -> i64 {
 }
 
 fn battle_frame(id: &str, started: u64, ended: u64, record: &[u8]) -> Vec<u8> {
+    battle_frame_tagged(id, started, ended, record, "dt", json!([]))
+}
+
+fn battle_frame_tagged(id: &str, started: u64, ended: u64, record: &[u8], game: &str, tags: Value) -> Vec<u8> {
     let header = json!({
-        "schema": 1, "install_id": id, "razdor": "1.5.4", "platform": "linux x86_64 64", "game": "dt",
-        "map": "map01.dtm", "map_hash": "0123456789abcdef", "rules": 42, "experiments": ["six-cells"], "tags": [],
+        "schema": 1, "install_id": id, "razdor": "1.5.4", "platform": "linux x86_64 64", "game": game,
+        "map": "map01.dtm", "map_hash": "0123456789abcdef", "rules": 42, "experiments": ["six-cells"], "tags": tags,
         "outcome": { "winner": "player", "turns": 3, "player_losses": 1, "foe_losses": 2 },
         "started_at": started, "ended_at": ended,
         "record_sha256": sha256_hex(&[record]), "record_len": record.len()
@@ -454,6 +458,62 @@ async fn a_battle_is_stored_checked_and_judged() {
     let missing = json!({ "schema": 1, "battle_id": "nope", "kind": "ok" });
     let r = call(&app, "POST", "/v1/verdicts", &token, missing.to_string().into_bytes()).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_battle_list_pages_filters_and_refuses_bad_input() {
+    let h = harness("battle-list", Limits::default());
+    let app = router(h.st.clone());
+    let token = vec![("x-razdor-admin", TOKEN.to_string())];
+    assert_eq!(call(&app, "GET", "/v1/battles", &[], vec![]).await.status, StatusCode::UNAUTHORIZED);
+
+    let (a, b, c) = (install(21), install(22), install(23));
+    let sent = [
+        battle_frame_tagged(&a, 100, 200, b"one", "dt", json!([])),
+        battle_frame_tagged(&b, 300, 400, b"two", "dt", json!(["autobattle"])),
+        battle_frame_tagged(&c, 500, 600, b"three", "other", json!([])),
+    ];
+    for frame in sent {
+        assert_eq!(call(&app, "POST", "/v1/battles", &[], frame).await.status, StatusCode::OK);
+    }
+
+    // Paging: two rows and a cursor, then the last row and no cursor.
+    let first = call(&app, "GET", "/v1/battles?limit=2", &token, vec![]).await;
+    assert_eq!(first.status, StatusCode::OK);
+    let page1 = first.json();
+    assert_eq!(page1["rows"].as_array().map(Vec::len), Some(2));
+    let next = page1["next"].as_str().expect("a cursor after a full page").to_string();
+    let row = &page1["rows"][0];
+    assert_eq!(row["verdict"], Value::Null);
+    assert_eq!(row["record_len"], json!(3));
+    assert!(row["install_id"].is_string() && row["razdor"] == json!("1.5.4") && row["platform"].is_string());
+    let second = call(&app, "GET", &format!("/v1/battles?limit=2&after={next}"), &token, vec![]).await.json();
+    assert_eq!(second["rows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(second["next"], Value::Null);
+    let mut ids: Vec<String> = page1["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["rows"].as_array().unwrap().iter())
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
+
+    // Filters: manual drops the autobattle one, game is exact, pending keeps all unjudged ones.
+    let all = call(&app, "GET", "/v1/battles", &token, vec![]).await.json();
+    assert_eq!(all["rows"].as_array().map(Vec::len), Some(3));
+    let manual = call(&app, "GET", "/v1/battles?manual=1", &token, vec![]).await.json();
+    assert_eq!(manual["rows"].as_array().map(Vec::len), Some(2));
+    let other = call(&app, "GET", "/v1/battles?game=other", &token, vec![]).await.json();
+    assert_eq!(other["rows"].as_array().map(Vec::len), Some(1));
+    let pending = call(&app, "GET", "/v1/battles?pending=1", &token, vec![]).await.json();
+    assert_eq!(pending["rows"].as_array().map(Vec::len), Some(3));
+
+    // A bad cursor and a bad limit are 400s.
+    assert_eq!(call(&app, "GET", "/v1/battles?after=nonsense", &token, vec![]).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, "GET", "/v1/battles?limit=many", &token, vec![]).await.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

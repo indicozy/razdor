@@ -3,10 +3,11 @@
 //! «Удалить мои данные». Every ingest goes through [`admit`] (IP gate, JSON or frame, the install's
 //! gate), then [`typed`] (decode and validate, refusals counted), then its own limits, then the store.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use razdor_wire::analytics::{
@@ -14,6 +15,7 @@ use razdor_wire::analytics::{
     PerfReport, Verdict,
 };
 use razdor_wire::{frame, limits, Ack, InstallId, Validate};
+use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -675,6 +677,88 @@ pub async fn battles_pending(State(st): State<AppState>, headers: HeaderMap) -> 
         })
         .await?;
     Ok(json(&rows))
+}
+
+/// One row of `GET /v1/battles`: [`battle_meta`] plus the sender's install, build, platform, verdict and
+/// record length. A separate mapper, so `battle_meta` (pending, one battle) stays as it is.
+fn battle_list_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let mut meta = battle_meta(row)?;
+    if let Some(o) = meta.as_object_mut() {
+        o.insert("install_id".into(), row.get::<_, String>(15)?.into());
+        o.insert("razdor".into(), row.get::<_, String>(16)?.into());
+        o.insert("platform".into(), row.get::<_, String>(17)?.into());
+        o.insert("verdict".into(), row.get::<_, Option<String>>(18)?.into());
+        o.insert("record_len".into(), row.get::<_, i64>(19)?.into());
+    }
+    Ok(meta)
+}
+
+/// `GET /v1/battles` (admin token): every battle, in `(received_at, id)` order, paged by keyset.
+/// Query: `after` (the previous page's `next`, `<received_at>:<id>`), `limit` (default 1000, 1..=5000),
+/// `game` (exact), `manual=1` (no autobattle tag), `pending=1` (no verdict, not quarantined).
+pub async fn battles_list(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    if !admin::token_ok(&st, &headers) {
+        return Err(ApiError::Unauthorized("admin token"));
+    }
+    let limit = match q.get("limit") {
+        None => 1000,
+        Some(v) => v
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| ApiError::BadRequest("limit must be a whole number".into()))?
+            .clamp(1, 5000),
+    };
+    let mut conds: Vec<String> = Vec::new();
+    let mut binds: Vec<SqlValue> = Vec::new();
+    if let Some(after) = q.get("after") {
+        let bad = || ApiError::BadRequest("after must be <received_at>:<id>".into());
+        let (at, id) = after.split_once(':').ok_or_else(bad)?;
+        let at: i64 = at.parse().map_err(|_| bad())?;
+        if id.is_empty() {
+            return Err(bad());
+        }
+        binds.push(SqlValue::Integer(at));
+        binds.push(SqlValue::Text(id.to_string()));
+        conds.push("(received_at > ?1 OR (received_at = ?1 AND id > ?2))".into());
+    }
+    if let Some(game) = q.get("game") {
+        binds.push(SqlValue::Text(game.clone()));
+        conds.push(format!("game = ?{}", binds.len()));
+    }
+    if q.get("manual").map(String::as_str) == Some("1") {
+        conds.push("tags NOT LIKE '%\"autobattle\"%'".into());
+    }
+    if q.get("pending").map(String::as_str) == Some("1") {
+        conds.push("verdict IS NULL AND quarantined = 0".into());
+    }
+    let where_sql = if conds.is_empty() { String::new() } else { format!("WHERE {}", conds.join(" AND ")) };
+    binds.push(SqlValue::Integer(limit));
+    let sql = format!(
+        "SELECT {BATTLE_COLUMNS}, install_id, razdor, platform, verdict, record_len FROM battles {where_sql}
+         ORDER BY received_at, id LIMIT ?{}",
+        binds.len()
+    );
+    let rows = st
+        .stats
+        .read(move |c| {
+            let mut s = c.prepare(&sql)?;
+            let rows = s
+                .query_map(rusqlite::params_from_iter(binds.iter()), battle_list_row)?
+                .collect::<Result<Vec<Value>, _>>()?;
+            Ok(rows)
+        })
+        .await?;
+    // A full page may have more after it; a short one is the end.
+    let next = if rows.len() as i64 >= limit {
+        rows.last().and_then(|r| Some(format!("{}:{}", r["received_at"].as_i64()?, r["id"].as_str()?)))
+    } else {
+        None
+    };
+    Ok(json(&serde_json::json!({ "rows": rows, "next": next })))
 }
 
 /// `GET /v1/battles/{id}` (admin token): the battle's metadata and its record, framed.

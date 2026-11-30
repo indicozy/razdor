@@ -25,6 +25,7 @@ strips `/api`, so the routes are `/v1/...` on the service) and listens on 127.0.
 | `POST /v1/battles` | a battle record, framed | none |
 | `POST /v1/verdicts` | the verifier's verdict on a battle | admin token |
 | `GET /v1/battles/pending` | battles not judged yet | admin token |
+| `GET /v1/battles` | all battles, paged (after, limit, game, manual, pending) | admin token |
 | `GET /v1/battles/{id}` | one battle's metadata and record, framed | admin token |
 | `POST /v1/install/delete` | «Удалить мои данные» | none (the install id) |
 | `POST /v1/account` | a new account; the answer carries its key. A body with a `key` the device brings answers with that key's account, created only once (idempotent) | none |
@@ -41,6 +42,9 @@ strips `/api`, so the routes are `/v1/...` on the service) and listens on 127.0.
 | `GET /healthz` | `ok` | none |
 | `GET /admin`, `POST /admin/login`, `POST /admin/unban` | the dashboard (password, cookie session): overview cards with week-over-week changes, health badges, charts with release marks (`?days=7\|30\|90`), sortable maps and FPS tables, crash groups with a "new" tag and crashes per 100 players; works on phones and in dark mode | password |
 | `GET /admin/api/summary.json` | the dashboard's numbers as JSON (`?days=` as above) | admin token or session |
+
+The admin listing `GET /v1/battles` pages by keyset on `(received_at, id)`: `limit` defaults to 1000 (at most
+5000), each page's `next` is the cursor `<received_at>:<id>` for `after`, and it is null on a short page.
 
 Framed bodies (`razdor_wire::frame`): a `u32` length, a JSON header, the raw bytes.
 
