@@ -584,3 +584,18 @@ Trap: `bench::Slot` is a cell; `std::cell::Cell` is the bench's own too (its `lo
   keep scratch output outside the repo.
 
 <!-- refs verified by: python3 -I docs/flows/verify.py docs/flows/*.md -->
+
+## Packages, the importer and Razdor Studio (2026-11-30)
+
+- `src/pack/` is the `.rzpack` format (reading, checking, compiling a map to a `.DTm` scenario in memory); `razdor-pack`
+  is its CLI (`check`, `pack`, `info`, `schema`, `gen-aliases`, `import-dtm`). Format: `docs/reference/rzpack-format.md`.
+- `razdor-pack import-dtm <file.DTm> <out-dir>` (`pack::import_dtm`) writes a package; fields format 1 lacks stay raw in
+  `ext.dtm` tables and every event in `maps/<id>/events.dtm.toml`, so compiling the package back gives the original
+  scenario. `package.toml` `imported_from` marks it; only such a package may carry raw data, and the original map's own
+  rule breaks are grouped warnings. Field table: `docs/specs/rzpack-import-dtm-2026-11-30.md`.
+- Tests: `pack::import_corpus` (with `RAZDOR_DT_DIR` and `RAZDOR_COMMUNITY_DIR`) imports every real map, compiles it back
+  equal (`dt::dtm_dump::diff`), imports it twice to the same bytes, and plays 30 days on original and converted maps to
+  the same fingerprint; `src/pack/import_gaps_ratchet.txt` holds gap counts per install.
+- Razdor Studio: the model in `src/studio/` (no UI), the screens in `src/ui/studio/` behind cargo feature `studio`
+  (default on desktop; compiled out of Android and iOS). `razdor --studio <folder>`, or «Редактор» in the main menu.
+  Not ported yet from `v2-packages`: records, story, scenarios, testers, the AI dock, generators.

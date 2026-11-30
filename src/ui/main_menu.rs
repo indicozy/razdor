@@ -1255,8 +1255,8 @@ fn sideways_promo(k: f32, dp: f32, promo: &super::ads::Promo) {
 
 /// The links in the landscape corners, over the original's version line: the custom battle, the
 /// maps and mods and the Discord at the left, the Mods link at the right (the mod played, or
-/// «Моды»; where the language link was, 2026-11-13). (The map editor's link is gone: the editor is
-/// not ready; its code and `--editor` stay.) Returns what was picked.
+/// «Моды»; where the language link was, 2026-11-13). «Редактор» opens Razdor Studio on desktop builds (feature `studio`,
+/// default since 2026-11-30); the old `.DTm` editor stays unlinked. Returns what was picked.
 fn corner_links(k: f32, mods: &[(String, razdor::hub::Text)], mod_choice: Option<&super::new_game::ModChoice>) -> Option<Pick> {
     let mut pick = None;
     let y = screen_height() - 22.0 * k - sideways_foot_extra(k);

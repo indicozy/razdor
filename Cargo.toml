@@ -89,7 +89,7 @@ quad-snd = "0.2.8"
 winapi = { version = "0.3.9", features = ["combaseapi", "mmdeviceapi", "objbase", "unknwnbase", "errhandlingapi", "winnt", "fileapi", "handleapi", "libloaderapi", "minwinbase", "sysinfoapi", "winbase", "minwindef"] }
 
 [features]
-default = ["audio", "gamepad", "depth-model"]
+default = ["audio", "gamepad", "depth-model", "studio"]
 # The built-in depth model (`depth`): the 2.5D cards of sprites that have no shipped cut data
 # (mods, community maps). Off: no model, such sprites stand as one card, as before.
 depth-model = ["dep:earcutr", "dep:half", "dep:image", "dep:imageproc", "dep:tract-onnx"]
