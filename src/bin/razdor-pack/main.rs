@@ -13,8 +13,6 @@ const HELP: &str = "razdor-pack: content packages (.rzpack) for Razdor 2.0
                              (docs/reference/rzpack-format.md): errors and warnings as
                              file:line with a hint; --json for agents and tools
                              exit status: 0 no errors, 1 errors, 2 usage or read problem
-  razdor-pack play <folder-or-.rzpack> [--map <id>]
-                             opens the package's map in Razdor (`razdor --pack`)
   razdor-pack pack <folder> [-o <out.rzpack>]
                              checks the folder (as check does; an error refuses it), then
                              zips it deterministically: the same folder gives the same
@@ -63,7 +61,6 @@ fn run(args: &[String]) -> Result<u8, String> {
             Ok(0)
         }
         Some("check") => check(&args[1..]),
-        Some("play") => play(&args[1..]),
         Some("gen-aliases") => gen_aliases(&args[1..]),
         Some("import-dtm") => import_dtm(&args[1..]),
         Some("pack") => pack_cmd(&args[1..]),
@@ -94,60 +91,6 @@ fn check(args: &[String]) -> Result<u8, String> {
         print!("{}", report.to_text());
     }
     Ok(if report.has_errors() { 1 } else { 0 })
-}
-
-/// The arguments of `play`: a package and `--map <id>`.
-#[derive(Default)]
-struct Args {
-    path: Option<PathBuf>,
-    map: Option<String>,
-}
-
-fn package_args(cmd: &str, args: &[String]) -> Result<Args, String> {
-    let mut out = Args::default();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--map" => out.map = Some(it.next().ok_or("--map needs a map id")?.clone()),
-            flag if flag.starts_with('-') => return Err(format!("unknown option `{flag}` for {cmd}")),
-            p if out.path.is_none() => out.path = Some(PathBuf::from(p)),
-            _ => return Err(format!("{cmd} takes one folder or .rzpack file")),
-        }
-    }
-    if out.path.is_none() {
-        return Err(format!("{cmd} needs a folder or a .rzpack file"));
-    }
-    Ok(out)
-}
-
-/// Opens the package's map in Razdor: `razdor --pack <path> --map <id>`, the binary next to this one.
-fn play(args: &[String]) -> Result<u8, String> {
-    let a = package_args("play", args)?;
-    let path = a.path.unwrap_or_default();
-    let files = Files::load(&path)?;
-    let (package, _) = Package::parse(files);
-    let report = pack::check(&package);
-    if report.has_errors() {
-        print!("{}", report.to_text());
-        return Ok(1);
-    }
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find razdor-pack: {e}"))?;
-    let razdor = exe.with_file_name(if cfg!(windows) { "razdor.exe" } else { "razdor" });
-    let mut cmd = if razdor.exists() {
-        std::process::Command::new(razdor)
-    } else {
-        return Err(format!(
-            "no razdor next to {} (build it: cargo build --release --bin razdor; or run cargo run --release --bin razdor -- --pack {})",
-            exe.display(),
-            path.display()
-        ));
-    };
-    cmd.arg("--pack").arg(&path);
-    if let Some(m) = &a.map {
-        cmd.arg("--map").arg(m);
-    }
-    let status = cmd.status().map_err(|e| format!("cannot start razdor: {e}"))?;
-    Ok(if status.success() { 0 } else { 1 })
 }
 
 /// `import-dtm <file.DTm> <out-dir> [--id <map-id>]`: a `.DTm` scenario → a package folder.

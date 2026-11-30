@@ -934,6 +934,8 @@ fn manifest(map_id: &str, source_name: &str) -> String {
     t.push('\n');
     t.push_str(&write::line("license", &write::string("MIT")));
     t.push('\n');
+    t.push_str(&write::line("imported_from", &write::string(source_name)));
+    t.push('\n');
     t
 }
 
@@ -1631,6 +1633,30 @@ mod tests {
         let skip = ["scenario_picture", "events[2].custom_picture"];
         let diff = diff(&scenario, &c.scenario, &skip);
         assert!(diff.is_empty(), "the round trip differs: {diff:?}");
+    }
+
+    #[test]
+    fn an_imported_scenario_keeps_the_object_order() {
+        let mut scenario = demo_scenario();
+        scenario.objects.swap(0, 1);
+        let imported = super::import(&scenario, "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        let written: Vec<[u32; 2]> = map.split("[[object]]").skip(1).filter_map(|block| {
+            let line = block.lines().find(|l| l.starts_with("cell = ["))?;
+            let inner = line.strip_prefix("cell = [")?.strip_suffix(']')?;
+            let mut it = inner.split(',');
+            Some([it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?])
+        }).collect();
+        let want: Vec<[u32; 2]> = scenario.objects.iter().map(|o| [o.x as u32, o.y as u32]).collect();
+        assert_eq!(written, want, "the map.toml writes the objects in scenario order");
+
+        let pkg = Package::parse(imported.files.clone()).0;
+        let report = check::check(&pkg);
+        assert!(!report.has_errors(), "{}", report.to_text());
+        let c = compile_demo(&pkg).unwrap_or_else(|r| panic!("{}", r.to_text()));
+        let got: Vec<(u16, u16, u8, u8)> = c.scenario.objects.iter().map(|o| (o.x, o.y, o.sprite, o.class)).collect();
+        let want: Vec<(u16, u16, u8, u8)> = scenario.objects.iter().map(|o| (o.x, o.y, o.sprite, o.class)).collect();
+        assert_eq!(got, want, "the objects keep the scenario order");
     }
 
     #[test]

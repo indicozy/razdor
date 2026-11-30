@@ -914,7 +914,11 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         let sprite = o.sprite.or(default_sprite).ok_or_else(|| one_error(format!("{file}: object at ({}, {}): a raw object needs a sprite", o.cell[0], o.cell[1])))?;
         objects.push(MapObject { x: o.cell[0] as u16, y: o.cell[1] as u16, sprite, class });
     }
-    objects.sort_by_key(|o| (o.y, o.x));
+    // A hand-written package's objects are sorted as the engine sorts them; an imported package
+    // keeps the `[[object]]` file order (the importer writes them in scenario order).
+    if pkg.manifest.as_ref().and_then(|m| m.imported_from.as_deref()).is_none() {
+        objects.sort_by_key(|o| (o.y, o.x));
+    }
 
     let mut buildings: Vec<Building> = Vec::new();
     for (i, b) in m.building.iter().enumerate() {

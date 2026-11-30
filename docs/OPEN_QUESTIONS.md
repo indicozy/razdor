@@ -22,11 +22,6 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
      overlay (decision D5) can carry them.
   To settle: the owner's answers; then move this entry to Settled.
 
-- **Imported maps: does object order change how a map is drawn?** (2026-11-30). `pack::compile` sorts objects by cell, so a
-  converted map can list its objects in another order than the original. The 30-day play test shows the rules do not care
-  (65 of 65 maps keep the same game-state fingerprint), but drawing was not compared. To settle: render a few dense maps
-  off-screen, original vs compiled back, and compare the pictures; if they differ, keep the original order for imported maps.
-
 - **Wide front row: when it applies** (2026-11-23, the gameplay settings). The original applies the «Широкий первый ряд»
   option only after a restart; Razdor applies the setting from the next battle (`App::follow_row_setting`). Kept as it is; the
   row's «?» does not say so. To settle: the owner's call on whether Razdor should wait for a restart as well.
@@ -954,6 +949,10 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
   `--keep`, profile the per-frame additions if the cost persists, run db-zoomout repeatedly to catch the panic.
 
 ## Settled
+
+- **Imported maps: object order** (2026-11-30). Settled by design: `pack::compile` keeps the `[[object]]` file order for a
+  package with `imported_from` (the importer writes scenario order), so a converted map lists its objects exactly as the
+  original; hand-written packages are still sorted by cell. The corpus test compares objects in order (65 of 65 maps).
 
 - **Replays: the battle that starts on a walk's last steps, and the campaign drift at stretch 463** (2026-11-11;
   settled 2026-11-11, replays determinism pass). Four causes, all in the recording and playback: (1) a player's card

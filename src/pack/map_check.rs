@@ -79,8 +79,9 @@ pub(super) fn check_maps(pkg: &Package, r: &mut Report) {
             r.error_hint(&format!("maps/{id}"), None, "the map has no map.toml", format!("add maps/{id}/map.toml and maps/{id}/terrain.png"));
         }
     }
+    let imported = pkg.manifest.as_ref().and_then(|m| m.imported_from.as_deref()).is_some();
     for entry in pkg.maps.values() {
-        if entry.events.is_some() {
+        if imported && entry.events.is_some() {
             r.warning_hint(&entry.file, None, "carries raw events from an import: the file `events.dtm.toml` is read as-is", "keep it, or replace the map with a hand-written one");
         }
         check_map(pkg, entry, r);
@@ -96,12 +97,21 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     let units = compile::unit_ids(pkg);
     let png_path = format!("maps/{}/terrain.png", entry.id);
     // A package that came from the importer holds the original game's facts: its rules that a
-    // hand-authored map is expected to fix are warnings, not errors.
-    let imported = entry.events.is_some()
-        || m.ext.is_some()
-        || m.hero.ext.is_some()
-        || m.point.iter().any(|p| p.get_ref().ext.is_some())
-        || m.building.iter().any(|b| b.get_ref().ext.is_some());
+    // hand-authored map is expected to fix are warnings, not errors. The marker is the manifest's
+    // `imported_from`, not the presence of raw .DTm data: a hand-written map may not carry any.
+    let imported = pkg.manifest.as_ref().and_then(|m| m.imported_from.as_deref()).is_some();
+    if !imported {
+        let has_raw = entry.events.is_some()
+            || m.ext.is_some()
+            || m.hero.ext.is_some()
+            || m.object.iter().any(|o| o.get_ref().ext.is_some())
+            || m.point.iter().any(|p| p.get_ref().ext.is_some())
+            || m.building.iter().any(|b| b.get_ref().ext.is_some())
+            || m.army.iter().any(|a| a.get_ref().ext.is_some());
+        if has_raw {
+            r.error_hint(file, None, "only imported packages may carry raw .DTm data", "add `imported_from = \"<source file name>\"` to package.toml (the importer does), or drop the raw data");
+        }
+    }
 
     // The terrain and its palette.
     let palette = match Palette::with_overrides(&m.terrain_palette) {
@@ -513,6 +523,18 @@ mod tests {
         Package::parse(f).0
     }
 
+    fn imported_pkg(map: &str, png: Vec<u8>, extra: &[(&str, &str)]) -> Package {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"map.title\"\nauthor = \"A\"\nlicense = \"MIT\"\nimported_from = \"demo.DTm\"\n");
+        f.insert("texts/en.toml", TEXTS);
+        f.insert("maps/m1/map.toml", map);
+        f.insert("maps/m1/terrain.png", png);
+        for (path, text) in extra {
+            f.insert(path, *text);
+        }
+        Package::parse(f).0
+    }
+
     fn errors(r: &Report) -> Vec<String> {
         r.diagnostics.iter().filter(|d| d.severity == Severity::Error).map(|d| d.message.clone()).collect()
     }
@@ -642,6 +664,29 @@ mod tests {
     }
 
     #[test]
+    fn raw_dtm_data_needs_imported_from() {
+        let ext = "[victory]\nkind = \"defeat_all\"\n\n[ext.dtm]\nvictory_event = 1\n";
+        let p = pkg(&map_toml(ext), grass_png(50, 50));
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        assert!(errors(&r).iter().any(|m| m.contains("only imported packages")), "{}", r.to_text());
+
+        let p = pkg(&map_toml("[victory]\nkind = \"defeat_all\"\n"), grass_png(50, 50));
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        assert!(!errors(&r).iter().any(|m| m.contains("only imported packages")), "{}", r.to_text());
+
+        let p = imported_pkg(&map_toml("[victory]\nkind = \"defeat_all\"\n"), grass_png(50, 50), &[("maps/m1/events.dtm.toml", "\n[[event]]\nkind = 1\n")]);
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        assert!(!errors(&r).iter().any(|m| m.contains("only imported packages")), "{}", r.to_text());
+        let p = imported_pkg(&map_toml(ext), grass_png(50, 50), &[]);
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        assert!(!errors(&r).iter().any(|m| m.contains("only imported packages")), "{}", r.to_text());
+    }
+
+    #[test]
     fn the_text_keys_of_a_map_are_listed() {
         let extra = "[[building]]\nid = \"t\"\ntype = \"town\"\nname = \"town.name\"\ncell = [7, 7]\nfaction = \"player\"\n\n[victory]\nkind = \"capture\"\nbuilding = \"t\"\nmessage = \"win.message\"\n";
         let p = pkg(&map_toml(extra), grass_png(50, 50));
@@ -649,3 +694,4 @@ mod tests {
         assert!(keys.contains(&"map.title".to_string()) && keys.contains(&"town.name".to_string()) && keys.contains(&"win.message".to_string()), "{keys:?}");
     }
 }
+

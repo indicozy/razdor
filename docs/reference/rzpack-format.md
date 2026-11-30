@@ -73,6 +73,7 @@ Unknown fields are errors.
 | `base` | no | `"community-update"` (default) or `"evolution"`; another value is a warning |
 | `requires` | no | array of `"<package-id>@<version-req>"`, default `[]` |
 | `rules` | no | `"dt"` (default); any other value is an error: only the DT ruleset exists yet |
+| `imported_from` | no | the source `.DTm` file name; written by the importer, never by a hand edit. Marks the package as imported: only an imported package may carry raw `.DTm` data (`ext.dtm` tables, `events.dtm.toml`) |
 
 A version requirement is `*`, or an operator (`^` by default, `~`, `=`, `>`, `>=`, `<`, `<=`)
 and one to three numbers, e.g. `^1.0`. Whether an installed package satisfies it is decided
@@ -744,8 +745,6 @@ days`), and the run's threads leave two cores free. `run_test` in the studio end
 - `razdor-pack sim … --set var=value` (repeatable): forces a story variable before the story starts, so its
   `game_start` triggers see it (a developer switch to drive branches). On a campaign it is set for the first map and
   carries on. `--auto-win-after` raises `sim_victory` before a map's victory is taken (a developer moment).
-- `razdor-pack play <folder-or-.rzpack> [--map <id>]`: runs `razdor --pack <path> [--map <id>]`, the
-  `razdor` binary next to this one.
 - `razdor --pack <folder-or-.rzpack> [--map <id>]` (or `RAZDOR_PACK`, `RAZDOR_PACK_MAP`): starts a
   new game on the package's map, after the install's map list. The package is checked and compiled
   on the install; the game opens on the hero window, and the package's story starts with it. A
@@ -928,7 +927,8 @@ a `<n>` out of range is a compile error. `compile` takes the events from this fi
 and generates no victory event or reach point from it; `[ext.dtm] victory_event` and
 `defeat_event` name the raw events that the game plays (they must point at an event the file
 carries). A hand-written package never writes `events.dtm.toml`: the events come from the typed
-victory only, exactly as before.
+victory only, exactly as before — and a package that carries raw `.DTm` data (`events.dtm.toml`,
+or any `ext.dtm` table) without an `imported_from` marker is a check error.
 
 A building imported from a `.DTm` scenario carries the facts the format cannot hold yet in an
 `[ext.dtm]` table **inside the `[[building]]`** (all of the building's typed keys — `id`, `type`,
@@ -952,4 +952,4 @@ so a building's typed id and the text key never disagree with the scenario's pos
 kept in scenario order (compile does not sort them); a building whose kind has no format type
 (kind 16 and above) is dropped with a gap.
 
-`gaps.md` at the package's top: one section per kind of gap the import left (`raw` — kept raw, including one line per event in `events.dtm.toml` (never its text); `dropped` — not converted yet (`scenario_picture` and every event's `custom_picture`); `license` — the map author's rights are not known to the importer), with the path and a one-line note each. `gaps.md` is read and checked like any other top-level file; it is what distinguishes an import from a hand-written package.
+`gaps.md` at the package's top: one section per kind of gap the import left (`raw` — kept raw, including one line per event in `events.dtm.toml` (never its text); `dropped` — not converted yet (`scenario_picture` and every event's `custom_picture`); `license` — the map author's rights are not known to the importer), with the path and a one-line note each. `gaps.md` is read and checked like any other top-level file; it is written by the importer, like `imported_from` in `package.toml`; the latter is the marker that distinguishes an import from a hand-written package — a package without `imported_from` carrying raw `.DTm` data (`ext.dtm` tables or `events.dtm.toml`) is a check error.

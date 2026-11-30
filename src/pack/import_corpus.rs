@@ -129,13 +129,6 @@ fn skip_paths(scenario: &Scenario) -> Vec<String> {
     skip
 }
 
-/// Sort both sides' objects the same way (compile sorts by `(y, x)`).
-fn sorted(a: &Scenario) -> Scenario {
-    let mut b = a.clone();
-    b.objects.sort_by_key(|o| (o.y, o.x));
-    b
-}
-
 /// A diff line with string fields reduced to the path (no game texts in the report).
 fn redact(line: &str) -> String {
     let Some((path, _rest)) = line.split_once(": ") else { return line.to_string() };
@@ -227,9 +220,9 @@ fn every_map_imports_and_compiles_back() {
             }
         };
 
-        // Stage 5: diff (objects as a sorted multiset).
+        // Stage 5: diff (objects in order: an imported package keeps the scenario order).
         let skip = skip_paths(&scenario);
-        let diff_lines = dtm_dump::diff(&sorted(&scenario), &sorted(&compiled.scenario), &skip.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        let diff_lines = dtm_dump::diff(&scenario, &compiled.scenario, &skip.iter().map(|s| s.as_str()).collect::<Vec<_>>());
         if !diff_lines.is_empty() {
             outcome.stage = Stage::DiffError;
             let redacted: Vec<String> = diff_lines.iter().take(3).map(|l| redact(l)).collect();
@@ -305,33 +298,64 @@ fn every_map_imports_and_compiles_back() {
         std::fs::write(report_path, md).expect("report written");
     }
 
-    // The ratchet: counts per gap kind.
+    // The ratchet: per-install, per-kind counts (`<install> <kind> <count>`). A higher count
+    // or a new kind for an install that is listed is a regression; an install the corpus
+    // finds but the ratchet does not list prints the lines to add, without failing.
     let ratchet_path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/pack/import_gaps_ratchet.txt");
     let ratchet_text = std::fs::read_to_string(ratchet_path).unwrap_or_else(|e| panic!("the ratchet {ratchet_path} must exist: {e}"));
-    let mut ratchet: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut ratchet: std::collections::BTreeMap<String, std::collections::BTreeMap<String, usize>> = std::collections::BTreeMap::new();
     for line in ratchet_text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let mut parts = line.split_whitespace();
+        let install = parts.next().unwrap_or("").to_string();
         let kind = parts.next().unwrap_or("").to_string();
         let count: usize = parts.next().unwrap_or("0").parse().expect("ratchet count");
-        ratchet.insert(kind, count);
+        ratchet.entry(install).or_default().insert(kind, count);
+    }
+    let mut per_install: std::collections::BTreeMap<String, std::collections::BTreeMap<String, usize>> = std::collections::BTreeMap::new();
+    for o in &outcomes {
+        for (kind, n) in &o.gaps {
+            *per_install.entry(o.install_name.clone()).or_default().entry(kind.to_string()).or_insert(0) += n;
+        }
     }
     let mut ratchet_fail = String::new();
-    for (kind, count) in &gaps_by_kind {
-        match ratchet.get(*kind) {
-            Some(expected) if *expected >= *count => {}
-            Some(expected) => ratchet_fail.push_str(&format!("gap kind `{kind}`: the corpus has {count}, the ratchet holds {expected}; a higher count is a regression — raise the ratchet on purpose (edit src/pack/import_gaps_ratchet.txt)\n")),
-            None => ratchet_fail.push_str(&format!("gap kind `{kind}`: the corpus has {count} (new kind) — add it to src/pack/import_gaps_ratchet.txt on purpose\n")),
+    let mut notes = String::new();
+    for (install, kinds) in &per_install {
+        match ratchet.get(install) {
+            Some(expected) => {
+                for (kind, count) in kinds {
+                    match expected.get(kind) {
+                        Some(expected_count) if *expected_count >= *count => {}
+                        Some(expected_count) => ratchet_fail.push_str(&format!("install `{install}`, gap kind `{kind}`: the corpus has {count}, the ratchet holds {expected_count}; a higher count is a regression — raise the ratchet on purpose (edit src/pack/import_gaps_ratchet.txt)\n")),
+                        None => ratchet_fail.push_str(&format!("install `{install}`, new gap kind `{kind}`: the corpus has {count} — add it to src/pack/import_gaps_ratchet.txt on purpose\n")),
+                    }
+                }
+                for (kind, expected) in expected {
+                    if !kinds.contains_key(kind) || *kinds.get(kind).unwrap_or(&0) < *expected {
+                        let actual = kinds.get(kind).copied().unwrap_or(0);
+                        notes.push_str(&format!("ratchet note: install `{install}`, gap kind `{kind}` now holds {actual} (the ratchet holds {expected}); lower counts pass — update the ratchet to {actual} on purpose\n"));
+                    }
+                }
+            }
+            None => {
+                notes.push_str(&format!("ratchet note: install `{install}` is not in src/pack/import_gaps_ratchet.txt; add:\n"));
+                for (kind, count) in kinds {
+                    notes.push_str(&format!("  {install} {kind} {count}\n"));
+                }
+            }
         }
     }
-    for (kind, expected) in &ratchet {
-        let actual = gaps_by_kind.get(kind.as_str()).copied().unwrap_or(0);
-        if actual < *expected {
-            println!("ratchet note: gap kind `{kind}` now holds {actual} (the ratchet holds {expected}); lower counts pass — update the ratchet to {actual} on purpose");
+    // Installs listed in the ratchet that the corpus does not find: informational only.
+    for install in ratchet.keys() {
+        if !per_install.contains_key(install) {
+            notes.push_str(&format!("ratchet note: ratchet install `{install}` was not found by the corpus (nothing to check)\n"));
         }
+    }
+    if !notes.is_empty() {
+        println!("{notes}");
     }
 
     let failures: Vec<&MapOutcome> = outcomes.iter().filter(|o| o.stage != Stage::Ok && o.stage != Stage::ParseError).collect();
@@ -382,7 +406,7 @@ fn converted_maps_play_like_the_originals() {
             Err(_) => { skipped += 1; continue; }
         };
         let skip = skip_paths(&scenario);
-        let diff_lines = dtm_dump::diff(&sorted(&scenario), &sorted(&compiled.scenario), &skip.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        let diff_lines = dtm_dump::diff(&scenario, &compiled.scenario, &skip.iter().map(|s| s.as_str()).collect::<Vec<_>>());
         if !diff_lines.is_empty() { skipped += 1; continue; }
 
         let content = Arc::new(Content::from_dt(&sample.install));

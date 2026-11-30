@@ -30,6 +30,9 @@ pub struct Manifest {
     pub requires: Vec<String>,
     #[serde(default = "default_rules")]
     pub rules: String,
+    /// The source `.DTm` file the package was imported from (the importer writes it).
+    #[serde(default)]
+    pub imported_from: Option<String>,
 }
 
 fn default_base() -> String {

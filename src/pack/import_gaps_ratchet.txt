@@ -1,3 +1,10 @@
-dropped 33
-license 65
-raw 15740
+# Per-install gap counts: <install> <kind> <count>. Install is `base` or a community entry folder name.
+base dropped 12
+base license 24
+base raw 5671
+community-update dropped 12
+community-update license 24
+community-update raw 5671
+evolution dropped 9
+evolution license 17
+evolution raw 4398
