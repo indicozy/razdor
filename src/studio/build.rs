@@ -8,6 +8,7 @@
 //! soon as it is ready. The slow stage ([`check_stage`], [`unreached_stage`]) runs the rules and the
 //! story walk, and only its problems and unreached cells wait for it.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -88,7 +89,7 @@ pub fn run(job: Job) -> Result<Built, String> {
 /// The fast stage: the folder with the overlays over it, parsed, the shown map compiled, its spans
 /// and the stale documents. An error only when the folder cannot be read at all.
 pub fn run_fast(job: Job) -> Result<Fast, String> {
-    let stale = stale_of(&job.overlays);
+    let (stale, parsed) = parse_overlays(&job.overlays);
     let mut files = Files::load(&job.root)?;
     for (path, bytes) in job.overlays {
         files.overlay(&path, bytes)?;
@@ -98,7 +99,7 @@ pub fn run_fast(job: Job) -> Result<Fast, String> {
         (Some(map), Some(install)) => Some(compile::compile_drawn(&package, install, &job.lang, map)),
         _ => None,
     };
-    let spans = job.map.as_ref().map(|map| map_spans(&package, map));
+    let spans = job.map.as_ref().map(|map| map_spans(&package, map, &parsed));
     Ok(Fast { package: Arc::new(package), map: job.map, compiled, stale, spans })
 }
 
@@ -117,33 +118,55 @@ pub fn unreached_stage(package: &Package, map: &str) -> Option<Vec<Site>> {
     unreached_of(package, map)
 }
 
-/// The table spans of `map`'s `map.toml` as the package has it (the overlays over the disk).
-fn map_spans(package: &Package, map: &str) -> MapSpans {
+/// The table spans of `map`'s `map.toml` as the package has it (the overlays over the disk). The
+/// text is parsed once per rebuild: a map that is an overlay reuses its parse from `parsed`.
+fn map_spans(package: &Package, map: &str, parsed: &Parsed) -> MapSpans {
     let file = format!("maps/{map}/map.toml");
-    let parsed = package
-        .files
-        .get(&file)
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| edit::spans(&file, text).ok().map(|spans| (spans, text.to_string())));
-    match parsed {
-        Some((spans, text)) => MapSpans { map: map.to_string(), spans, text: Some(text) },
+    let text = package.files.get(&file).and_then(|bytes| std::str::from_utf8(bytes).ok());
+    let spans = match (text, parsed.get(&file)) {
+        (Some(text), Some(Some(doc))) => Some((edit::spans_in(&file, doc), text)),
+        (Some(_), Some(None)) => None,
+        (Some(text), None) => edit::spans(&file, text).ok().map(|spans| (spans, text)),
+        (None, _) => None,
+    };
+    match spans {
+        Some((spans, text)) => MapSpans { map: map.to_string(), spans, text: Some(text.to_string()) },
         None => MapSpans { map: map.to_string(), spans: Vec::new(), text: None },
     }
+}
+
+/// The open TOML documents of a rebuild, each parsed once: the parse of a text that parses (`Some`), or
+/// `None` for one that does not (its stale entry says why).
+type Parsed = HashMap<String, Option<DocumentMut>>;
+
+/// The open TOML documents among the overlays whose text does not parse, with the parser's line and
+/// message, and the parses of all of them (see [`Parsed`]).
+fn parse_overlays(overlays: &[(String, Vec<u8>)]) -> (Vec<Stale>, Parsed) {
+    let mut stale = Vec::new();
+    let mut parsed = Parsed::new();
+    for (path, bytes) in overlays.iter().filter(|(path, _)| path.ends_with(".toml")) {
+        let Some(text) = std::str::from_utf8(bytes).ok() else {
+            parsed.insert(path.clone(), None);
+            continue;
+        };
+        match text.parse::<DocumentMut>() {
+            Ok(doc) => {
+                parsed.insert(path.clone(), Some(doc));
+            }
+            Err(err) => {
+                let line = err.span().map_or(1, |s| line_of(text, s.start));
+                stale.push(Stale { path: path.clone(), line, message: err.message().to_string() });
+                parsed.insert(path.clone(), None);
+            }
+        }
+    }
+    (stale, parsed)
 }
 
 /// The open TOML documents among the overlays whose text does not parse, with the parser's line and
 /// message.
 pub fn stale_of(overlays: &[(String, Vec<u8>)]) -> Vec<Stale> {
-    overlays
-        .iter()
-        .filter(|(path, _)| path.ends_with(".toml"))
-        .filter_map(|(path, bytes)| {
-            let text = std::str::from_utf8(bytes).ok()?;
-            let err = text.parse::<DocumentMut>().err()?;
-            let line = err.span().map_or(1, |s| line_of(text, s.start));
-            Some(Stale { path: path.clone(), line, message: err.message().to_string() })
-        })
-        .collect()
+    parse_overlays(overlays).0
 }
 
 /// The story cells of `map` the hero's start cannot reach on foot (`pack::reach`), or `None` when

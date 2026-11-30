@@ -283,10 +283,7 @@ fn line_end(text: &str, pos: usize) -> usize {
 /// The byte range of the table `at` in `text`: the span of its header through its last value.
 fn find_span(text: &str, at: &Locator) -> Result<Range<usize>, String> {
     let all = spans(&at.file, text)?;
-    all.into_iter()
-        .find(|(l, _)| l.kind == at.kind && (at.id.is_some() && l.id == at.id || at.id.is_none() && l.index == at.index))
-        .map(|(_, r)| r)
-        .ok_or_else(|| format!("{} is not in the file", at.name()))
+    span_index(&all, at).map(|i| all[i].1.clone()).ok_or_else(|| format!("{} is not in the file", at.name()))
 }
 
 /// The text without the lines of `r`: from the line of its start through the line of its end. A blank
@@ -362,42 +359,160 @@ fn splice_table(text: &str, all: &[(Locator, Range<usize>)], at: &Locator, fragm
     Ok(Splice { text: out, at_end: pos, fragment_at })
 }
 
-/// The one table a fragment holds, when it holds exactly one table of the kind of `at`: its id and
-/// its byte range in the fragment. `None` for any other fragment (it then takes the full path).
-fn fragment_table(at: &Locator, fragment: &str) -> Option<(Option<String>, Range<usize>)> {
-    match spans(&at.file, fragment).ok()?.as_slice() {
-        [(l, r)] if l.kind == at.kind => Some((l.id.clone(), r.clone())),
+/// The tables a fragment holds, when they are all tables of the kind of `at` and the fragment starts
+/// with a table (so no key of it can end up in another table once spliced): their ids and their byte
+/// ranges in the fragment, in order. `None` for any other fragment (it then takes the full path).
+fn fragment_tables(at: &Locator, fragment: &str) -> Option<Vec<(Option<String>, Range<usize>)>> {
+    if !fragment.trim_start().starts_with('[') {
+        return None;
+    }
+    let all = spans(&at.file, fragment).ok()?;
+    if all.is_empty() || all.iter().any(|(l, _)| l.kind != at.kind) {
+        return None;
+    }
+    Some(all.into_iter().map(|(l, r)| (l.id, r)).collect())
+}
+
+/// What a fast edit did to the tables of its kind, for the caches kept beside the spans (the object
+/// rows of the brush tools). The indices are the kind's, in file order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shift {
+    /// The table `index` of `kind` is gone; the tables of its kind after it are one lower.
+    Removed { kind: Kind, index: usize },
+    /// Tables of `kind` were added after the others: `first` is the index of the first one, and
+    /// `fragment` is the text they were made of.
+    Added { kind: Kind, first: usize, fragment: String },
+    /// The table `index` of `kind` has the text `fragment` now (its id may have changed).
+    Changed { kind: Kind, index: usize, fragment: String },
+}
+
+/// Moves the spans from byte `from` on by `delta` bytes (the text after an edit at `from`).
+fn shift_from(spans: &mut [(Locator, Range<usize>)], from: usize, delta: isize) {
+    for (_, r) in spans.iter_mut() {
+        if r.start >= from {
+            r.start = (r.start as isize + delta) as usize;
+            r.end = (r.end as isize + delta) as usize;
+        }
+    }
+}
+
+/// The index in `all` of the table `at` (the same rule as `find_span`).
+fn span_index(all: &[(Locator, Range<usize>)], at: &Locator) -> Option<usize> {
+    all.iter().position(|(l, _)| l.kind == at.kind && (at.id.is_some() && l.id == at.id || at.id.is_none() && l.index == at.index))
+}
+
+/// Applies a fast edit (`Insert`, `Remove`, `SetCell`, `SetValue`, `SetArray`, `RemoveKey`) to `text`
+/// through its table spans, without parsing the whole text: the same text `apply_to_text` gives, and
+/// `spans` moved to the new text (the spans after the edit shift, the edited table's span is read
+/// again from its own text). Returns the new text and what changed. `None` when the fast path does
+/// not take the edit (the hero, a table not found, a fragment that is not plain tables, a key the
+/// table does not have yet): the caller then takes the full path, and `spans` is not changed.
+pub fn edit_in_place(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, edit: &Edit) -> Option<(String, Shift)> {
+    match edit {
+        Edit::Insert { at, fragment } => insert_fast(text, spans, at, fragment),
+        Edit::Remove { at } => remove_fast(text, spans, at),
+        Edit::SetCell { .. } | Edit::SetValue { .. } | Edit::SetArray { .. } | Edit::RemoveKey { .. } => table_fast(text, spans, edit),
+    }
+}
+
+/// The insert of `edit` (an `Edit::Insert`) through the spans: see [`edit_in_place`].
+pub fn insert_in_place(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, edit: &Edit) -> Result<Option<String>, String> {
+    Ok(match edit {
+        Edit::Insert { at, fragment } => insert_fast(text, spans, at, fragment).map(|(t, _)| t),
+        _ => None,
+    })
+}
+
+fn insert_fast(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, at: &Locator, fragment: &str) -> Option<(String, Shift)> {
+    if at.kind == Kind::Hero {
+        return None;
+    }
+    let tables = fragment_tables(at, fragment)?;
+    let first = spans.iter().filter(|(l, _)| l.kind == at.kind).count();
+    let done = splice_table(text, spans, at, fragment).ok()?;
+    let delta = done.text.len() as isize - text.len() as isize;
+    shift_from(spans, done.at_end, delta);
+    for (j, (id, r)) in tables.into_iter().enumerate() {
+        let new = (
+            Locator { file: at.file.clone(), kind: at.kind, id, index: first + j },
+            r.start + done.fragment_at..r.end + done.fragment_at,
+        );
+        let pos = spans.partition_point(|(_, r)| r.start < new.1.start);
+        spans.insert(pos, new);
+    }
+    Some((done.text, Shift::Added { kind: at.kind, first, fragment: fragment.to_string() }))
+}
+
+fn remove_fast(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, at: &Locator) -> Option<(String, Shift)> {
+    if at.kind == Kind::Hero {
+        return None;
+    }
+    let i = span_index(spans, at)?;
+    let (index, r) = (spans[i].0.index, spans[i].1.clone());
+    let new = remove_lines(text, r.clone());
+    let delta = new.len() as isize - text.len() as isize;
+    spans.remove(i);
+    shift_from(spans, r.end, delta);
+    for (l, _) in spans.iter_mut() {
+        if l.kind == at.kind && l.index > index {
+            l.index -= 1;
+        }
+    }
+    Some((new, Shift::Removed { kind: at.kind, index }))
+}
+
+/// The key an edit sets or removes, which the table must have already (a new key is appended by
+/// `toml_edit` at the end of the table, a layout the fast path does not reproduce).
+fn key_of(edit: &Edit) -> Option<&str> {
+    match edit {
+        Edit::SetCell { .. } => Some("cell"),
+        Edit::SetValue { key, .. } | Edit::SetArray { key, .. } => Some(key),
         _ => None,
     }
 }
 
-/// The insert of `edit` (an `Edit::Insert`) on a text whose spans are `spans` (the spans of `text`),
-/// without parsing the text: the same text `apply_to_text` gives, and `spans` moved to the new text
-/// (the tables after the splice shift, the new table is added). `Ok(None)` when the fast path does not
-/// take the edit (not an insert, the hero, a fragment that is not exactly one table of the kind); the
-/// caller then takes the full path, and `spans` is not changed.
-pub fn insert_in_place(text: &str, spans: &mut Vec<(Locator, Range<usize>)>, edit: &Edit) -> Result<Option<String>, String> {
-    let Edit::Insert { at, fragment } = edit else { return Ok(None) };
-    if at.kind == Kind::Hero {
-        return Ok(None);
+/// `edit` with its table replaced by `at`.
+fn with_locator(edit: &Edit, at: Locator) -> Edit {
+    match edit {
+        Edit::SetCell { cell, .. } => Edit::SetCell { at, cell: *cell },
+        Edit::SetValue { key, value, .. } => Edit::SetValue { at, key: key.clone(), value: value.clone() },
+        Edit::SetArray { key, items, .. } => Edit::SetArray { at, key: key.clone(), items: items.clone() },
+        Edit::RemoveKey { key, .. } => Edit::RemoveKey { at, key: key.clone() },
+        other => other.clone(),
     }
-    let Some((id, table)) = fragment_table(at, fragment) else { return Ok(None) };
-    let index = spans.iter().filter(|(l, _)| l.kind == at.kind).count();
-    let done = splice_table(text, spans, at, fragment)?;
-    let shift = done.text.len() - text.len();
-    for (_, r) in spans.iter_mut() {
-        if r.start >= done.at_end {
-            r.start += shift;
-            r.end += shift;
-        }
+}
+
+/// A value or key edit of one table: the table's text (from its header through its line end, so a
+/// key removed last keeps its line break) is edited alone by `apply_to_text`, and spliced back.
+fn table_fast(text: &str, spans: &mut [(Locator, Range<usize>)], edit: &Edit) -> Option<(String, Shift)> {
+    // A document's printing ends with a line break (`toml_edit` adds one to a text without it), which
+    // a splice of one table does not: such a text takes the full path.
+    if !text.ends_with('\n') {
+        return None;
     }
-    let new = (
-        Locator { file: at.file.clone(), kind: at.kind, id, index },
-        table.start + done.fragment_at..table.end + done.fragment_at,
-    );
-    let pos = spans.partition_point(|(_, r)| r.start < new.1.start);
-    spans.insert(pos, new);
-    Ok(Some(done.text))
+    let at = edit.locator();
+    let i = span_index(spans, at)?;
+    let (old, r) = (spans[i].0.clone(), spans[i].1.clone());
+    let end = line_end(text, r.end);
+    let local = Locator { index: 0, ..at.clone() };
+    let frag = &text[r.start..end];
+    if let Some(key) = key_of(edit) {
+        let doc = Document::parse(frag).ok()?;
+        table_ref(&doc, &local).ok()?.get(key)?;
+    }
+    let new_frag = apply_to_text(frag, &with_locator(edit, local)).ok()?;
+    let [(new_at, nr)] = spans_of_one(&at.file, &new_frag)?;
+    let new = (Locator { file: at.file.clone(), kind: at.kind, id: new_at.id, index: old.index }, r.start + nr.start..r.start + nr.end);
+    let new_text = format!("{}{}{}", &text[..r.start], new_frag, &text[end..]);
+    let delta = new_text.len() as isize - text.len() as isize;
+    spans[i] = new;
+    shift_from(spans, end, delta);
+    Some((new_text, Shift::Changed { kind: at.kind, index: old.index, fragment: new_frag }))
+}
+
+/// The one table of `kind`-only spans a fragment holds, as its span list (`None` for any other).
+fn spans_of_one(file: &str, fragment: &str) -> Option<[(Locator, Range<usize>); 1]> {
+    spans(file, fragment).ok()?.try_into().ok()
 }
 
 /// The byte range of a table: from its header through the end of its last key or value. The
@@ -420,6 +535,11 @@ fn table_range(t: &Table) -> Option<Range<usize>> {
 /// do not overlap. An error with the line when the text does not parse.
 pub fn spans(file: &str, text: &str) -> Result<Vec<(Locator, Range<usize>)>, String> {
     let doc = Document::parse(text).map_err(|e| format!("line {}: {}", error_line(text, &e), e.message()))?;
+    Ok(spans_in(file, &doc))
+}
+
+/// [`spans`] of a text that is parsed already: `doc` is its parse (the root table of `text`).
+pub fn spans_in(file: &str, doc: &Table) -> Vec<(Locator, Range<usize>)> {
     let mut out = Vec::new();
     for kind in [Kind::Hero, Kind::Building, Kind::Army, Kind::Point, Kind::Object] {
         match doc.get(kind.key()) {
@@ -440,7 +560,7 @@ pub fn spans(file: &str, text: &str) -> Result<Vec<(Locator, Range<usize>)>, Str
         }
     }
     out.sort_by_key(|(_, r)| r.start);
-    Ok(out)
+    out
 }
 
 /// The table that holds byte `offset` of the map file's text, if any.

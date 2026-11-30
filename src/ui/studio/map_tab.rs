@@ -933,8 +933,8 @@ impl Viewer<'_> {
                     self.log.push(tr("A hill stands on land: the centre is on water").to_string());
                     return;
                 }
-                let text = self.text(&file);
-                let edits = brush::hill_edits(&file, &text, centre, size);
+                let rows = self.ws.object_rows(&file).unwrap_or_default();
+                let edits = brush::hill_edits(&file, &rows, centre, size);
                 self.commit("hills", &map, edits, Vec::new());
             }
             Act::Forests(cells) => {
@@ -947,20 +947,20 @@ impl Viewer<'_> {
                     return;
                 }
                 let cells = land;
-                let text = self.text(&file);
+                let rows = self.ws.object_rows(&file).unwrap_or_default();
                 let (forest, replace, size) = (self.canvas.forest, self.canvas.replace_trees, self.canvas.brush);
-                let edits = brush::forest_edits(&file, &text, &cells, forest, replace, size);
+                let edits = brush::forest_edits(&file, &rows, &cells, forest, replace, size);
                 self.commit("forests", &map, edits, Vec::new());
             }
             Act::Erase(cells) => {
                 let inside: Vec<(i64, i64)> = select::keep_inside(cells, selection::within(self.canvas)).into_iter().filter(|&(x, y)| x >= 0 && y >= 0 && x < i64::from(w) && y < i64::from(h)).collect();
-                let text = self.text(&file);
-                let mut edits = brush::plant_erase_edits(&file, &text, &inside);
+                let rows = self.ws.object_rows(&file).unwrap_or_default();
+                let mut edits = brush::plant_erase_edits(&file, &rows, &inside);
                 // Hills: the cells' hill covers are taken with the plants (DT's delete on the hills page
                 // takes the hill whose footprint covers the cell; the forests page takes the plant). The
                 // eraser takes a hill only when the stroke finds no plant.
                 if self.canvas.tool == Tool::Hills || (self.canvas.tool == Tool::Eraser && edits.is_empty()) {
-                    edits = inside.iter().flat_map(|&c| brush::hill_erase_edits(&file, &text, c)).collect();
+                    edits = inside.iter().flat_map(|&c| brush::hill_erase_edits(&file, &rows, c)).collect();
                 }
                 self.commit("erase", &map, edits, Vec::new());
             }
@@ -1009,8 +1009,8 @@ impl Viewer<'_> {
                 }
             }
             Act::Burn => {
-                let text = self.text(&file);
-                let edits = brush::burn_tree_edits(&file, &text);
+                let rows = self.ws.object_rows(&file).unwrap_or_default();
+                let edits = brush::burn_tree_edits(&file, &rows);
                 let Ok(i) = self.ws.open_terrain(&map) else { return };
                 let cells = brush::burn_cells(&self.ws.terrains[i].terrain.cells, w);
                 self.commit("burn everything", &map, edits, cells);
@@ -1023,11 +1023,6 @@ impl Viewer<'_> {
         let Some(good) = self.maps.current() else { return false };
         let s = &good.compiled.scenario;
         x >= 0 && y >= 0 && x < i64::from(s.width()) && y < i64::from(s.height()) && s.terrain_at(x as u32, y as u32).is_some_and(|c| c <= 2)
-    }
-
-    /// The text of a package file as the studio has it (the open document's, else the disk's).
-    fn text(&self, file: &str) -> String {
-        self.ws.text_of(file).unwrap_or_default()
     }
 
     /// Applies a tool's edits and terrain cells as one undo step, and logs a failure.
@@ -1074,8 +1069,8 @@ impl Viewer<'_> {
         // A building over a mountain is placed all the same: the warning is the only check (DT §14.2).
         if tool == Tool::Building && !self.canvas.ignore_mountains {
             let size = default_footprint(&building).unwrap_or((1, 1));
-            let text = self.text(&file);
-            if brush::covers_mountains(&text, (i64::from(x), i64::from(y)), size) {
+            let rows = self.ws.object_rows(&file).unwrap_or_default();
+            if brush::covers_mountains(&rows, (i64::from(x), i64::from(y)), size) {
                 self.log.push(tr("Warning: the building covers a mountain (placed anyway)").to_string());
             }
         }

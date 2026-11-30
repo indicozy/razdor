@@ -93,6 +93,9 @@ pub struct Workspace {
 struct SpanCache {
     text: String,
     spans: Vec<(Locator, Range<usize>)>,
+    /// The object rows of the text (`brush::object_rows`), read once and then moved with the
+    /// fast edits (see [`shift_rows`]); `None` until a brush asks for them.
+    rows: Option<Arc<Vec<brush::ObjectRow>>>,
 }
 
 /// A paint stroke: the cells it touched and their codes before the stroke.
@@ -350,7 +353,7 @@ impl Workspace {
         if let Some(ms) = spans.as_mut() {
             if let Some(text) = ms.text.take() {
                 let file = format!("maps/{}/map.toml", ms.map);
-                self.spans_cache.borrow_mut().insert(file, SpanCache { text, spans: ms.spans.clone() });
+                self.spans_cache.borrow_mut().insert(file, SpanCache { text, spans: ms.spans.clone(), rows: None });
             }
         }
         Some(Installed { map: fast.map, compiled: fast.compiled, spans })
@@ -422,7 +425,7 @@ impl Workspace {
         let file = edit.locator().file.clone();
         let idx = self.open_doc(&file)?;
         let before = self.docs[idx].text.clone();
-        let after = match self.insert_fast(&file, &before, &edit) {
+        let after = match self.edit_fast(&file, &before, &edit) {
             Some(after) => after,
             None => {
                 if let Some((line, message)) = edit::parse_error(&before) {
@@ -437,23 +440,80 @@ impl Workspace {
         Ok(())
     }
 
-    /// An insert (see [`edit::insert_in_place`]) on the cached spans of `before`, which are read
-    /// (and kept) when they are not cached yet. `None` when the fast path does not take the edit,
-    /// or the text does not parse: the full path then decides, and names the line.
-    fn insert_fast(&mut self, file: &str, before: &str, edit: &Edit) -> Option<String> {
-        if !matches!(edit, Edit::Insert { .. }) {
-            return None;
+    /// Applies several edits of one map file as one undo step named `label`, through the cached
+    /// spans (each edit reads the text the last one left). Nothing changes when one of them fails.
+    /// Edits of several files are applied one by one.
+    pub fn apply_all(&mut self, label: &str, edits: Vec<Edit>) -> Result<(), String> {
+        let Some(file) = edits.first().map(|e| e.locator().file.clone()) else { return Ok(()) };
+        if edits.iter().any(|e| e.locator().file != file) {
+            return edits.into_iter().try_for_each(|e| self.apply(e));
         }
+        self.end_text_edit();
+        let idx = self.open_doc(&file)?;
+        let before = self.docs[idx].text.clone();
+        let taken = self.spans_cache.borrow_mut().remove(&file).filter(|c| c.text == before);
+        let (mut spans, mut rows) = match taken {
+            Some(c) => (c.spans, c.rows),
+            None => match edit::spans(&file, &before) {
+                Ok(spans) => (spans, None),
+                Err(_) => {
+                    let (line, message) = edit::parse_error(&before).unwrap_or((1, "does not parse".into()));
+                    return Err(format!("stale: {file} line {line}: {message}"));
+                }
+            },
+        };
+        let mut text = before.clone();
+        for edit in &edits {
+            match edit::edit_in_place(&text, &mut spans, edit) {
+                Some((after, shift)) => {
+                    if let Some(rows) = rows.as_mut() {
+                        shift_rows(Arc::make_mut(rows), &shift);
+                    }
+                    text = after;
+                }
+                None => {
+                    text = edit::apply_to_text(&text, edit)?;
+                    spans = edit::spans(&file, &text)?;
+                    rows = None;
+                }
+            }
+        }
+        if text != before {
+            self.docs[idx].text = text.clone();
+            self.record(Step::text(file.clone(), before, text.clone(), label));
+        }
+        self.spans_cache.borrow_mut().insert(file, SpanCache { text, spans, rows });
+        Ok(())
+    }
+
+    /// A table edit (see [`edit::edit_in_place`]) on the cached spans of `before`, which are read
+    /// (and kept) when they are not cached yet. `None` when the fast path does not take the edit,
+    /// or the text does not parse: the full path then decides, and names the line. A text that the
+    /// spans read is one that parses, so the fast path needs no parse check of its own.
+    fn edit_fast(&mut self, file: &str, before: &str, edit: &Edit) -> Option<String> {
         let cached = self.spans_cache.borrow().get(file).is_some_and(|c| c.text == before);
         if !cached {
             let spans = edit::spans(file, before).ok()?;
-            self.spans_cache.borrow_mut().insert(file.to_string(), SpanCache { text: before.to_string(), spans });
+            self.spans_cache.borrow_mut().insert(file.to_string(), SpanCache { text: before.to_string(), spans, rows: None });
         }
         let mut cache = self.spans_cache.borrow_mut();
         let entry = cache.get_mut(file)?;
-        let after = edit::insert_in_place(before, &mut entry.spans, edit).ok()??;
+        let (after, shift) = edit::edit_in_place(before, &mut entry.spans, edit)?;
+        if let Some(rows) = entry.rows.as_mut() {
+            shift_rows(Arc::make_mut(rows), &shift);
+        }
         entry.text = after.clone();
         Some(after)
+    }
+
+    /// The `[[object]]` rows of a TOML file (`brush::object_rows`), read once per text and then kept
+    /// up to date by the fast edits. Empty when the text does not parse.
+    pub fn object_rows(&self, path: &str) -> Result<Arc<Vec<brush::ObjectRow>>, String> {
+        self.with_spans(path, |_| ())?;
+        let mut cache = self.spans_cache.borrow_mut();
+        let entry = cache.get_mut(path).ok_or_else(|| format!("no spans of {path}"))?;
+        let rows = entry.rows.get_or_insert_with(|| Arc::new(brush::object_rows(&entry.text)));
+        Ok(rows.clone())
     }
 
     /// Applies table edits to one text file (a package file, opened if it is not) as one undo step
@@ -774,7 +834,7 @@ impl Workspace {
         let cached = self.spans_cache.borrow().get(path).is_some_and(|c| c.text == text);
         if !cached {
             let spans = edit::spans(path, &text)?;
-            self.spans_cache.borrow_mut().insert(path.to_string(), SpanCache { text, spans });
+            self.spans_cache.borrow_mut().insert(path.to_string(), SpanCache { text, spans, rows: None });
         }
         let cache = self.spans_cache.borrow();
         Ok(f(&cache[path].spans))
@@ -817,6 +877,36 @@ impl Workspace {
     /// The package folder with its symbolic links resolved: what every path is checked against.
     fn canon_root(&self) -> Result<PathBuf, String> {
         fs::canonicalize(&self.root).map_err(|e| format!("cannot read {}: {e}", self.root.display()))
+    }
+}
+
+/// Moves the cached object rows with a fast edit's shift: the rows keep the index of their table among
+/// the `[[object]]` tables. Other kinds leave them alone.
+fn shift_rows(rows: &mut Vec<brush::ObjectRow>, shift: &edit::Shift) {
+    use edit::Shift;
+    use edit::Kind;
+    match shift {
+        Shift::Removed { kind: Kind::Object, index } => {
+            rows.retain(|r| r.index != *index);
+            for r in rows.iter_mut().filter(|r| r.index > *index) {
+                r.index -= 1;
+            }
+        }
+        Shift::Added { kind: Kind::Object, first, fragment } => {
+            for mut r in brush::object_rows(fragment) {
+                r.index += first;
+                rows.push(r);
+            }
+        }
+        Shift::Changed { kind: Kind::Object, index, fragment } => {
+            rows.retain(|r| r.index != *index);
+            if let Some(mut r) = brush::object_rows(fragment).into_iter().next() {
+                r.index = *index;
+                let pos = rows.partition_point(|x| x.index < *index);
+                rows.insert(pos, r);
+            }
+        }
+        _ => {}
     }
 }
 
