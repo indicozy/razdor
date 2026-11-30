@@ -6823,7 +6823,7 @@ fn play_event(game: &Game, event: &Event) {
 pub(super) fn describe(event: &Event, game: &Game) -> Option<String> {
     match event {
         // An event's spell writes nothing: the original shows only its effect.
-        Event::NewDay(_) | Event::Captured(_) | Event::Script(_) | Event::EventSpell { .. } => None,
+        Event::NewDay(_) | Event::Captured(_) | Event::Script(_) | Event::EventSpell { .. } | Event::Package(_) => None,
         Event::SpellCast { spell, target, outcome } => game.spell(*spell).map(|s| super::spellbook::landed(s, *target, *outcome)),
         Event::Tribute { paid, mana, .. } => Some(match paid {
             razdor::rules::game::Tribute::Gold(g) => trf!("The village pays its tribute: {g} gold and {mana} mana.", g, mana),
@@ -6864,6 +6864,8 @@ pub(super) fn handle_events(game: &mut Game, events: Vec<Event>, message: &mut O
             // The battle waits for the messages of the same moment (a meeting's words) to be
             // read: the app starts it once no dialog is open (`App::frame`).
             Event::Encounter(_) => {}
+            // A package dialog: its window comes with S3-K of the Studio round (Razdor packages only).
+            Event::Package(_) => {}
             Event::Arrived(l) => {
                 if game.foe.is_some() {
                 } else if let Some(o) = game.village_offer() {

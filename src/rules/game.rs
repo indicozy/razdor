@@ -222,6 +222,8 @@ pub enum Event {
     /// A scenario event cast `spell` on the hero's army (0x4ab1ec): its effect plays over him
     /// and his walk ends on this cell; no window opens.
     EventSpell { spell: u32 },
+    /// A package's trigger opened a dialog (Razdor package feature, not DT behaviour).
+    Package(super::triggers::PendingDialog),
 }
 
 /// Who the next battle is against.
@@ -654,6 +656,13 @@ pub struct Game {
     /// ([`Game::run_mark`]).
     #[serde(default, skip_serializing_if = "crate::rules::recording::snapshot::skip_run_mark")]
     pub run_mark: Option<super::marks::RunMark>,
+    /// The package's trigger state (Razdor package feature, not DT behaviour). Saved only while a
+    /// story is in play: an empty state is left out of the save.
+    #[serde(default, skip_serializing_if = "super::triggers::TriggerState::is_empty")]
+    pub triggers: super::triggers::TriggerState,
+    /// The package's static story, attached at load (never saved).
+    #[serde(skip)]
+    pub story: Option<Arc<super::triggers::Story>>,
 }
 
 /// What an AI army's step needs of the hero: the cells it may not enter (his logical cell
@@ -877,6 +886,8 @@ impl Game {
             scan_on_close: false,
             hero_name: None,
             journal: History::default(),
+            triggers: super::triggers::TriggerState::default(),
+            story: None,
             chronicle: Default::default(),
             battle_undo: None,
             offer: None,
