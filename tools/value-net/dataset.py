@@ -143,7 +143,7 @@ def stats(folder, split):
     margin = (ds.label("rollout_own_worth") - ds.label("rollout_other_worth")) / np.maximum(total, 1)
     sp_margin = (ds.label("selfplay_own_worth") - ds.label("selfplay_other_worth")) / np.maximum(total, 1)
     print(f"  worth margin at the end over the worth now: rollout {margin[take].mean():+.3f}, self-play {sp_margin[both].mean():+.3f}; their signs agree in {100 * np.mean(np.sign(margin[both]) == np.sign(sp_margin[both])):.1f}%; "
-          f"worth now over the two sides' at the start: median {float(np.median(total[take] / np.maximum(ds.feature('g_start_strength_own')[take] * 128 + ds.feature('g_start_strength_other')[take] * 128, 1))):.2f}")
+          f"worth now over the two sides' at the start: median {float(np.median(total[take] / np.maximum(np.exp2(ds.feature('g_start_strength_own_lg')[take] / 16) + np.exp2(ds.feature('g_start_strength_other_lg')[take] / 16), 1))):.2f}")
     searched = (ds.label("search_value") != ds.no_label) & both
     if searched.sum():
         depth = ds.label("search_depth")[searched]
@@ -160,7 +160,7 @@ def stats(folder, split):
     cells = [i for i in range(ds.width) if i not in set(head)]
     print(f"  features over {len(sample)} sampled positions: global and rules columns {len(head)}, the largest |value| {int(at[head].max())} ({ds.names[head[int(at[head].argmax())]]}); "
           f"cell columns {len(cells)}, the largest |value| {int(at[cells].max())} ({ds.names[cells[int(at[cells].argmax())]]}); columns at i16's bound: {int((at >= 32767).sum())}")
-    print("  a unit's numbers, the largest |value| in any cell (own and other): " + ", ".join(f"{what} ≤ {int(max(at[ds.col(f'{side}.front.c0.{what}')] for side in ('own', 'other')))}" for what in ("hp", "hp_max", "tactical", "worth", "stats_attack_blow", "stats_hits", "stats_magic_power", "stats_initiative", "power", "actions")))
+    print("  a unit's numbers, the largest |value| in any cell (own and other): " + ", ".join(f"{what} ≤ {int(max(at[ds.col(f'{side}.front.c0.{what}')] for side in ('own', 'other')))}" for what in ("hp", "hp_max", "tactical_lg", "worth_lg", "stats_attack_blow", "stats_hits", "stats_magic_power", "stats_initiative", "power", "actions")))
 
 
 def main():

@@ -20,7 +20,8 @@
 //! the bench and the quick battle promise for the search.
 //!
 //! A number is stored as `value / div` clamped to i16 (`div` a power of two, 1 for the small
-//! ones; [`schema`] gives it per column). The Python side reads the same schema
+//! ones; [`schema`] gives it per column). The large ones are stored on a log scale, [`lg`], with the
+//! suffix `_lg`, so none is clamped. The Python side reads the same schema
 //! (`tools/value-net/dataset.py`).
 
 use std::sync::{Arc, OnceLock};
@@ -182,7 +183,7 @@ fn write<E: Emit>(b: &Battle, side: Team, e: &mut E) {
     for (k, who) in [own, theirs].into_iter().enumerate() {
         e.val(|| format!("g_bare_strengths_{who}"), i64::from(b.bare_strengths[k]), 1);
         e.val(|| format!("g_knight_{who}"), i64::from(b.knight[k]), 1);
-        e.val(|| format!("g_mean_initiative_{who}"), (b.mean_initiative[k] * 1000.0) as i64, 1);
+        e.val(|| format!("g_mean_initiative_{who}"), (b.mean_initiative[k] * 16.0) as i64, 1);
     }
     // 0 under way, 1 the turn limit, 2 a side wiped out, 3 own gave up, 4 other gave up.
     let ended = match b.ended {
@@ -198,8 +199,8 @@ fn write<E: Emit>(b: &Battle, side: Team, e: &mut E) {
     e.val(|| "g_cursor_pos".to_owned(), b.cursor.1 as i64, 1);
     e.val(|| "g_current".to_owned(), active.map_or(-1, |i| b.record_index(i) as i64), 1);
     for (k, who) in [own, theirs].into_iter().enumerate() {
-        e.val(|| format!("g_start_strength_{who}"), b.start[k].strength, 128);
-        e.val(|| format!("g_start_hp_{who}"), b.start[k].hp, 1);
+        e.val(|| format!("g_start_strength_{who}_lg"), lg(b.start[k].strength), 1);
+        e.val(|| format!("g_start_hp_{who}_lg"), lg(b.start[k].hp), 1);
         e.val(|| format!("g_start_count_{who}"), b.start[k].count as i64, 1);
     }
     e.val(|| "g_interactive".to_owned(), i64::from(b.interactive), 1);
@@ -220,10 +221,10 @@ fn write<E: Emit>(b: &Battle, side: Team, e: &mut E) {
     e.val(|| "g_patch_screen_living".to_owned(), patch.screen_living as i64, 1);
     e.val(|| "g_patch_side_blocks_own".to_owned(), patch.side_blocks[side.index()] as i64, 1);
     e.val(|| "g_patch_side_blocks_other".to_owned(), patch.side_blocks[other.index()] as i64, 1);
-    e.val(|| "g_worth_own".to_owned(), sums.worth[0], 128);
-    e.val(|| "g_worth_other".to_owned(), sums.worth[1], 128);
-    e.val(|| "g_hp_own".to_owned(), sums.hp[0], 1);
-    e.val(|| "g_hp_other".to_owned(), sums.hp[1], 1);
+    e.val(|| "g_worth_own_lg".to_owned(), lg(sums.worth[0]), 1);
+    e.val(|| "g_worth_other_lg".to_owned(), lg(sums.worth[1]), 1);
+    e.val(|| "g_hp_own_lg".to_owned(), lg(sums.hp[0]), 1);
+    e.val(|| "g_hp_other_lg".to_owned(), lg(sums.hp[1]), 1);
     e.val(|| "g_count_own".to_owned(), sums.count[0], 1);
     e.val(|| "g_count_other".to_owned(), sums.count[1], 1);
 
@@ -282,6 +283,18 @@ fn cell_of(own: bool, s: Slot) -> Option<usize> {
     (usize::from(s.col) < COLS).then_some(usize::from(!own) * BLOCK + r * COLS + usize::from(s.col))
 }
 
+/// A log scale in integers, for the numbers that span many orders of magnitude (worths, HP, the
+/// tactical value): 16 steps per power of two, so `lg(v)` is `16 * floor(log2 v)` plus the next four
+/// bits, monotone, 0 for `v <= 0` (a negative value is not in the scale), at most 1007 for an i64.
+pub(crate) fn lg(v: i64) -> i64 {
+    if v <= 0 {
+        return 0;
+    }
+    let n = 63 - v.leading_zeros() as i64;
+    let frac = if n >= 4 { (v >> (n - 4)) & 15 } else { (v << (4 - n)) & 15 };
+    n * 16 + frac
+}
+
 /// One unit's worth now: its tactical value × [`WORTH_SCALE`] × its share of HP, the term
 /// of [`Battle::max_worth`].
 fn unit_worth(f: &Fighter) -> i64 {
@@ -298,8 +311,8 @@ fn unit<E: Emit>(e: &mut E, b: &Battle, f: Option<&Fighter>, i: Option<usize>, a
     u!(e, f, name("hp_max"), 1, |f: &Fighter| f.max_hp() as i64);
     u!(e, f, name("hp_base_max"), 1, |f: &Fighter| f.base.max_hp() as i64);
     u!(e, f, name("hp_permille"), 1, |f: &Fighter| f.hp as i64 * 1000 / f.max_hp().max(1) as i64);
-    u!(e, f, name("tactical"), 1, |f: &Fighter| f.tactical as i64);
-    u!(e, f, name("worth"), 128, |f: &Fighter| unit_worth(f));
+    u!(e, f, name("tactical_lg"), 1, |f: &Fighter| lg(f.tactical as i64));
+    u!(e, f, name("worth_lg"), 1, |f: &Fighter| lg(unit_worth(f)));
     e.val(|| name("worth_share"), f.map_or(0, |_| share), 1);
     for st in Stat::ALL {
         u!(e, f, name(&format!("stats_{}", snake(&format!("{st:?}")))), 1, |f: &Fighter| f.stats[st] as i64);
@@ -329,7 +342,7 @@ fn unit<E: Emit>(e: &mut E, b: &Battle, f: Option<&Fighter>, i: Option<usize>, a
     for (what, r) in [("ai_warrior", AiRole::Warrior), ("ai_shooter", AiRole::Shooter), ("ai_mage", AiRole::Mage)] {
         u!(e, f, name(what), 1, |f: &Fighter| i64::from(f.ai_role == r));
     }
-    u!(e, f, name("ai_power"), 1, |f: &Fighter| f.ai_power as i64);
+    u!(e, f, name("ai_power_lg"), 1, |f: &Fighter| lg(f.ai_power as i64));
     for n in Nature::ALL {
         u!(e, f, name(&format!("nature_{n:?}").to_lowercase()), 1, |f: &Fighter| i64::from(f.stats.nature == n));
     }

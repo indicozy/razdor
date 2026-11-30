@@ -77,7 +77,7 @@ fn the_feature_vector_is_its_schema() {
     for name in [
         "g_own_is_player",
         "g_round",
-        "g_worth_own",
+        "g_worth_own_lg",
         "r_build_12",
         "r_row2_def",
         "own.front.c0.exists",
@@ -124,6 +124,20 @@ fn the_features_see_the_battle_and_the_patch_globals() {
     }
 }
 
+/// The log scale is integer, monotone and bounded: 16 steps per power of two.
+#[test]
+fn the_log_scale_is_integer_monotone_and_bounded() {
+    use features::lg;
+    assert_eq!((lg(0), lg(-5), lg(1), lg(2), lg(3), lg(16), lg(17)), (0, 0, 0, 16, 24, 64, 65));
+    assert_eq!(lg(i64::MAX), 1007);
+    let mut last = lg(1);
+    for v in 2..100_000 {
+        let x = lg(v);
+        assert!(x >= last && x <= 1023, "lg({v}) = {x} after {last}");
+        last = x;
+    }
+}
+
 /// A unit's numbers are in its cell: the HP, the worth and the actions of every listed unit
 /// are where its side, row and column put them, and the unit to act is marked once.
 #[test]
@@ -141,8 +155,8 @@ fn a_units_numbers_are_in_its_cell() {
             let who = if f.team == side { "own" } else { "other" };
             let cell = |what: &str| col(&format!("{who}.{row}.c{}.{what}", f.slot.col, row = format!("{:?}", f.slot.row).to_lowercase()));
             assert_eq!(v[cell("hp")] as i64, f.hp as i64, "{who} {:?}", f.slot);
-            let worth = f.tactical.max(1) as i64 * WORTH_SCALE * f.hp as i64 / f.max_hp().max(1) as i64 / 128;
-            assert_eq!(v[cell("worth")] as i64, worth);
+            let worth = f.tactical.max(1) as i64 * WORTH_SCALE * f.hp as i64 / f.max_hp().max(1) as i64;
+            assert_eq!(v[cell("worth_lg")] as i64, features::lg(worth));
             assert_eq!(v[cell("actions")] as i64, f.actions as i64);
             assert_eq!(v[cell("listed")], 1);
             assert_eq!(v[cell("active")], i16::from(i == active));
@@ -242,8 +256,8 @@ fn the_pipeline_keeps_each_position_once_and_labels_it_as_the_search_does() {
         } else {
             assert_eq!((labs[9], labs[10], labs[11]), (NO_LABEL, NO_LABEL, NO_LABEL), "a single move is not searched");
         }
-        // The worth now is the encoder's, to the vector's resolution.
-        assert_eq!((labs[12] / 128, labs[13] / 128), (feats[col("g_worth_own")] as i64, feats[col("g_worth_other")] as i64));
+        // The worth now is the encoder's, on the log scale.
+        assert_eq!((feats[col("g_worth_own_lg")] as i64, feats[col("g_worth_other_lg")] as i64), (features::lg(labs[12]), features::lg(labs[13])));
         assert_eq!(meta[9], i64::from(feats[col("g_own_is_player")] == 1));
         let met_mm = meta[5] & 2 != 0;
         assert_eq!(meta[13] != NO_LABEL, met_mm, "an `mm` game's end is the label of the positions it passed");
