@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::archive;
 use crate::mirror;
+#[cfg(not(target_os = "ios"))]
 use crate::parts;
 
 /// How long a download may go without a byte (or a connection) before it stops: every download
