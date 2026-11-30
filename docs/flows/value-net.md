@@ -1,8 +1,9 @@
 # Flow: the value network for «Максимум» (the lab)
 
-**Status (2026-12-01, M0):** the input's encoding and the dataset's pipeline exist and are
-tested; nothing in the game or in the search reads them (the module is compiled for the
-tests alone). M1 trains the net, M2 puts it into the search behind a `MaxBudget` field, M3
+**Status (2026-12-01, A4):** the input's encoding and the dataset's pipeline exist and are
+tested (M0, then the fixes A1–A4: `mm` games are Max on both sides, one copy of each start,
+log-scale columns instead of clamping, a faster encoder); nothing in the game or in the search
+reads them (the module is compiled for the tests alone). M1 trains the net, M2 puts it into the search behind a `MaxBudget` field, M3
 iterates the self-play. The plan and the milestones are the owner's brief of 2026-12-01.
 
 ## Why
@@ -51,8 +52,22 @@ and the cards' data, the experience's bookkeeping, the pre-simulation's, the off
 battles' side records, the deployment's). [`Battle::max_features`] writes the vector; the
 schema (every column's name and divisor) is made by the same pass
 ([`features::schema`]), so the names and the numbers cannot drift apart. A number is
-`value / div` clamped to i16 (`div` a power of two: 128 for the worths, 1 for the rest).
+`value / div` clamped to i16 (`div` a power of two; every divisor is 1 since the log scale).
 Integer arithmetic only: the same position gives the same vector on x86 and on ARM.
+
+The large numbers are not clamped: the worths, the HP, a unit's tactical value and its AI
+power are stored on a log scale, `lg` (16 steps per power of two, integer, 0 for v ≤ 0, at
+most 1007), with the suffix `_lg`. The initiative's mean is stored ×16 (`g_mean_initiative_*`).
+Every column has divisor 1 now; a value that still leaves i16 is clamped and counted in
+`counts.saturated`, which the pilot run must keep at 0.
+
+**Speed.** The encoder writes each position's ~4,800 numbers in one pass and looks up every
+fighter's record index once (it was a scan of the fighter list per cell). `features_speed`
+(ignored; `cargo test --profile fasttest --lib rules::battle::max_ai::value::tests::features_speed
+-- --ignored --nocapture --exact`, with `RAZDOR_DT_DIR` set for real starts) measured 8.2 µs a
+position on average over 128 real starts (worst 9.7 µs), one thread; a rollout is about 124 µs.
+`the_encoder_keeps_its_output` pins a fingerprint of the vectors, so a faster encoder has to give
+the same numbers.
 
 ## The labels: `src/rules/battle/max_ai/value/gen.rs`
 
@@ -68,7 +83,8 @@ A **start** is a battle as a game would begin it:
   1 to 6), up to two worn items each, both formations.
 
 Every start is played four ways from its beginning: `oo` (the original's AI on both sides,
-what a rollout plays), `mm` («Максимум» on both sides: the self-play), `mo` and `om`
+what a rollout plays), `mm` («Максимум» on both sides: the self-play; before A1 both sides were the original's AI,
+so `mm` was a second `oo` game; `counts.mm_decisions` counts Max's decisions in those games), `mo` and `om`
 («Максимум» on one side against the original's AI: what Max meets in the game), at a node
 budget (`MaxBudget::fixed(4, 600)`, the bench's: the same on any machine). Every position
 before an action is kept once, by its key, whatever games it was met in. Each kept position
@@ -85,6 +101,13 @@ A label a position does not have is `NO_LABEL` (i64::MIN): `search_*` when the u
 has a single move, `mm_eval` when no `mm` game reached the position, `selfplay_*` when
 `RAZDOR_VALUE_SELFPLAY_MOD` is above 1 (then one position in that many, by its key, gets a
 self-play game: the same ones in every run).
+
+**One copy of each start.** A start is keyed by `max_key` after `begin()` (with the patch's
+globals at `START`), so two starts that are the same battle (the same army in two maps, the
+same random battle twice) are one: the first copy is kept, and it is held out if any copy was.
+`counts.duplicate_starts` counts the dropped copies; `starts.tsv` lists the kept starts as
+`key_hex`, install, set, index, split, name, so the search's head-to-head can exclude the
+training starts.
 
 **Held out.** The bench's own battles (the demo's 24 and every second of each install's,
 which is what `max_bench` plays), every tenth random battle and every fourth of the other
@@ -116,7 +139,7 @@ alone), `RAZDOR_VALUE_DEPTH` and `RAZDOR_VALUE_NODES` (the budget: 4 and 600),
 ([`gen::report`]).
 
 The folder: `manifest.json` (the config, the schema, the labels' and the meta's names, the
-installs, the parts, the counters), `part-NN.features.i16` and `part-NN.labels.i64` (each
+installs, the parts, the counters), `starts.tsv` (the kept starts, see above), `part-NN.features.i16` and `part-NN.labels.i64` (each
 thread's positions, little-endian, in the order it met them), `meta.i64` (every position's,
 by part then index: the key, the install, the set, the battle, the kinds it was met in, the
 occurrences, the step, the round, whose side is to move, the units, the split, `mm_eval`).
@@ -137,11 +160,14 @@ position) and its `stats` function prints a summary:
 
 `src/rules/battle/max_ai/value/tests.rs`, on the demo's units:
 `the_feature_vector_is_its_schema` (the names and the numbers come from one pass),
+`the_log_scale_is_integer_monotone_and_bounded`, `the_encoder_keeps_its_output` (the fingerprint
+of 20 demo positions, both sides to move), `features_speed` (ignored, prints µs a call),
 `the_features_see_the_battle_and_the_patch_globals`,
 `a_units_numbers_are_in_its_cell`, `the_bench_battles_are_held_out`, and
 `the_pipeline_keeps_each_position_once_and_labels_it_as_the_search_does` (two small runs
 with different thread counts make the same dataset; every score is a win or loss plus the
-worth left; the rollout of a position of an `oo` game is that game's end). All in
+worth left; the rollout of a position of an `oo` game is that game's end),
+`a_start_met_twice_is_kept_once_and_held_out_if_either_copy_is`. All in
 `cargo test --profile fasttest rules::battle::max_ai::`.
 
 ## Traps
@@ -155,8 +181,9 @@ worth left; the rollout of a position of an `oo` game is that game's end). All i
   `log_on` off (`log_on` is not in the key and the rules never read it).
 - `mm_eval` is the player's score at the end, negated for a position whose side to move is
   the enemy (`max_eval` is the other side's negated).
-- i16: a Bastion's or a high level's stats can pass 32767; the run counts the clamped numbers
-  (`counts.saturated`) and `stats` lists the columns near the bound.
+- i16: the numbers are only clamped if they leave the range after the scaling above (a unit's
+  stats are small; the worths and HP are `lg`). The run counts them (`counts.saturated`) and
+  `stats` lists the columns near the bound.
 
 ## What M1 must show (the reviewer's gate, 2026-12-01)
 
