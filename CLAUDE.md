@@ -196,12 +196,15 @@ mobile support; there is no roadmap and nothing else is started unless the owner
 - Releases are weekly (the owner's decision, 2026-10-28): a fix is done once it is on its pushed
   branch with status `fixed` and its line in `changelog/unreleased.md` (the next release's candidate);
   never cut or offer a release after a fix. The owner releases the week's pile when they say so.
-- Mirrors (the owner's decision, 2026-11-24): GitHub is the main host and the owner's server
+- Mirrors (the owner's decision, 2026-11-30, replacing 2026-11-24): GitHub and the owner's server
   `razdor.indicozy.dev` (`/hub/`, filled by `razdor-mirror` pulling from GitHub, see
-  `docs/specs/own-mirror-2026-11-24.md`) the only fallback, tried in that order on every request, nothing
-  remembered. GitVerse was dropped as a mirror (it throttled downloads), but its update feed gets every
-  release's entry, with links to the own mirror (the owner, 2026-11-25: 1.6.0 copies still read it); nothing else is
-  published there.
+  `docs/specs/own-mirror-2026-11-24.md`) are tried by file size: small, often-fetched files (update feed, remote
+  config, Hub catalog) from the own server first, then GitHub; big files (builds, the game archive, maps and mods)
+  from GitHub first, then the own server, and a big download slower than 200 KB/s moves on (`mirror::Prefer`,
+  `docs/specs/release-targets-2026-11-30.md`). Nothing is remembered between requests. Releases also go to itch.io
+  (`indicozy/razdor`, free, engine only; the `itch` job in `release.yml`); installs managed by a launcher skip the
+  self-updater (`update::managed_by`). GitVerse gets one last feed entry at the first release after 2026-11-30
+  (`publish_feed_entry.py --github-links`), then is no longer updated.
 - "release" / "make a release": the `release` skill. The Discord release post goes out together with
   the release's start (right after the tag is pushed), without waiting for the release pipeline to
   finish (the owner's decision, 2026-10-27).

@@ -235,6 +235,12 @@ Other diagnostics: `razdor.log` in the data folder (`razdor::diag`, `RAZDOR_LOG=
 
 ## Releases and updates
 
+A tag run publishes to GitHub first. Then the `itch` and `mirror` jobs run (`continue-on-error`, so one target
+cannot fail the release), and a `summary` job writes a table of target, version, ok or failed, and the reason to the
+run summary. To re-run one target against an existing release: `gh workflow run release.yml -f tag=vX.Y.Z
+-f target=itch|mirror|all`. On a branch, `-f target=itch-test` pushes the run's artifacts to the hidden `-test` itch
+channels (no player sees them). See `docs/specs/release-targets-2026-11-30.md`.
+
 - The update check (`tools/release/update_check.py`, release step 6b): `--from vPREV --to vX.Y.Z`
   with `vX.Y.Z` the newest published release. On Linux it runs the previous release's program
   off-screen (a private Xvfb, its own saves and log, `updates = always`) and checks that the
