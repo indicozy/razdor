@@ -56,11 +56,13 @@ pub enum Selection {
 }
 
 /// A compile that worked: the map it is of and the compiled map (the canvas draws its scenario).
-/// `serial` changes with every compile and with every repaint.
+/// `serial` changes with every compile, install and repaint; `items` only with a compile, an install and an
+/// object patch (the things the canvas's item list is made of: a paint stroke keeps it).
 pub struct Good {
     pub map: String,
     pub compiled: Compiled,
     pub serial: u64,
+    pub items: u64,
 }
 
 /// The Map tab's model: the map shown and its last good compile.
@@ -69,6 +71,7 @@ pub struct MapView {
     pub map: Option<String>,
     pub good: Option<Good>,
     serial: u64,
+    items: u64,
 }
 
 impl MapView {
@@ -89,7 +92,8 @@ impl MapView {
         match compile::compile(pkg, install, lang, &map) {
             Ok(compiled) => {
                 self.serial += 1;
-                self.good = Some(Good { map, compiled, serial: self.serial });
+                self.items += 1;
+                self.good = Some(Good { map, compiled, serial: self.serial, items: self.items });
                 Vec::new()
             }
             Err(report) => report.diagnostics,
@@ -105,7 +109,8 @@ impl MapView {
         match compiled {
             Ok(compiled) => {
                 self.serial += 1;
-                self.good = Some(Good { map: map.to_string(), compiled, serial: self.serial });
+                self.items += 1;
+                self.good = Some(Good { map: map.to_string(), compiled, serial: self.serial, items: self.items });
                 Vec::new()
             }
             Err(report) => report.diagnostics,
@@ -143,7 +148,9 @@ impl MapView {
         }
         objects.text = after.to_string();
         self.serial += 1;
+        self.items += 1;
         good.serial = self.serial;
+        good.items = self.items;
         true
     }
 
@@ -424,4 +431,45 @@ fn ordered_fields(text: &str, header_line: u32, t: &toml::Table) -> Vec<(String,
     let mut keyed: Vec<(usize, String, String)> = t.iter().map(|(k, v)| (at(k), k.clone(), v.to_string().replace('\n', " "))).collect();
     keyed.sort_by_key(|(pos, _, _)| *pos);
     keyed.into_iter().map(|(_, k, v)| (k, v)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dt::dtm::Scenario;
+    use crate::pack::compile::{Compiled, MapNames, ObjectOrder};
+
+    fn empty_compile() -> Compiled {
+        Compiled {
+            scenario: Scenario::default(),
+            units: Vec::new(),
+            items: Vec::new(),
+            pictures: Vec::new(),
+            names: MapNames::default(),
+            objects: ObjectOrder { text: String::new(), rows: Vec::new(), sorted: false },
+        }
+    }
+
+    /// The item generation moves with a compile, an install and an object patch, but not with a repaint: a paint
+    /// stroke keeps the canvas's item list, and the scenario's serial still moves for the terrain.
+    #[test]
+    fn only_compiles_installs_and_object_patches_move_the_items() {
+        let mut m = MapView::default();
+        m.show("a");
+        assert!(m.install("a", Ok(empty_compile())).is_empty());
+        let (serial, items) = {
+            let g = m.current().expect("installed");
+            (g.serial, g.items)
+        };
+        m.repaint(&[]);
+        let g = m.current().expect("still shown");
+        assert!(g.serial > serial, "a repaint moves the serial");
+        assert_eq!(g.items, items, "a repaint keeps the items");
+        assert!(m.patch_objects("", "", &[]), "an empty object patch is taken");
+        let g = m.current().expect("still shown");
+        assert!(g.items > items, "an object patch moves the items");
+        let items = g.items;
+        assert!(m.install("a", Ok(empty_compile())).is_empty());
+        assert!(m.current().expect("installed").items > items, "an install moves the items");
+    }
 }

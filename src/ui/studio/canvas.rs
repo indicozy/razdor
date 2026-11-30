@@ -250,7 +250,7 @@ enum Item {
     Army(usize),
 }
 
-/// What the objects, buildings and armies in view were listed for: the map's compile generation, the cells the
+/// What the objects, buildings and armies in view were listed for: the map's item generation (`Good::items`), the cells the
 /// view reaches, whether the view is far out, and the layers shown (objects, buildings, armies).
 type ListKey = (u64, CellRect, bool, [bool; 3]);
 
@@ -350,9 +350,9 @@ fn list_items(s: &Scenario, reach: CellRect, far: bool, [objects, buildings, arm
 
 /// The map: terrain, then objects, buildings and armies in painter's order.
 /// [`draw_map`] with the layers that show: terrain, objects, buildings and armies (`shown`, in that order;
-/// a hidden layer is not drawn, the studio's eye in the Слои tab). `gen` is the map's compile generation
-/// (`Good::serial`): the item list is made again only when it, the view's reach or the layers change.
-pub fn draw_map_layers(s: &Scenario, gen: u64, art: Option<&DtArt>, cam: &Cam, overview: Option<&Texture2D>, shown: [bool; 4], list: &mut DrawList) {
+/// a hidden layer is not drawn, the studio's eye in the Слои tab). `items` is the map's item generation
+/// (`Good::items`): the item list is made again only when it, the view's reach or the layers change.
+pub fn draw_map_layers(s: &Scenario, items: u64, art: Option<&DtArt>, cam: &Cam, overview: Option<&Texture2D>, shown: [bool; 4], list: &mut DrawList) {
     let Some(vis) = cam.visible(s.width(), s.height()) else { return };
     let [terrain, objects, buildings, armies] = shown;
     if terrain {
@@ -362,7 +362,7 @@ pub fn draw_map_layers(s: &Scenario, gen: u64, art: Option<&DtArt>, cam: &Cam, o
     let (below, side) = (12, 10);
     let reach = CellRect { x0: vis.x0 - side, y0: vis.y0, x1: vis.x1 + side, y1: vis.y1 + below };
     let far = cam.zoom < 0.3;
-    let key: ListKey = (gen, reach, far, [objects, buildings, armies]);
+    let key: ListKey = (items, reach, far, [objects, buildings, armies]);
     if list.key != Some(key) {
         list.items = list_items(s, reach, far, [objects, buildings, armies]);
         list.key = Some(key);
@@ -377,6 +377,10 @@ pub fn draw_map_layers(s: &Scenario, gen: u64, art: Option<&DtArt>, cam: &Cam, o
                 match atlas.and_then(|at| Some((at, at.decoration(o.class, o.sprite)?))) {
                     Some((at, r)) => {
                         let (w, h) = (r.rect.w * cam.zoom, r.rect.h * cam.zoom);
+                        // A sprite under about 2 px on the screen (far out) is a speck: its quad is not drawn.
+                        if w.max(h) < 2.0 {
+                            continue;
+                        }
                         draw_texture_ex(&at.texture, base.x - w / 2.0, base.y - h, WHITE, DrawTextureParams { dest_size: Some(vec2(w, h)), source: Some(r.rect), ..Default::default() });
                     }
                     None => placeholder_object(o.class, o.sprite, base, unit),
@@ -437,6 +441,21 @@ mod tests {
             patch_texels(&mut codes, &mut rgba, &terrain);
         }
         eprintln!("patch 1 changed cell, 200x200: {:.4} ms per frame", t.elapsed().as_secs_f64() * 1000.0 / 1000.0);
+    }
+
+    /// Timing of the item list (the walk and the sort) on a map with 17k objects (run with `--ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn list_items_timing_17k_objects() {
+        use razdor::dt::dtm::MapObject;
+        let s = Scenario { objects: (0..17_000u32).map(|i| MapObject { x: (i * 7 % 300) as u16, y: (i * 13 % 300) as u16, sprite: 1, class: 9 }).collect(), ..Default::default() };
+        let reach = CellRect { x0: 0, y0: 0, x1: 300, y1: 300 };
+        let t = std::time::Instant::now();
+        let mut n = 0;
+        for _ in 0..100 {
+            n += list_items(&s, reach, true, [true, true, true]).len();
+        }
+        eprintln!("list_items, 17k objects, far: {:.3} ms per call ({n})", t.elapsed().as_secs_f64() * 1000.0 / 100.0);
     }
 
     #[test]

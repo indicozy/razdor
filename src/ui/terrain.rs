@@ -1281,6 +1281,18 @@ impl TerrainLayer {
         true
     }
 
+    /// The cells whose codes differ from the cached ones (`patch_codes`' input for a change made outside a stroke, such
+    /// as a fill, a cut, an undo or a paste). `None` when there is no cache of this size, or the cache is keyed by a
+    /// generation (the next draw then makes the textures in full).
+    pub fn changed_cells(&self, codes: &[u8], (w, h): (u32, u32)) -> Option<Vec<(u32, u32)>> {
+        let cache = self.cells.borrow();
+        let c = cache.as_ref()?;
+        if c.gen.is_some() || c.size != (w, h) || c.codes.len() != codes.len() || codes.len() != (w * h) as usize {
+            return None;
+        }
+        Some(diff_cells(&c.codes, codes, w))
+    }
+
     /// Drops the cached textures of the map's codes: the next draw makes them in full (the Studio's stroke end).
     pub fn invalidate_cells(&self) {
         *self.cells.borrow_mut() = None;
@@ -1756,8 +1768,57 @@ mod shading_rate {
     pub fn end() {}
 }
 
+/// The cells at which `new` differs from `old` (both `w` cells wide, index `y * w + x`), in index order.
+fn diff_cells(old: &[u8], new: &[u8], w: u32) -> Vec<(u32, u32)> {
+    old.iter()
+        .zip(new)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| ((i as u32) % w, (i as u32) / w))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diff_cells_lists_the_changed_cells_in_order() {
+        let old = [0u8, 1, 2, 3, 4, 5];
+        let new = [0u8, 9, 2, 3, 4, 7];
+        assert_eq!(super::diff_cells(&old, &new, 3), vec![(1, 0), (2, 1)]);
+        assert!(super::diff_cells(&old, &old, 3).is_empty());
+    }
+
+    /// CPU part of the full terrain rebuild on a 200x200 map (run with `--ignored --nocapture`): the bank distance,
+    /// the wide water, the safe cells, the road bake and the weather masks (the texture uploads are not timed).
+    #[test]
+    #[ignore]
+    fn full_rebuild_cpu_timing_200x200() {
+        let (w, h) = (200u32, 200u32);
+        let codes: Vec<u8> = (0..w * h).map(|i| { let (x, y) = (i % w, i / w); if (x / 20 + y / 30) % 3 == 0 { (i * 7 % 16) as u8 } else { (x / 9 % 4) as u8 } }).collect();
+        let n = 5u32;
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = crate::ui::water::bank_distance(&codes, (w, h)); }
+        eprintln!("bank_distance: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let bank = crate::ui::water::bank_distance(&codes, (w, h));
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = crate::ui::water::wide_water(&bank, (w, h)); }
+        eprintln!("wide_water: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = super::road_bake::safe_cells(&codes, w, h); }
+        eprintln!("safe_cells: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = super::road_bake::bake_for_map(&codes, w, h); }
+        eprintln!("bake_for_map: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let t = std::time::Instant::now();
+        for _ in 0..n { let _ = crate::ui::weather::mask_texels(&codes, false); }
+        eprintln!("mask_texels: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
+        let mut changed = codes.clone();
+        changed[777] ^= 1;
+        let t = std::time::Instant::now();
+        for _ in 0..100 { let _ = super::diff_cells(&codes, &changed, w); }
+        eprintln!("diff_cells (one changed cell, the edit frame's extra): {:.4} ms", t.elapsed().as_secs_f64() * 1000.0 / 100.0);
+    }
+
     use super::{variants_to_evict, MAX_TERRAIN_VARIANTS};
 
     #[test]

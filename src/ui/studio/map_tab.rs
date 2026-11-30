@@ -19,6 +19,7 @@
 //! The Minimap dock draws the whole map with the view frame (`Canvas::mini`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, ComboBox, CornerRadius, FontId, PointerButton, RichText, ScrollArea, Sense, TextStyle, Ui};
 use egui_phosphor::regular as ic;
@@ -161,6 +162,11 @@ pub struct Canvas {
     terrain_patch: Vec<(u32, u32)>,
     terrain_stroke: bool,
     terrain_full: bool,
+    /// The map serial the terrain textures were last checked against. A change outside a stroke (a fill, a cut,
+    /// an undo, a paste, a build's install) patches its cells as a stroke does; the full rebuild (roads, water,
+    /// weather) waits in `terrain_settle` until no such change came for `TERRAIN_SETTLE`.
+    terrain_serial: u64,
+    terrain_settle: Option<Instant>,
     /// The move in progress, or the one applied and not compiled yet.
     pub moving: Option<Move>,
     /// The tool the bar picked.
@@ -265,6 +271,8 @@ impl Default for Canvas {
             terrain_patch: Vec::new(),
             terrain_stroke: false,
             terrain_full: false,
+            terrain_serial: 0,
+            terrain_settle: None,
             moving: None,
             tool: Tool::Select,
             brush: 1,
@@ -1699,6 +1707,9 @@ fn site_has(site: &Site, (x, y): (i32, i32)) -> bool {
     }
 }
 
+/// How long the terrain's cells must stay unchanged outside a stroke before its full rebuild (roads, water, weather).
+const TERRAIN_SETTLE: Duration = Duration::from_millis(250);
+
 /// Draws the shown map into the Map tab's rectangle: the terrain and the objects, the overlays
 /// (Footprints, Grid, the Passable grid, the Patrols, the Fog, the reach hatching, the diagnostics'
 /// outlines), the selection, the move's ghost, the paste ghost and the hovered cell. Runs after the
@@ -1708,11 +1719,38 @@ pub fn draw(canvas: &mut Canvas, maps: &MapView, pkg: Option<&Package>, selectio
     // The terrain textures follow the paint stroke: the changed cells are patched on each frame, and the stroke's
     // end makes them in full once (the road bake and the rest wait for it).
     if let Some(layer) = art.and_then(|a| a.terrain_layer()) {
+        let codes = &good.compiled.scenario.terrain;
         let (w, h) = (good.compiled.scenario.width(), good.compiled.scenario.height());
         if canvas.terrain_full {
             layer.invalidate_cells();
-        } else if !canvas.terrain_patch.is_empty() {
-            layer.patch_codes(&good.compiled.scenario.terrain, (w, h), &canvas.terrain_patch);
+            canvas.terrain_settle = None;
+        } else if canvas.terrain_serial != good.serial || !canvas.terrain_patch.is_empty() {
+            // Every change of the codes moves the serial (a repaint, an install), so the cells that differ from the
+            // textures' cache are the changed ones, whatever made them.
+            canvas.terrain_serial = good.serial;
+            match layer.changed_cells(codes, (w, h)) {
+                Some(cells) if cells.len() * 4 > (w * h) as usize => {
+                    layer.invalidate_cells();
+                    canvas.terrain_settle = None;
+                }
+                Some(cells) if !cells.is_empty() => {
+                    layer.patch_codes(codes, (w, h), &cells);
+                    if !canvas.terrain_stroke {
+                        canvas.terrain_settle = Some(Instant::now());
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The deferred full rebuild: a stroke's end makes it at once (`terrain_full`); other changes wait for a quiet
+        // spell, so a held undo or a run of fills does not rebuild on every step.
+        if let Some(at) = canvas.terrain_settle {
+            if canvas.terrain_stroke {
+                canvas.terrain_settle = None;
+            } else if at.elapsed() >= TERRAIN_SETTLE {
+                layer.invalidate_cells();
+                canvas.terrain_settle = None;
+            }
         }
     }
     canvas.terrain_full = false;
@@ -1728,7 +1766,7 @@ pub fn draw(canvas: &mut Canvas, maps: &MapView, pkg: Option<&Package>, selectio
     scissor(Some(cam.view));
     let set = maps.map.as_ref().and_then(|m| canvas.layer_sets.get(m)).cloned().unwrap_or_default();
     let shown = [set.visible("terrain"), set.visible("objects"), set.visible("buildings"), set.visible("armies")];
-    draw_map_layers(&good.compiled.scenario, good.serial, art, cam, tex.as_ref(), shown, &mut canvas.draw_list);
+    draw_map_layers(&good.compiled.scenario, good.items, art, cam, tex.as_ref(), shown, &mut canvas.draw_list);
     let (w, h) = (good.compiled.scenario.width(), good.compiled.scenario.height());
     if canvas.footprints {
         for (x, y) in footprint_cells_of(&good.compiled) {
