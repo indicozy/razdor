@@ -87,7 +87,8 @@ class Dataset:
     def outcome(self, name):
         """A score's outcome for the side to move: 1 a win, −1 a loss, 0 none (cut, or no label)."""
         v = self.label(name)
-        return np.where(v >= self.win // 2, 1, np.where(v <= -self.win // 2, -1, 0))
+        o = np.where(v >= self.win // 2, 1, np.where(v <= -self.win // 2, -1, 0))
+        return np.where(v == self.no_label, 0, o)
 
 
 def stats(folder, split):
