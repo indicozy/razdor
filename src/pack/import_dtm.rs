@@ -7,7 +7,7 @@
 //! What this slice converts: the terrain picture, the start date, the relations, the hero
 //! (typed fields from the first offered preset, the rest raw in `ext.dtm`), the title and
 //! description (text keys), the objects (typed `kind` and `cell`, `sprite` only when it
-//! differs from the kind's default; an unknown class is dropped), the points (typed `cell`,
+//! differs from the kind's default; an unknown class is kept raw in `object.ext.dtm`), the points (typed `cell`,
 //! `radius` and `active`, the rest raw in `point.ext.dtm`), the events (raw in
 //! `events.dtm.toml`, texts as text keys), and the victory (typed when the scenario's victory
 //! event is exactly what compile would generate; `kind = "dtm"` otherwise). Everything else
@@ -165,10 +165,10 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
         let _ = i;
     }
 
-    // The dropped sections.
+    // The kept-raw sections: an object whose `class` no object kind carries.
     for (i, o) in s.objects.iter().enumerate() {
         if object_kind(o.class).is_none() {
-            gaps.push(gap("dropped", format!("objects[{i}]"), format!("cell ({}, {}), class {}: no object kind carries it", o.x, o.y, o.class)));
+            gaps.push(gap("raw", format!("objects[{i}]"), format!("kept raw, not editable yet: class {}, cell ({}, {}), sprite {}", o.class, o.x, o.y, o.sprite)));
         }
     }
     gaps.append(&mut building_gaps);
@@ -298,7 +298,7 @@ fn armies(s: &Scenario) -> Result<(String, String, Option<String>, Vec<Gap>), St
             // army is kept and the leader travels raw — the raw named_character byte is kept
             // with it, exactly like the "leader byte disagrees" case.
             let typed_ok = match entry {
-                Some(e) => e.unit == a.leader_unit && unit_alias(a.leader_unit).is_some() && a.leader_level != 255,
+                Some(e) => e.unit == a.leader_unit && e.name == a.leader_name && unit_alias(a.leader_unit).is_some() && a.leader_level != 255,
                 None => false,
             };
             if !typed_ok {
@@ -451,13 +451,7 @@ fn armies(s: &Scenario) -> Result<(String, String, Option<String>, Vec<Gap>), St
         // A no-leader army derives its leader fields from the first troop at compile time;
         // differing bytes travel raw (leader byte mismatches keep the army, raw).
         if leader.is_none() {
-            let (first_unit, first_level) = match troops.first() {
-                Some(&(unit, level, _)) => (unit, level),
-                None => match a.troops.iter().find(|t| !t.is_empty()) {
-                    Some(t) => (t.unit, t.level),
-                    None => (0, 0),
-                },
-            };
+            let (first_unit, first_level) = troops.first().map(|&(unit, level, _)| (unit, level)).unwrap_or((0, 0));
             if !leader_raw_pushed {
                 if a.leader_unit != first_unit {
                     push_raw("leader_unit", write::int(a.leader_unit as i64));
@@ -588,32 +582,34 @@ fn buildings(s: &Scenario) -> Result<(String, String, Vec<Gap>), String> {
             4 => "enemy",
             _ => return Err(format!("building `{id}` (cell {}, {}): faction {} is unknown: use 1..=4 (player, ally, neighbour, enemy)", b.x, b.y, b.faction)),
         };
-        // Typed garrison: non-empty slots, in order.
+        // Typed garrison: non-empty slots, in order. A slot with a unit the dt: table
+        // cannot name travels raw (the whole array), it is not an error.
+        let mut garrison_no_alias = false;
         let mut garrison: Vec<(u8, u8, u8)> = Vec::new();
         for t in b.garrison.iter().filter(|t| !t.is_empty()) {
-            let alias = unit_alias(t.unit).ok_or_else(|| format!("building `{id}`: garrison unit {0} has no alias in the dt: table: a unit id is not in it", t.unit))?;
-            let _ = alias;
+            if unit_alias(t.unit).is_none() { garrison_no_alias = true; }
             garrison.push((t.unit, t.level, t.count));
         }
-        // Typed recruit: non-empty slots, in order.
+        // Typed recruit: non-empty slots, in order (same raw fallback).
+        let mut recruit_no_alias = false;
         let mut recruit: Vec<(u8, u8, u8)> = Vec::new();
         for slot in b.barracks.iter().filter(|slot| slot.unit != 0 || slot.start_count != 0 || slot.max_count != 0) {
-            let alias = unit_alias(slot.unit).ok_or_else(|| format!("building `{id}`: recruit unit {0} has no alias in the dt: table: a unit id is not in it", slot.unit))?;
-            let _ = alias;
+            if unit_alias(slot.unit).is_none() { recruit_no_alias = true; }
             recruit.push((slot.unit, slot.start_count, slot.max_count));
         }
-        // Raw full arrays when the slots are not contiguous from slot 0: the typed lists
-        // keep only the non-empty slots, losing positions, so the whole array travels raw.
+        // Raw full arrays when the slots are not contiguous from slot 0 or a unit has no
+        // alias: the typed lists keep only the non-empty slots, losing positions and names,
+        // so the whole array travels raw.
         let slot_indices = |filled: Vec<usize>| -> bool { filled.iter().enumerate().all(|(i, &s)| s == i) };
         let garrison_filled: Vec<usize> = b.garrison.iter().enumerate().filter(|(_, t)| !t.is_empty()).map(|(i, _)| i).collect();
-        let garrison_raw = if !garrison_filled.is_empty() && !slot_indices(garrison_filled) {
+        let garrison_raw = if !garrison_filled.is_empty() && (!slot_indices(garrison_filled) || garrison_no_alias) {
             let arr = b.garrison.iter().map(|t| format!("{{ unit = {}, level = {}, count = {} }}", t.unit, t.level, t.count)).collect::<Vec<_>>().join(", ");
             Some(format!("[{arr}]"))
         } else {
             None
         };
         let recruit_filled: Vec<usize> = b.barracks.iter().enumerate().filter(|(_, slot)| slot.unit != 0 || slot.start_count != 0 || slot.max_count != 0).map(|(i, _)| i).collect();
-        let barracks_raw = if !recruit_filled.is_empty() && !slot_indices(recruit_filled) {
+        let barracks_raw = if !recruit_filled.is_empty() && (!slot_indices(recruit_filled) || recruit_no_alias) {
             let arr = b.barracks.iter().map(|slot| format!("{{ unit = {}, start_count = {}, max_count = {} }}", slot.unit, slot.start_count, slot.max_count)).collect::<Vec<_>>().join(", ");
             Some(format!("[{arr}]"))
         } else {
@@ -627,6 +623,8 @@ fn buildings(s: &Scenario) -> Result<(String, String, Vec<Gap>), String> {
             raw_entries.push((name.to_string(), value));
             raw_names.push(name);
         };
+        let garrison_raw_present = garrison_raw.is_some();
+        let barracks_raw_present = barracks_raw.is_some();
         if let Some(value) = garrison_raw {
             push_raw("garrison", value);
         }
@@ -664,7 +662,8 @@ fn buildings(s: &Scenario) -> Result<(String, String, Vec<Gap>), String> {
         if b.linked_building != 0 {
             push_raw("linked_building", write::int(b.linked_building as i64));
         }
-        let has_barracks_default = u8::from(!recruit.is_empty());
+        let recruit_emitted = !barracks_raw_present && !recruit.is_empty();
+        let has_barracks_default = u8::from(recruit_emitted);
         if b.has_barracks != has_barracks_default {
             push_raw("has_barracks", write::int(b.has_barracks as i64));
         }
@@ -749,7 +748,9 @@ fn buildings(s: &Scenario) -> Result<(String, String, Vec<Gap>), String> {
             t.push_str(&write::line("gold_max", &write::int(b.gold_max as i64)));
             t.push('\n');
         }
-        if !garrison.is_empty() {
+        // When the raw array carries the garrison, the typed list would duplicate it (and
+        // a unit without a dt: alias cannot be written typed): keep only the raw form.
+        if !garrison.is_empty() && !garrison_raw_present {
             let mut clean: Vec<String> = Vec::new();
             for (unit, level, count) in &garrison {
                 let alias = unit_alias(*unit).expect("alias checked above");
@@ -758,7 +759,7 @@ fn buildings(s: &Scenario) -> Result<(String, String, Vec<Gap>), String> {
             t.push_str(&write::line("garrison", &format!("[{}]", clean.join(", "))));
             t.push('\n');
         }
-        if !recruit.is_empty() {
+        if !recruit.is_empty() && !barracks_raw_present {
             let mut clean: Vec<String> = Vec::new();
             for (unit, start, max) in &recruit {
                 let alias = unit_alias(*unit).expect("alias checked above");
@@ -1037,13 +1038,34 @@ fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], t
     t.push_str(&write::nested_table_header("hero.ext.dtm"));
     t.push('\n');
     let heroes = offered_presets(s, classes);
-    let heroes_text = heroes.iter().map(|p| preset_value(p)).collect::<Vec<_>>().join(", ");
+    let heroes_text = heroes.iter().map(|p| preset_value(p, None)).collect::<Vec<_>>().join(", ");
     t.push_str(&write::line("heroes", &format!("[{heroes_text}]")));
     t.push('\n');
 
+    // The presets the scenario does not offer: kept raw too, keyed by slot, so nothing is lost.
+    let unoffered: Vec<String> = s.header.heroes.iter().enumerate().filter(|(_, p)| !p.offered() && **p != crate::dt::dtm::HeroPreset::default()).map(|(i, p)| preset_value(p, Some(i as u8))).collect();
+    if !unoffered.is_empty() {
+        t.push_str(&write::line("unoffered", &format!("[{}]", unoffered.join(", "))));
+        t.push('\n');
+    }
+
     // The objects: the kind, the cell, and the sprite only when it differs from the kind's.
     for o in &s.objects {
-        let Some((kind, _, default_sprite)) = object_kind(o.class) else { continue };
+        let Some((kind, _, default_sprite)) = object_kind(o.class) else {
+            // An unknown class: kept raw — `[object.ext.dtm]` carries the class.
+            t.push('\n');
+            t.push_str("[[object]]\n");
+            t.push_str(&write::line("cell", &format!("[{}, {}]", o.x, o.y)));
+            t.push('\n');
+            t.push_str(&write::line("sprite", &write::int(o.sprite as i64)));
+            t.push('\n');
+            t.push('\n');
+            t.push_str(&write::nested_table_header("object.ext.dtm"));
+            t.push('\n');
+            t.push_str(&write::line("class", &write::int(o.class as i64)));
+            t.push('\n');
+            continue;
+        };
         t.push('\n');
         t.push_str("[[object]]\n");
         t.push_str(&write::line("kind", &write::string(kind)));
@@ -1137,13 +1159,15 @@ fn relations(m: &[[i8; 4]; 4]) -> String {
     format!("[{rows}]")
 }
 
-/// One preset as an inline table: every field, the integers the engine holds.
-fn preset_value(p: &crate::dt::dtm::HeroPreset) -> String {
+/// One preset as an inline table: every field, the integers the engine holds. A slot
+/// (the header index) is added when the preset is not offered.
+fn preset_value(p: &crate::dt::dtm::HeroPreset, slot: Option<u8>) -> String {
     let troops = p.troops.iter().map(|t| format!("{{ unit = {}, level = {}, count = {} }}", t.unit, t.level, t.count)).collect::<Vec<_>>().join(", ");
     let artifacts = p.artifacts.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
     let spells = p.spells.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
+    let slot_text = slot.map(|k| format!("slot = {k}, ")).unwrap_or_default();
     format!(
-        "{{ unknown_0 = {}, unknown_4 = {}, gold = {}, mana = {}, start_building = {}, unknown_17 = [{}], troops = [{}], x = {}, y = {}, artifacts = [{}], spells = [{}] }}",
+        "{{ {slot_text}unknown_0 = {}, unknown_4 = {}, gold = {}, mana = {}, start_building = {}, unknown_17 = [{}], troops = [{}], x = {}, y = {}, artifacts = [{}], spells = [{}] }}",
         p.unknown_0, p.unknown_4, p.gold, p.mana, p.start_building, p.unknown_17.iter().map(u8::to_string).collect::<Vec<_>>().join(", "), troops, p.x, p.y, artifacts, spells
     )
 }
@@ -1610,6 +1634,25 @@ mod tests {
     }
 
     #[test]
+    fn an_unoffered_preset_with_non_default_fields_round_trips_exactly() {
+        let mut scenario = demo_scenario();
+        scenario.header.heroes[1] = crate::dt::dtm::HeroPreset { gold: 111, mana: 7, start_building: 3, unknown_17: [1, 2], artifacts: [2, 0, 0], spells: [5, 0, 0, 0, 0, 0], unknown_0: 9, ..Default::default() };
+        scenario.header.heroes[1].troops[0] = crate::dt::dtm::Troop { unit: 22, level: 1, count: 2 };
+        let imported = super::import(&scenario, "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        assert!(map.contains("unoffered"), "{map}");
+        assert!(map.contains("slot = 1"), "{map}");
+        let pkg = crate::pack::load::Package::parse(imported.files.clone()).0;
+        let report = check::check(&pkg);
+        assert!(!report.has_errors(), "{}", report.to_text());
+        let c = compile_demo(&pkg).unwrap_or_else(|r| panic!("{}", r.to_text()));
+        let skip = ["scenario_picture", "events[2].custom_picture"];
+        let diff = diff(&scenario, &c.scenario, &skip);
+        assert!(diff.is_empty(), "the round trip differs: {diff:?}");
+        assert_eq!(c.scenario.header.heroes[1], scenario.header.heroes[1]);
+    }
+
+    #[test]
     fn the_import_is_deterministic() {
         let scenario = demo_scenario();
         let a = super::import(&scenario, "demo", "demo.DTm").expect("import");
@@ -1653,15 +1696,16 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_object_class_is_dropped_with_a_gap() {
+    fn an_unknown_object_class_is_kept_raw_with_a_gap() {
         let mut scenario = demo_scenario();
         scenario.objects.push(crate::dt::dtm::MapObject { x: 44, y: 44, sprite: 1, class: 99 });
         let imported = super::import(&scenario, "demo", "demo.DTm").expect("import");
-        let drops: Vec<&Gap> = imported.gaps.iter().filter(|g| g.kind == "dropped" && g.path == "objects[6]").collect();
-        assert_eq!(drops.len(), 1, "{:?}", imports_gaps_kinds(&imported));
-        assert!(drops[0].note.contains("(44, 44)") && drops[0].note.contains("class 99"), "{}", drops[0].note);
+        let raws: Vec<&Gap> = imported.gaps.iter().filter(|g| g.kind == "raw" && g.path == "objects[6]").collect();
+        assert_eq!(raws.len(), 1, "{:?}", imports_gaps_kinds(&imported));
+        assert!(raws[0].note.contains("(44, 44)") && raws[0].note.contains("class 99"), "{}", raws[0].note);
         let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
-        assert_eq!(map.matches("[[object]]").count(), 6, "{map}");
+        assert_eq!(map.matches("[[object]]").count(), 7, "{map}");
+        assert!(map.contains("class = 99"), "{map}");
     }
 
     #[test]

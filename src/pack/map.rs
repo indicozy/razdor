@@ -76,12 +76,19 @@ fn first_level() -> u8 {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectSpec {
-    /// `hills`, `mountains`, `stones`, `trees`, `dead_trees` or `thicket`.
-    pub kind: String,
+    /// `hills`, `mountains`, `stones`, `trees`, `dead_trees` or `thicket`. Left out when the
+    /// object is raw (`ext.dtm`): then only the raw class is known.
+    #[serde(default)]
+    pub kind: Option<String>,
     pub cell: [u32; 2],
-    /// The editor's sprite id; the default for the kind when left out.
+    /// The editor's sprite id; the default for the kind when left out. Required for a raw
+    /// object.
     #[serde(default)]
     pub sprite: Option<u8>,
+    /// Raw facts that the format cannot hold yet (an `ext.dtm` table written by the importer):
+    /// the object's class in the dt (`class`).
+    #[serde(default)]
+    pub ext: Option<toml::Table>,
 }
 
 /// A building: a town, a village, a castle, a bridge ….

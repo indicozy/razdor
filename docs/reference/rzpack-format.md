@@ -532,7 +532,9 @@ from 200 in `items/` order (`src/pack/compile.rs`). The base game's units end at
 altar, dungeon_entrance, ruins, stone_bridge, wooden_bridge, obelisk. Each has a default footprint
 (see Footprints); `size` in a `[[building]]` overrides it.
 **Object kinds:** hills (class 1, sprite 10), mountains (5, 10), stones (8, 10), trees (9, 0),
-dead_trees (10, 108), thicket (11, 0, impassable); `sprite` overrides the sprite.
+dead_trees (10, 108), thicket (11, 0, impassable); `sprite` overrides the sprite. An object whose
+class no object kind carries is kept **raw**: no `kind`, a `cell`, a `sprite` (the raw class has no
+default), and `[object.ext.dtm]` with exactly one key, `class` (0 to 255) — the original's class byte.
 
 **Compiling.** The map compiles to a `.DTm` scenario in memory (`pack::compile`): the header
 (size, start date, the hero presets of the offered classes, relations), the terrain, objects,

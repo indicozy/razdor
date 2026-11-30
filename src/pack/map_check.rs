@@ -46,6 +46,16 @@ fn ground(s: Surface) -> Ground {
     }
 }
 
+/// A hand-authored map fixes a rule violation; an imported map holds the original game's facts
+/// (a tree on water, an empty army, a recruit over its max), so those rules become warnings.
+fn err_or_warn(r: &mut Report, imported: bool, file: &str, line: Option<u32>, message: String, hint: &str) {
+    if imported {
+        r.warning_hint(file, line, message, hint);
+    } else {
+        r.error_hint(file, line, message, hint);
+    }
+}
+
 /// The line of a `[table]` header (`[terrain_palette]`), or of the first `key =` line.
 fn table_line(text: &str, table: &str) -> Option<u32> {
     text.lines().position(|l| l.trim() == format!("[{table}]")).map(|i| i as u32 + 1)
@@ -85,6 +95,13 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     let at = |span: usize| Some(line_of(text, span));
     let units = compile::unit_ids(pkg);
     let png_path = format!("maps/{}/terrain.png", entry.id);
+    // A package that came from the importer holds the original game's facts: its rules that a
+    // hand-authored map is expected to fix are warnings, not errors.
+    let imported = entry.events.is_some()
+        || m.ext.is_some()
+        || m.hero.ext.is_some()
+        || m.point.iter().any(|p| p.get_ref().ext.is_some())
+        || m.building.iter().any(|b| b.get_ref().ext.is_some());
 
     // The terrain and its palette.
     let palette = match Palette::with_overrides(&m.terrain_palette) {
@@ -136,7 +153,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     if !bad_cell(r, "the hero's start", &m.hero.cell, text.find("[hero]").unwrap_or(0)) {
         if let Some(s) = at_cell(&m.hero.cell) {
             if ground(s) != Ground::Land {
-                r.error_hint(file, hero_line, format!("the hero starts on {} (no walking there)", terrain::surface_name(s)), "start him on land");
+                err_or_warn(r, imported, file, hero_line, format!("the hero starts on {} (no walking there)", terrain::surface_name(s)), "start him on land");
             }
         }
     }
@@ -157,15 +174,36 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     for o in &m.object {
         let span = o.span().start;
         let o: &ObjectSpec = o.get_ref();
-        if !OBJECT_KINDS.iter().any(|k| k.0 == o.kind) {
-            r.error_hint(file, at(span), format!("object kind `{}` is unknown", o.kind), format!("use one of: {}", OBJECT_KINDS.map(|k| k.0).join(", ")));
-            continue;
+        if let Some(kind) = &o.kind {
+            if !OBJECT_KINDS.iter().any(|k| k.0 == kind) {
+                r.error_hint(file, at(span), format!("object kind `{kind}` is unknown"), format!("use one of: {}", OBJECT_KINDS.map(|k| k.0).join(", ")));
+                continue;
+            }
+            if o.ext.is_some() {
+                r.error_hint(file, at(span), "object.ext.dtm is only for a raw object", "drop the ext.dtm table (or write the object raw)");
+                continue;
+            }
+        } else {
+            // A raw object: only `ext.dtm` (class) and the sprite, no typed kind.
+            let class_ok = o.ext.as_ref()
+                .and_then(|e| e.get("dtm"))
+                .and_then(|t| t.as_table())
+                .filter(|t| t.len() == 1 && t.contains_key("class"))
+                .and_then(|t| t.get("class"))
+                .and_then(|v| v.as_integer())
+                .is_some_and(|n| (0..=255).contains(&n));
+            if !class_ok {
+                r.error_hint(file, at(span), "a raw object needs `object.ext.dtm` with `class` (0..255)", "an object kept raw writes class = <n> under object.ext.dtm.dtm");
+            }
+            if o.sprite.is_none() {
+                r.error_hint(file, at(span), "a raw object needs a sprite", "write `sprite = <n>` — the dt's picture id");
+            }
         }
         if bad_cell(r, "an object", &o.cell, span) {
             continue;
         }
         if at_cell(&o.cell).is_some_and(|s| ground(s) == Ground::Water) {
-            r.error_hint(file, at(span), format!("an object on water at ({}, {})", o.cell[0], o.cell[1]), "trees and hills stand on land: move it");
+            err_or_warn(r, imported, file, at(span), format!("an object on water at ({}, {})", o.cell[0], o.cell[1]), "trees and hills stand on land: move it");
         }
     }
 
@@ -208,20 +246,18 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
                 }
                 if let Some(other) = covered.insert(t, &b.id) {
                     if other != b.id {
-                        r.error_hint(file, at(span), format!("building `{}` overlaps building `{other}` at ({}, {})", b.id, t.0, t.1), "one building per cell: move one of them or make it smaller");
+                        err_or_warn(r, imported, file, at(span), format!("building `{}` overlaps building `{other}` at ({}, {})", b.id, t.0, t.1), "one building per cell: move one of them or make it smaller");
                     }
                 }
             }
         }
         let bridge = matches!(b.kind.as_str(), "stone_bridge" | "wooden_bridge");
         match at_cell(&b.cell).map(ground) {
-            Some(Ground::Water) if !bridge => r.error_hint(
-                file,
-                at(span),
-                format!("building `{}` stands on water", b.id),
+            Some(Ground::Water) if !bridge => err_or_warn(
+                r, imported, file, at(span), format!("building `{}` stands on water", b.id),
                 "only bridges stand on water: move the building onto land",
             ),
-            Some(Ground::Blocked) => r.error_hint(file, at(span), format!("building `{}` stands on blocked ground", b.id), "a building needs ground a walker can stand on"),
+            Some(Ground::Blocked) => err_or_warn(r, imported, file, at(span), format!("building `{}` stands on blocked ground", b.id), "a building needs ground a walker can stand on"),
             _ => {}
         }
         check_troops(&b.garrison, &units, file, at(span), &format!("building `{}`", b.id), r);
@@ -233,7 +269,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
                 r.error_hint(file, at(span), format!("building `{}`: recruit: {e}", b.id), "name a dt: unit or a unit of this package");
             }
             if rec.start > rec.max {
-                r.error_hint(file, at(span), format!("building `{}`: recruit `{}` starts with {} and holds {} at most", b.id, rec.unit, rec.start, rec.max), "the stock at the start is at most the maximum");
+                err_or_warn(r, imported, file, at(span), format!("building `{}`: recruit `{}` starts with {} and holds {} at most", b.id, rec.unit, rec.start, rec.max), "the stock at the start is at most the maximum");
             }
         }
     }
@@ -242,7 +278,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     // is drawn over the building; the armies and the lanterns are checked with their own).
     let covering = |c: &[u32; 2]| covered.get(&(c[0] as i32, c[1] as i32)).copied();
     if let Some(b) = covering(&m.hero.cell) {
-        r.error_hint(file, table_line(text, "hero"), format!("the hero starts inside building `{b}`'s footprint"), "start him on a cell no building covers");
+        err_or_warn(r, imported, file, table_line(text, "hero"), format!("the hero starts inside building `{b}`'s footprint"), "start him on a cell no building covers");
     }
     for o in &m.object {
         let span = o.span().start;
@@ -271,7 +307,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
             r.error_hint(file, at(span), format!("army `{}`: faction `{}` is unknown", a.id, a.faction), "use player, ally, neighbour or enemy");
         }
         if faction == Some(1) {
-            r.error_hint(file, at(span), format!("army `{}` is the player's", a.id), "the hero is the player's army: a player army is not a map army");
+            err_or_warn(r, imported, file, at(span), format!("army `{}` is the player's", a.id), "the hero is the player's army: a player army is not a map army");
         }
         if !ARMY_MODELS.iter().any(|m| m.0 == a.model) {
             r.error_hint(file, at(span), format!("army `{}`: model `{}` is unknown", a.id, a.model), format!("use one of: {}", ARMY_MODELS.map(|m| m.0).join(", ")));
@@ -281,7 +317,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
             r.error_hint(file, at(span), format!("army `{}`: ship `{ship}` is unknown", a.id), "use none, hero, pirate or merchant");
         }
         if a.troops.is_empty() {
-            r.error_hint(file, at(span), format!("army `{}` has no troops", a.id), "give it one to six troop slots");
+            err_or_warn(r, imported, file, at(span), format!("army `{}` has no troops", a.id), "give it one to six troop slots");
         }
         check_troops(&a.troops, &units, file, at(span), &format!("army `{}`", a.id), r);
         if let Some(l) = &a.leader {
@@ -297,21 +333,19 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
             continue;
         }
         if let Some(b) = covering(&a.cell) {
-            r.error_hint(file, at(span), format!("army `{}` stands inside building `{b}`'s footprint", a.id), "move it onto a cell no building covers");
+            err_or_warn(r, imported, file, at(span), format!("army `{}` stands inside building `{b}`'s footprint", a.id), "move it onto a cell no building covers");
         }
         let (ax, ay) = (a.cell[0] as i32, a.cell[1] as i32);
         let near_building = (-1..=1).any(|dx| (-1..=1).any(|dy| covered.contains_key(&(ax + dx, ay + dy))));
         sites.push((a.id.as_str(), at(span), near_building));
         let ships = ship != "none";
         match at_cell(&a.cell).map(ground) {
-            Some(Ground::Water) if !ships => r.error_hint(
-                file,
-                at(span),
-                format!("army `{}` stands on water without a ship", a.id),
+            Some(Ground::Water) if !ships => err_or_warn(
+                r, imported, file, at(span), format!("army `{}` stands on water without a ship", a.id),
                 "set ship = \"pirate\" (or hero, merchant), or move it onto land",
             ),
-            Some(g) if ships && g != Ground::Water => r.error_hint(file, at(span), format!("army `{}` has a ship but stands on land", a.id), "a ship sails water: move it or drop the ship"),
-            Some(Ground::Blocked) => r.error_hint(file, at(span), format!("army `{}` stands on blocked ground", a.id), "move it onto ground a walker can stand on"),
+            Some(g) if ships && g != Ground::Water => err_or_warn(r, imported, file, at(span), format!("army `{}` has a ship but stands on land", a.id), "a ship sails water: move it or drop the ship"),
+            Some(Ground::Blocked) => err_or_warn(r, imported, file, at(span), format!("army `{}` stands on blocked ground", a.id), "move it onto ground a walker can stand on"),
             _ => {}
         }
     }
@@ -324,13 +358,13 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
         let span = p.span().start;
         let p = p.get_ref();
         if p.radius > MAX_RADIUS {
-            r.error_hint(file, at(span), format!("a lantern's radius is {} cells: 24 at most", p.radius), "use a radius from 0 to 24");
+            err_or_warn(r, imported, file, at(span), format!("a lantern's radius is {} cells: 24 at most", p.radius), "use a radius from 0 to 24");
         }
         if bad_cell(r, "a lantern", &p.cell, span) {
             continue;
         }
         if let Some(b) = covering(&p.cell) {
-            r.error_hint(file, at(span), format!("a lantern stands inside building `{b}`'s footprint"), "move it onto a cell no building covers");
+            err_or_warn(r, imported, file, at(span), format!("a lantern stands inside building `{b}`'s footprint"), "move it onto a cell no building covers");
         }
     }
 
@@ -361,7 +395,7 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
             None => r.error_hint(file, vline, format!("victory: no building `{building}`"), "name a building's id from [[building]]"),
             Some(&i) => {
                 if m.building[i].get_ref().faction == "player" {
-                    r.error_hint(file, vline, format!("capture: `{building}` is the player's from the start"), "a building the player holds at the start is already won: choose another or change its faction");
+                    err_or_warn(r, imported, file, vline, format!("capture: `{building}` is the player's from the start"), "a building the player holds at the start is already won: choose another or change its faction");
                 }
             }
         },

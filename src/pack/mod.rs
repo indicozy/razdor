@@ -11,6 +11,8 @@ pub mod diag;
 pub mod dtm_events;
 pub mod files;
 pub mod import_dtm;
+#[cfg(test)]
+pub mod import_corpus;
 pub mod load;
 pub mod manifest;
 pub mod map;

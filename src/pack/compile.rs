@@ -614,6 +614,19 @@ fn apply_ext(file: &str, m: &MapFile, header: &mut Header, campaign_name: &mut S
                             header.heroes[k] = ext_hero_preset(file, &format!("heroes[{i}]"), &arr[i])?;
                         }
                     }
+                    "unoffered" => {
+                        let arr = value.as_array().ok_or_else(|| one_error(format!("{file}: hero ext.dtm field `unoffered` is not an array")))?;
+                        for (i, entry) in arr.iter().enumerate() {
+                            let table = entry.as_table().ok_or_else(|| one_error(format!("{file}: hero ext.dtm field `unoffered[{i}]` is not a table")))?;
+                            let slot = ext_int(file, &format!("unoffered[{i}].slot"), table.get("slot").ok_or_else(|| one_error(format!("{file}: hero ext.dtm field `unoffered[{i}]` is missing `slot`")))?, 0, 2)? as usize;
+                            if m.hero.classes.iter().any(|c| CLASSES.iter().position(|x| x == c) == Some(slot)) {
+                                return Err(one_error(format!("{file}: hero ext.dtm field `unoffered[{i}]`: slot {slot} is offered")));
+                            }
+                            let mut stripped = table.clone();
+                            stripped.remove("slot");
+                            header.heroes[slot] = ext_hero_preset(file, &format!("unoffered[{i}]"), &toml::Value::Table(stripped))?;
+                        }
+                    }
                     other => return Err(one_error(format!("{file}: unknown hero ext.dtm field `{other}`"))),
                 }
             }
@@ -880,8 +893,26 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
     let mut objects: Vec<MapObject> = Vec::new();
     for o in &m.object {
         let o = o.get_ref();
-        let (_, class, sprite) = *OBJECT_KINDS.iter().find(|k| k.0 == o.kind).ok_or_else(|| one_error(format!("{file}: object kind `{}`", o.kind)))?;
-        objects.push(MapObject { x: o.cell[0] as u16, y: o.cell[1] as u16, sprite: o.sprite.unwrap_or(sprite), class });
+        let (class, default_sprite) = match &o.kind {
+            Some(kind) => {
+                let (_, class, sprite) = *OBJECT_KINDS.iter().find(|k| k.0 == kind).ok_or_else(|| one_error(format!("{file}: object kind `{kind}`")))?;
+                (class, Some(sprite))
+            }
+            None => {
+                // A raw object: only the dt class travels, in `object.ext.dtm`.
+                let ext = o.ext.as_ref().ok_or_else(|| one_error(format!("{file}: object at ({}, {}): a raw object needs `object.ext.dtm` (class)", o.cell[0], o.cell[1])))?;
+                let table = ext.get("dtm").ok_or_else(|| one_error(format!("{file}: object at ({}, {}): `object.ext.dtm` is missing its `dtm` table", o.cell[0], o.cell[1])))?;
+                let table = table.as_table().ok_or_else(|| one_error(format!("{file}: object at ({}, {}): `object.ext.dtm` is not a table", o.cell[0], o.cell[1])))?;
+                if table.len() != 1 || !table.contains_key("class") {
+                    let other = table.keys().find(|k| *k != "class").map(|k| k.as_str()).unwrap_or("?");
+                    return Err(one_error(format!("{file}: object at ({}, {}): unknown or missing ext.dtm field `{other}`", o.cell[0], o.cell[1])));
+                }
+                let class = ext_int(file, "class", table.get("class").unwrap(), 0, 255)? as u8;
+                (class, None)
+            }
+        };
+        let sprite = o.sprite.or(default_sprite).ok_or_else(|| one_error(format!("{file}: object at ({}, {}): a raw object needs a sprite", o.cell[0], o.cell[1])))?;
+        objects.push(MapObject { x: o.cell[0] as u16, y: o.cell[1] as u16, sprite, class });
     }
     objects.sort_by_key(|o| (o.y, o.x));
 
