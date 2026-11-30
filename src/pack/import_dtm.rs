@@ -1199,7 +1199,7 @@ pub fn gaps_markdown(gaps: &[Gap]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::dt::dtm::{Header, HeroPreset, Scenario};
     use crate::pack::compile::Base;
@@ -1210,7 +1210,7 @@ mod tests {
 
     /// A 50×50 scenario: varied terrain, three offered presets, every raw header field non-zero.
     #[allow(clippy::field_reassign_with_default)]
-    fn demo_scenario() -> Scenario {
+    pub(crate) fn demo_scenario() -> Scenario {
         let mut terrain = vec![0u8; 50 * 50];
         for y in 0..50 {
             for x in 0..50 {
@@ -1602,7 +1602,7 @@ mod tests {
     }
 
     /// The package of a test scenario, and the imported files.
-    fn import_demo() -> (Scenario, Package, crate::pack::import_dtm::Imported) {
+    pub(crate) fn import_demo() -> (Scenario, Package, crate::pack::import_dtm::Imported) {
         let scenario = demo_scenario();
         let imported = super::import(&scenario, "demo", "demo.DTm").expect("import");
         let pkg = Package::parse(imported.files.clone()).0;
@@ -1613,7 +1613,7 @@ mod tests {
         Some(id as usize * 10)
     }
 
-    fn compile_demo(pkg: &Package) -> Result<crate::pack::compile::Compiled, crate::pack::diag::Report> {
+    pub(crate) fn compile_demo(pkg: &Package) -> Result<crate::pack::compile::Compiled, crate::pack::diag::Report> {
         let (units, items) = {
             let c = Content::builtin();
             (c.units.clone(), c.items.clone())

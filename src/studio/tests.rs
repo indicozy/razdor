@@ -937,3 +937,285 @@ impl Drop for DirGuard {
 fn scopeguard_dir(dir: &Path) -> DirGuard {
     DirGuard(dir.to_path_buf())
 }
+
+// --- Slice 2, step 2: the Studio's edit path keeps an imported package exact ----------
+
+/// Writes an imported package into a temp folder; returns the folder, the guard, and the
+/// original files (package-relative path → bytes).
+fn write_imported(imported: &crate::pack::import_dtm::Imported) -> (PathBuf, Vec<(String, Vec<u8>)>) {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("razdor-studio-slice2-{}-{nanos}", std::process::id()));
+    let mut original = Vec::new();
+    for (path, bytes) in imported.files.iter() {
+        original.push((path.to_string(), bytes.to_vec()));
+        let full = dir.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(&full, bytes).unwrap();
+    }
+    (dir, original)
+}
+
+/// The demo package as it compiles back (the demo base of the import tests).
+fn compile_demo_package(pkg: &crate::pack::load::Package) -> crate::pack::compile::Compiled {
+    let (units, items) = {
+        let c = crate::rules::content::Content::builtin();
+        (c.units.clone(), c.items.clone())
+    };
+    let picture: &dyn Fn(u32) -> Option<usize> = &|id| Some(id as usize * 10);
+    crate::pack::compile::compile_with(pkg, &crate::pack::compile::Base { units: &units, items: &items, picture }, "en", "demo")
+        .unwrap_or_else(|r| panic!("{}", r.to_text()))
+}
+
+/// The skip list for the demo diff: the scenario picture and the event with a custom picture.
+const DEMO_SKIP: [&str; 2] = ["scenario_picture", "events[2].custom_picture"];
+
+#[test]
+fn moving_a_building_keeps_every_other_byte() {
+    let (scenario, _pkg, imported) = crate::pack::import_dtm::tests::import_demo();
+    let (dir, original) = write_imported(&imported);
+    let _guard = scopeguard_dir(&dir);
+
+    let mut ws = Workspace::open(&dir).unwrap();
+    ws.apply(Edit::SetCell {
+        at: Locator { file: "maps/demo/map.toml".into(), kind: Kind::Building, id: Some("tavern-1".into()), index: 0 },
+        cell: (46, 7),
+    }).expect("the tavern moves one cell");
+    ws.save_all().unwrap();
+
+    for (path, bytes) in &original {
+        if path == "maps/demo/map.toml" {
+            assert!(fs::read(dir.join(path)).unwrap() != *bytes, "map.toml changed by the move");
+            continue;
+        }
+        let on_disk = fs::read(dir.join(path)).unwrap();
+        assert_eq!(&on_disk, bytes, "file {path} changed after the move");
+    }
+
+    let pkg = crate::pack::load::Package::parse(crate::pack::files::Files::from_dir(&dir).unwrap()).0;
+    let c = compile_demo_package(&pkg);
+    let diff = crate::dt::dtm_dump::diff(&scenario, &c.scenario, &DEMO_SKIP);
+    for line in &diff {
+        assert!(line.starts_with("buildings[4]."), "unexpected diff line: {line}");
+    }
+    assert!(diff.iter().any(|l| l.starts_with("buildings[4].x: ")), "the tavern moved: {diff:?}");
+    assert!(!diff.iter().any(|l| l.starts_with("buildings[4].y")), "only x changed: {diff:?}");
+}
+
+#[test]
+fn painting_one_cell_keeps_every_other_byte_exact() {
+    let (scenario, _pkg, imported) = crate::pack::import_dtm::tests::import_demo();
+    let (dir, original) = write_imported(&imported);
+    let _guard = scopeguard_dir(&dir);
+
+    let original_png = original.iter().find(|(p, _)| p == "maps/demo/terrain.png").map(|(_, b)| b.clone()).unwrap();
+
+    let mut ws = Workspace::open(&dir).unwrap();
+    let i = ws.open_terrain("demo").unwrap();
+    ws.paint("demo", &[(1, 1)], 4).unwrap(); // road
+    ws.paint_end();
+    ws.save_terrain(i).unwrap();
+
+    for (path, bytes) in &original {
+        if path == "maps/demo/terrain.png" {
+            continue;
+        }
+        let on_disk = fs::read(dir.join(path)).unwrap();
+        assert_eq!(&on_disk, bytes, "file {path} changed after the paint");
+    }
+
+    let saved = fs::read(dir.join("maps/demo/terrain.png")).unwrap();
+    assert_ne!(saved, original_png, "the painting rewrote the picture");
+    let saved_terrain = crate::pack::terrain::decode(&saved, &crate::pack::terrain::Palette::default()).unwrap();
+    let original_terrain = crate::pack::terrain::decode(&original_png, &crate::pack::terrain::Palette::default()).unwrap();
+    assert_eq!(saved_terrain.cells.len(), original_terrain.cells.len());
+    let w = saved_terrain.width as usize;
+    let mut changed = Vec::new();
+    for (idx, (&code, &orig)) in saved_terrain.cells.iter().zip(original_terrain.cells.iter()).enumerate() {
+        if code != orig {
+            changed.push((idx % w, idx / w));
+        }
+    }
+    assert_eq!(changed, vec![(1, 1)], "exactly the painted cell changed");
+    assert_eq!(saved_terrain.cells[(w + 1) as usize], 4);
+
+    let pkg = crate::pack::load::Package::parse(crate::pack::files::Files::from_dir(&dir).unwrap()).0;
+    let c = compile_demo_package(&pkg);
+    let diff = crate::dt::dtm_dump::diff(&scenario, &c.scenario, &DEMO_SKIP);
+    assert_eq!(diff.len(), 1, "the compile-back diff is only the terrain line: {diff:?}");
+    assert!(diff[0].starts_with("terrain"), "{:?}", diff);
+}
+
+#[test]
+fn undoing_both_edits_restores_every_file_byte_for_byte() {
+    let (scenario, _pkg, imported) = crate::pack::import_dtm::tests::import_demo();
+    let (dir, original) = write_imported(&imported);
+    let _guard = scopeguard_dir(&dir);
+
+    let mut ws = Workspace::open(&dir).unwrap();
+    ws.apply(Edit::SetCell {
+        at: Locator { file: "maps/demo/map.toml".into(), kind: Kind::Building, id: Some("tavern-1".into()), index: 0 },
+        cell: (46, 7),
+    }).expect("the tavern moves one cell");
+    let _i = ws.open_terrain("demo").unwrap();
+    ws.paint("demo", &[(1, 1)], 4).unwrap();
+    ws.paint_end();
+    ws.save_all().unwrap();
+
+    assert_eq!(ws.undo().expect("undo paint").as_deref(), Some("paint demo terrain"), "paint is one undo step");
+    assert_eq!(ws.undo().expect("undo move").as_deref(), Some("move building tavern-1"), "the move is one undo step");
+    ws.save_all().unwrap();
+
+    for (path, bytes) in &original {
+        let on_disk = fs::read(dir.join(path)).unwrap();
+        assert_eq!(&on_disk, bytes, "file {path} is not byte-identical after the undo");
+    }
+
+    // The package still compiles and diffs against the import: no edit at all.
+    let pkg = crate::pack::load::Package::parse(crate::pack::files::Files::from_dir(&dir).unwrap()).0;
+    let c = compile_demo_package(&pkg);
+    let diff = crate::dt::dtm_dump::diff(&scenario, &c.scenario, &DEMO_SKIP);
+    assert!(diff.is_empty(), "the undone package compiles to the same scenario: {diff:?}");
+}
+
+/// The corpus check (skipped unless RAZDOR_DT_DIR and RAZDOR_COMMUNITY_DIR are set): every real
+/// map imports, opens in the Workspace, force-saves byte-identically, then moves its first
+/// building one cell to a free land cell and compiles back with only position lines in the diff.
+#[test]
+fn corpus_edit_path_keeps_every_real_map_exact() {
+    if std::env::var_os("RAZDOR_DT_DIR").is_none() || std::env::var_os("RAZDOR_COMMUNITY_DIR").is_none() {
+        eprintln!("RAZDOR_DT_DIR and RAZDOR_COMMUNITY_DIR both required: skipping the corpus edit test");
+        return;
+    }
+    let samples = crate::pack::import_corpus::discover();
+    eprintln!("corpus edit path: {} maps", samples.len());
+    let mut per_install: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut moved = 0usize;
+    let mut skipped = 0usize;
+
+    for sample in &samples {
+        let scenario = crate::dt::dtm::Scenario::load(&sample.path).unwrap();
+        let imported = crate::pack::import_dtm::import(&scenario, &sample.map_id, &sample.map_name)
+            .unwrap_or_else(|e| panic!("{}: import failed: {e}", sample.map_name));
+        let (dir, original) = write_imported(&imported);
+        let _guard = scopeguard_dir(&dir);
+
+        let mut ws = Workspace::open(&dir).unwrap();
+        for (path, _) in &original {
+            if is_text(path) {
+                let idx = ws.open_doc(path).unwrap();
+                ws.save(idx).unwrap();
+            }
+        }
+        for path in fs::read_dir(dir.join("maps")).unwrap() {
+            let path = path.unwrap().path();
+            let map_id = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.join("terrain.png").exists() {
+                let idx = ws.open_terrain(&map_id).unwrap();
+                ws.save_terrain_forced(idx).unwrap();
+            }
+        }
+
+        // Every file byte-identical after the open/save.
+        for (path, bytes) in &original {
+            let on_disk = fs::read(dir.join(path)).unwrap();
+            assert_eq!(&on_disk, bytes, "{}: file {path} changed after the studio save", sample.map_name);
+        }
+
+        // Move the first building one cell to a free land cell (if any).
+        let file = format!("maps/{}/map.toml", sample.map_id);
+        let loc = ws.spans(&file).unwrap()
+            .into_iter()
+            .find(|(l, _)| l.kind == Kind::Building)
+            .map(|(l, _)| l);
+        let Some(loc) = loc else {
+            eprintln!("{}: no buildings: byte-identical sweep ran", sample.map_name);
+            *per_install.entry(sample.install_name.clone()).or_insert(0) += 1;
+            skipped += 1;
+            drop(_guard);
+            continue;
+        };
+        let Some(b) = scenario.buildings.first().cloned() else {
+            eprintln!("{}: no scenario buildings: byte-identical sweep ran", sample.map_name);
+            *per_install.entry(sample.install_name.clone()).or_insert(0) += 1;
+            skipped += 1;
+            drop(_guard);
+            continue;
+        };
+        // The map's first [[building]] must be the scenario's first building (the import writes
+        // the file in scenario order; a dropped building would leave a gap, not a table).
+        let locator_cell = {
+            let text = ws.text_of(&file).unwrap();
+            // The locator alone cannot carry the cell; read it from the map text.
+            let table = text.parse::<toml::Table>().expect("map.toml parses");
+            let entries = table.get("building").and_then(|b| b.as_array()).unwrap();
+            let entry = entries.get(loc.index).and_then(|b| b.as_table()).unwrap();
+            let cell = entry.get("cell").and_then(|c| c.as_array()).unwrap();
+            (cell.first().unwrap().as_integer().unwrap() as i32, cell.get(1).unwrap().as_integer().unwrap() as i32)
+        };
+        assert_eq!((b.x as i32, b.y as i32), locator_cell, "{}: the first map building is the scenario's first (cell {locator_cell:?})", sample.map_name);
+
+        let (sx, sy) = (b.size_x.max(1) as i32, b.size_y.max(1) as i32);
+        let other_footprints: Vec<Vec<(i32, i32)>> = scenario.buildings.iter().skip(1).map(|ob| {
+            crate::rules::world::footprint_cells((ob.x as i32, ob.y as i32), (ob.size_x.max(1) as i32, ob.size_y.max(1) as i32)).collect()
+        }).collect();
+        let (w, h) = (scenario.header.width as i32, scenario.header.height as i32);
+        let terrain = &scenario.terrain;
+        let code_at = |x: i32, y: i32| -> u8 { terrain[(y as usize) * (w as usize) + x as usize] };
+        let is_land = |c: u8| matches!(c, 4..=8 | 10..=14);
+
+        let mut moved_to = None;
+        for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, -1)] {
+            let (ax, ay) = (b.x as i32 + dx, b.y as i32 + dy);
+            let cells: Vec<(i32, i32)> = crate::rules::world::footprint_cells((ax, ay), (sx, sy)).collect();
+            if cells.iter().any(|&(x, y)| x < 0 || y < 0 || x >= w || y >= h) {
+                continue;
+            }
+            if !cells.iter().all(|&(x, y)| is_land(code_at(x, y))) {
+                continue;
+            }
+            if other_footprints.iter().any(|f| f.iter().any(|c| cells.contains(c))) {
+                continue;
+            }
+            moved_to = Some((ax, ay));
+            break;
+        }
+        let Some((nx, ny)) = moved_to else {
+            eprintln!("{}: no free land cell for the first building: byte-identical sweep ran", sample.map_name);
+            *per_install.entry(sample.install_name.clone()).or_insert(0) += 1;
+            skipped += 1;
+            drop(_guard);
+            continue;
+        };
+
+        ws.apply(Edit::SetCell {
+            at: loc.clone(),
+            cell: (nx, ny),
+        }).expect("move the first building");
+        ws.save_all().unwrap();
+
+        let pkg = crate::pack::load::Package::parse(crate::pack::files::Files::from_dir(&dir).unwrap()).0;
+        let compiled = crate::pack::compile::compile(&pkg, &sample.install, "en", &sample.map_id)
+            .unwrap_or_else(|r| panic!("{}: compile failed: {}", sample.map_name, r.to_text()));
+        let skip = crate::pack::import_corpus::skip_paths(&scenario);
+        let diff = crate::dt::dtm_dump::diff(&scenario, &compiled.scenario, &skip.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        let expected_idx = loc.index;
+        for line in &diff {
+            let (path, _rest) = line.split_once(": ").unwrap_or((line, ""));
+            let idx = path.strip_prefix("buildings[").and_then(|r| r.split(']').next()).unwrap_or("?");
+            let leaf = path.rsplit('.').next().unwrap_or(path);
+            assert_eq!(idx, expected_idx.to_string().as_str(), "{}: unexpected diff line: {line}", sample.map_name);
+            assert!(leaf == "x" || leaf == "y", "{}: unexpected diff line: {line}", sample.map_name);
+        }
+        assert!(!diff.is_empty(), "{}: the building moved: {diff:?}", sample.map_name);
+
+        eprintln!("corpus: {} ({}): buildings[0] ({}, {}) -> ({}, {})", sample.map_name, sample.install_name, b.x, b.y, nx, ny);
+        *per_install.entry(sample.install_name.clone()).or_insert(0) += 1;
+        moved += 1;
+        drop(_guard);
+    }
+
+    eprintln!("corpus: {moved} maps moved, {skipped} skipped (no buildings / no free cell)");
+    for (install, n) in &per_install {
+        eprintln!("corpus per install: {install}: {n} maps");
+    }
+}

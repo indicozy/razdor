@@ -9,12 +9,12 @@ use crate::dt::install::{DtInstall, MapEntry, MAP_EXTENSION};
 use crate::pack::{check, compile, import_dtm, load::Package};
 use crate::dt::dtm_dump;
 
-struct MapSample {
-    map_id: String,
-    map_name: String,
-    install_name: String,
-    path: std::path::PathBuf,
-    install: DtInstall,
+pub(crate) struct MapSample {
+    pub(crate) map_id: String,
+    pub(crate) map_name: String,
+    pub(crate) install_name: String,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) install: DtInstall,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -64,7 +64,7 @@ fn sanitise_id(stem: &str) -> Option<String> {
 
 /// Discover the maps of the base install and every community entry. The community install
 /// layout is the smoke test's: `<entry>/install` plus optional `<entry>/maps/*.DTm`.
-fn discover() -> Vec<MapSample> {
+pub(crate) fn discover() -> Vec<MapSample> {
     let dt_dir = std::env::var("RAZDOR_DT_DIR").expect("RAZDOR_DT_DIR set");
     let community = std::env::var("RAZDOR_COMMUNITY_DIR").expect("RAZDOR_COMMUNITY_DIR set");
     let mut out = Vec::new();
@@ -119,7 +119,7 @@ fn discover() -> Vec<MapSample> {
 
 /// The skip list for the diff: the scenario picture and every event's custom picture, which
 /// the package carries in neither form.
-fn skip_paths(scenario: &Scenario) -> Vec<String> {
+pub(crate) fn skip_paths(scenario: &Scenario) -> Vec<String> {
     let mut skip = vec!["scenario_picture".to_string()];
     for (i, e) in scenario.events.iter().enumerate() {
         if e.custom_picture.is_some() {

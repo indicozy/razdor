@@ -288,6 +288,18 @@ impl Workspace {
         Ok(())
     }
 
+    /// Writes a terrain to its picture even when it is clean: the file goes out byte for byte
+    /// as it was read (an unpainted picture hands out the bytes it was read with), so a
+    /// force-save is a no-op on disk. The corpus test uses it to prove the save path never
+    /// rewrites a file it should not.
+    pub fn save_terrain_forced(&mut self, idx: usize) -> Result<(), String> {
+        let t = self.terrains.get(idx).ok_or_else(|| format!("no open terrain {idx}"))?;
+        let (path, bytes) = (t.path.clone(), t.bytes());
+        self.write_package_file(&path, &bytes)?;
+        self.terrains[idx].mark_saved(bytes);
+        Ok(())
+    }
+
     pub fn any_dirty(&self) -> bool {
         self.docs.iter().any(Doc::is_dirty) || self.terrains.iter().any(TerrainDoc::is_dirty)
     }
