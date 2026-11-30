@@ -1100,6 +1100,25 @@ fn corpus_edit_path_keeps_every_real_map_exact() {
         let _guard = scopeguard_dir(&dir);
 
         let mut ws = Workspace::open(&dir).unwrap();
+
+        // Step 3: the same build the Studio runs on the imported package, with the game's own
+        // install — the package must read, the map must compile, and the map tab must have the
+        // map to draw.
+        let install = Arc::new(sample.install.clone());
+        let job = ws.job(Some(sample.map_id.clone()), "en", Some(install));
+        let built = build::run(job).expect("the build runs");
+        let done = ws.install(built);
+        let pkg = ws.package().unwrap();
+        assert!(map::map_ids(&pkg).contains(&sample.map_id), "{}: the map is listed", sample.map_name);
+        assert!(!pkg_has_errors(&ws), "{}: the package has no errors", sample.map_name);
+        let map_id = done.map.unwrap();
+        let compiled = done.compiled.expect("the map is compiled");
+        let mut view = map::MapView::default();
+        view.show(&map_id);
+        let problems = view.install(&map_id, compiled);
+        assert!(problems.is_empty(), "{}: the map compiles: {problems:?}", sample.map_name);
+        assert!(view.current().is_some(), "{}: the map is available to draw", sample.map_name);
+
         for (path, _) in &original {
             if is_text(path) {
                 let idx = ws.open_doc(path).unwrap();
@@ -1218,4 +1237,76 @@ fn corpus_edit_path_keeps_every_real_map_exact() {
     for (install, n) in &per_install {
         eprintln!("corpus per install: {install}: {n} maps");
     }
+}
+
+/// Whether the workspace's problems include an error.
+fn pkg_has_errors(ws: &Workspace) -> bool {
+    ws.problems.iter().any(|d| d.severity == Sev::Error)
+}
+
+// --- Slice 2, step 3: an imported package must build in the Studio the same way the UI does  ---
+// (`Workspace::job` → `build::run` → `install`), without the UI.
+
+#[test]
+fn an_imported_package_builds_in_the_studio() {
+    let (_scenario, _pkg, imported) = crate::pack::import_dtm::tests::import_demo();
+    let (dir, _original) = write_imported(&imported);
+    let _guard = scopeguard_dir(&dir);
+
+    let mut ws = Workspace::open(&dir).unwrap();
+    let built = build::run(ws.job(None, "en", None)).expect("the build runs");
+    ws.install(built);
+    assert!(ws.package().is_some(), "the package reads: {:?}", ws.problems);
+    assert!(!pkg_has_errors(&ws), "no errors: {:?}", ws.problems);
+
+    // The same call the map tab uses: which map shows up.
+    let pkg = ws.package().unwrap();
+    let ids = map::map_ids(&pkg);
+    assert!(ids.contains(&"demo".to_string()), "demo is listed: {ids:?}");
+    let shown = map::choose_map(&pkg, None).expect("a map is chosen");
+    assert_eq!(shown, "demo");
+
+    // The window sends the map with the game's install; with a real install the map must compile
+    // and leave the Map tab with it (the canvas's `maps.current()`).
+    if std::env::var_os(crate::dt::install::ENV_VAR).is_none() {
+        return;
+    }
+    let install = Arc::new(crate::dt::install::DtInstall::from_env().unwrap());
+    let built = build::run(ws.job(Some(shown.clone()), "en", Some(install))).expect("the build runs");
+    let done = ws.install(built);
+    assert!(!pkg_has_errors(&ws), "no errors: {:?}", ws.problems);
+    let map_id = done.map.unwrap();
+    let compiled = done.compiled.expect("a compiled map");
+    let mut view = map::MapView::default();
+    view.show(&map_id);
+    let problems = view.install(&map_id, compiled);
+    assert!(problems.is_empty(), "the map compiles: {problems:?}");
+    let good = view.current().expect("the map is available to draw");
+    assert_eq!(good.compiled.scenario.width(), 50);
+}
+
+#[test]
+fn marks_of_a_big_map_come_at_once() {
+    // An imported map has thousands of tables and hundreds of diagnostics. The marks search the
+    // lines once; a scan of the text per table and per diagnostic froze the Studio's frame (the
+    // window stopped drawing after the first build of an imported package).
+    let file = "maps/big/map.toml";
+    let mut text = String::from("[hero]\ncell = [1, 1]\n");
+    for i in 0..3000 {
+        text.push_str(&format!("\n[[building]]\nid = \"b{i}\"\nkind = \"tower\"\ncell = [{i}, 2]\n"));
+    }
+    let spans = ed::spans(file, &text).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut diags = Vec::new();
+    let mut want = Vec::new();
+    for n in (0..3000).step_by(5) {
+        let line = lines.iter().position(|l| *l == format!("id = \"b{n}\"")).unwrap() as u32 + 1;
+        diags.push(crate::pack::diag::Diagnostic { severity: Sev::Warning, file: file.into(), line: Some(line), message: format!("building b{n} is odd"), hint: None });
+        want.push(map::Selection::Building(format!("b{n}")));
+    }
+    let marks = map::marks(file, &text, &spans, &diags);
+    for sel in &want {
+        assert!(marks.iter().any(|m| &m.sel == sel), "{sel:?} is marked");
+    }
+    assert_eq!(marks.len(), want.len(), "one mark per diagnostic here");
 }

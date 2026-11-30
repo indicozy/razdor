@@ -13,7 +13,7 @@ use crate::dt::dtm::Scenario;
 use crate::dt::install::DtInstall;
 use crate::pack::compile::{self, Compiled, MapNames};
 use crate::pack::diag::{Diagnostic, Report, Severity};
-use crate::pack::load::{line_of, Package};
+use crate::pack::load::Package;
 use crate::pack::map::MapFile;
 use crate::rules::world::footprint_cells;
 use crate::studio::geometry::CellRect;
@@ -211,12 +211,29 @@ pub struct Mark {
 /// map's `map.toml`, whose text is `text`); for an overlap, the building it overlaps as well; with no
 /// line, the building or army its message names. Empty when nothing maps (the Problems list keeps it).
 pub fn targets(d: &Diagnostic, file: &str, text: &str, spans: &[(Locator, Range<usize>)]) -> Vec<Selection> {
+    targets_in(d, file, &line_starts(text), spans)
+}
+
+/// The offsets at which the lines of a text start (line 1 at 0). A line of an offset is then a
+/// binary search, not a scan of the text: a big map has thousands of tables and hundreds of
+/// diagnostics, and a scan per table and diagnostic froze the Studio's frame.
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect()
+}
+
+/// The 1-based line of byte `offset` by the `starts` of [`line_starts`] (the same as `line_of`).
+fn line_at(starts: &[usize], offset: usize) -> u32 {
+    starts.partition_point(|&s| s <= offset) as u32
+}
+
+/// [`targets`] with the text's line starts given (computed once by [`marks`]).
+fn targets_in(d: &Diagnostic, file: &str, starts: &[usize], spans: &[(Locator, Range<usize>)]) -> Vec<Selection> {
     let mut out = Vec::new();
     if d.file == file {
         if let Some(line) = d.line {
             for (loc, r) in spans {
-                let first = line_of(text, r.start);
-                let last = line_of(text, r.end.saturating_sub(1).max(r.start));
+                let first = line_at(starts, r.start);
+                let last = line_at(starts, r.end.saturating_sub(1).max(r.start));
                 if (first..=last).contains(&line) {
                     if let Some(sel) = selection_of(loc) {
                         out.push(sel);
@@ -248,8 +265,9 @@ fn quoted_after<'m>(message: &'m str, key: &str) -> Option<&'m str> {
 /// The marks of a map's file: each diagnostic of the file, with the selections it is about.
 pub fn marks(file: &str, text: &str, spans: &[(Locator, Range<usize>)], diags: &[Diagnostic]) -> Vec<Mark> {
     let mut out = Vec::new();
+    let starts = line_starts(text);
     for d in diags {
-        for sel in targets(d, file, text, spans) {
+        for sel in targets_in(d, file, &starts, spans) {
             out.push(Mark { sel, severity: d.severity, message: d.message.clone() });
         }
     }

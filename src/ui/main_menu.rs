@@ -40,6 +40,9 @@ pub enum Pick {
     Hub,
     /// The same window on its Mods tab: the last entry of the Mods link's list («Скачать моды…»).
     HubMods,
+    /// Razdor Studio (`ui::studio`).
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    Studio,
 }
 
 /// The five buttons, top to bottom, with the row of `SMText_RUS` holding their word.
@@ -1268,6 +1271,14 @@ fn corner_links(k: f32, mods: &[(String, razdor::hub::Text)], mod_choice: Option
         pick = Some(Pick::Hub);
     }
     x += measure(tr("Maps and mods"), size).width + 28.0 * k;
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    {
+        let studio = tr("Editor");
+        if link(studio, x, y, false, size) {
+            pick = Some(Pick::Studio);
+        }
+        x += measure(studio, size).width + 28.0 * k;
+    }
     // The players' Discord (the owner's wish): the invite of the site, in the browser; on phones
     // too (`open_link` hands it to the system's browser there).
     if link("Discord", x, y, false, size) {

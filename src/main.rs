@@ -298,6 +298,23 @@ async fn main() {
     if std::env::args().skip(1).any(|a| a == "--editor") {
         app.open_editor();
     }
+    // `--studio [<folder>]`: start in Razdor Studio, on the given package folder
+    // (the last-used default when none is named).
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    if let Some(result) = ui::studio::requested() {
+        match result {
+            Ok(folder) => {
+                if let Err(e) = app.open_studio(&folder) {
+                    eprintln!("--studio: {e}");
+                    std::process::exit(2);
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+    }
     ui::snapshot::stage(&mut app);
     let snapshot = ui::snapshot::target();
     let quiet = ui::snapshot::quiet();

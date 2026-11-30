@@ -19,7 +19,7 @@ mod output;
 
 use razdor::local;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use output::{play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound};
@@ -481,6 +481,35 @@ pub struct Settings {
     /// Razdor's, the owner's request: the keys the player rebound (`keymap::overrides`, the
     /// action's name and the key's), the rest on their defaults.
     pub keys: Vec<(String, String)>,
+    /// Razdor Studio's package folder opened last: the main menu's «Редактор» reopens it
+    /// (`ui::studio`); none until a package is opened. Never a failure: a folder that is gone is never opened twice.
+    pub studio_package: Option<String>,
+    /// Razdor Studio's own settings (`ui::studio`): the dock layout, the shortcuts, the recent
+    /// packages and the interface scale.
+    pub studio: StudioPrefs,
+}
+
+/// Razdor Studio's settings, kept with the game's (the owner's machine, not the package): the dock
+/// layout of the Map workspace as its JSON (keyed by the workspace, the settings' `StudioPrefs::layouts`),
+/// the shortcuts the author changed (the command's id and its binding text), the packages opened most
+/// recently first, and the interface scale in per cent (`0` is the default, 100).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StudioPrefs {
+    pub layouts: BTreeMap<String, String>,
+    pub keys: BTreeMap<String, String>,
+    pub recent: Vec<RecentPackage>,
+    pub scale: u32,
+    /// The Inspector shows each field's file key under its label («Ключи файла в подписях»).
+    pub field_keys: bool,
+}
+
+/// A package folder the studio opened: its path and when (seconds since the Unix epoch).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentPackage {
+    pub path: String,
+    pub opened: u64,
 }
 
 /// The version of the layout defaults (text size, large windows, interface scale). Bumped when
@@ -525,7 +554,7 @@ pub fn must_request(asked: Option<i32>, want: i32) -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { music_volume: 0.6, sfx_volume: 0.8, music_muted: false, sfx_muted: false, show_fps: false, touchpad: None, orientation: None, expert_ai: None, max_ai: false, max_guard: true, wide_row: None, display: Default::default(), ui_scale: 0.0, text_size: super::display::default_text_size(), large_windows: super::display::default_large_windows(), layout_version: LAYOUT_VERSION, minimap_size: None, minimap_corner: Default::default(), bottom_bar_size: Default::default(), keep_xp_on_promotion: false, keep_formation: true, hit_shake: false, battle_marks: true, army_list: false, map_tilt: false, map_first_person: false, map_horizon: false, map_globe: false, map_eyes: false, map_third_tune: super::view25::THIRD_TUNE, map_first_tune: super::view25::FIRST_TUNE, map_auto_turn: false, map_light: Default::default(), map_light_cycle: 24, map_light_hour: 18, map_steady: true, map_shadows: Default::default(), map_light_quality: None, map_mist: Default::default(), map_sprite_size: super::world_view::DEFAULT_SPRITE_SIZE, map_render_scale: 1.0, frame_cap: 0, map_twist: false, leader_caption: true, updates: Default::default(), map_zoom: 1.0, zoom_locked: false, map_extended: false, anim_speed: None, font: Default::default(), scroll_speed: None, walk_speed: None, no_sound: None, hints_off: None, pursue: None, autosave: None, impossible: None, formation_controls: Default::default(), keys: Vec::new(), map_live_water: false, map_ground_blend: true, map_natural_ground: Default::default(), map_cloud_shadows: false, map_decor: Default::default(), crt: super::crt::Strength::Off, crt_quality: None, crt_curve: false, menu_frame: Default::default(), map_weather: false, map_living: false, map_holiday: false, map_snowfall: true, holiday_asked: None, holiday_pending: false, holiday_previous: None, chronicle_summary: true, battery_saver: false, map_anim: Default::default(), map_water_rate: default_water_rate(), map_water_quality: Default::default(), record_game: true, debug_mode: false }
+        Settings { music_volume: 0.6, sfx_volume: 0.8, music_muted: false, sfx_muted: false, show_fps: false, touchpad: None, orientation: None, expert_ai: None, max_ai: false, max_guard: true, wide_row: None, display: Default::default(), ui_scale: 0.0, text_size: super::display::default_text_size(), large_windows: super::display::default_large_windows(), layout_version: LAYOUT_VERSION, minimap_size: None, minimap_corner: Default::default(), bottom_bar_size: Default::default(), keep_xp_on_promotion: false, keep_formation: true, hit_shake: false, battle_marks: true, army_list: false, map_tilt: false, map_first_person: false, map_horizon: false, map_globe: false, map_eyes: false, map_third_tune: super::view25::THIRD_TUNE, map_first_tune: super::view25::FIRST_TUNE, map_auto_turn: false, map_light: Default::default(), map_light_cycle: 24, map_light_hour: 18, map_steady: true, map_shadows: Default::default(), map_light_quality: None, map_mist: Default::default(), map_sprite_size: super::world_view::DEFAULT_SPRITE_SIZE, map_render_scale: 1.0, frame_cap: 0, map_twist: false, leader_caption: true, updates: Default::default(), map_zoom: 1.0, zoom_locked: false, map_extended: false, anim_speed: None, font: Default::default(), scroll_speed: None, walk_speed: None, no_sound: None, hints_off: None, pursue: None, autosave: None, impossible: None, formation_controls: Default::default(), keys: Vec::new(), studio_package: None, studio: StudioPrefs::default(), map_live_water: false, map_ground_blend: true, map_natural_ground: Default::default(), map_cloud_shadows: false, map_decor: Default::default(), crt: super::crt::Strength::Off, crt_quality: None, crt_curve: false, menu_frame: Default::default(), map_weather: false, map_living: false, map_holiday: false, map_snowfall: true, holiday_asked: None, holiday_pending: false, holiday_previous: None, chronicle_summary: true, battery_saver: false, map_anim: Default::default(), map_water_rate: default_water_rate(), map_water_quality: Default::default(), record_game: true, debug_mode: false }
     }
 }
 

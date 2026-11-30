@@ -116,6 +116,8 @@ pub mod weather;
 pub mod widgets;
 pub mod window_layout;
 pub mod world_view;
+#[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+pub mod studio;
 
 use razdor::local;
 use std::collections::VecDeque;
@@ -181,6 +183,9 @@ pub enum Screen {
     Watch(Box<watch::WatchView>),
     /// The map editor (`ui::editor`).
     Editor,
+    /// Razdor Studio, the package editor (`ui::studio`).
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    Studio,
     /// The custom battle setup over the main menu (`ui::custom_battle`).
     CustomSetup,
     /// A round of a custom battle.
@@ -420,6 +425,12 @@ pub struct App {
     editor: Option<Box<editor::EditorScreen>>,
     /// The notice that the editor is abandoned is up over it: shown at each opening.
     editor_notice: bool,
+    /// Razdor Studio on a package folder (`ui::studio`), while its screen is open.
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    studio: Option<Box<studio::StudioScreen>>,
+    /// Razdor Studio's start page, shown while no package folder is open.
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    studio_start: Option<Box<studio::start::StartPage>>,
     /// The game is a test play of the editor's map: leaving it returns to the editor.
     test_play: bool,
     /// The F1 key list is open over the screen.
@@ -545,6 +556,10 @@ impl App {
             play_last: ("", None),
             editor: None,
             editor_notice: false,
+            #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+            studio: None,
+            #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+            studio_start: None,
             test_play: false,
             help: false,
             help_fresh: false,
@@ -725,6 +740,79 @@ impl App {
     /// The editor's notice is read ([`editor_frame`]): the editor stays on screen.
     fn close_editor_notice(&mut self) {
         self.editor_notice = false;
+    }
+
+    /// Opens Razdor Studio on a package folder (`--studio`).
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    pub fn open_studio(&mut self, folder: &std::path::Path) -> Result<(), String> {
+        self.studio = Some(Box::new(studio::StudioScreen::open(folder)?));
+        self.studio_start = None;
+        self.screen = Screen::Studio;
+        // The package played last is the one the main menu's «Editor» opens.
+        self.audio.settings.studio_package = Some(folder.display().to_string());
+        studio::start::remember(&mut self.audio.settings.studio, folder);
+        self.audio.save_now();
+        Ok(())
+    }
+
+    /// The studio's entry from the main menu: the package played last, else the start page.
+    /// The studio's screen is set here.
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    pub fn open_studio_entry(&mut self) {
+        let recent = self.audio.settings.studio_package.clone().map(PathBuf::from);
+        match recent.filter(|p| p.join("package.toml").is_file()) {
+            Some(folder) if self.open_studio(&folder).is_ok() => {}
+            _ => self.open_studio_start(),
+        }
+    }
+
+    /// Shows Razdor Studio's start page (no package open).
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    pub fn open_studio_start(&mut self) {
+        self.studio = None;
+        if self.studio_start.is_none() {
+            // The recent packages (the ones still on disk) are the start page's list.
+            self.studio_start = Some(Box::new(studio::start::StartPage::with_recent(&self.audio.settings.studio.recent)));
+        }
+        self.screen = Screen::Studio;
+    }
+
+    /// A frame of the studio: the start page while no package folder is open, else the studio.
+    /// Leaving it goes back to the main menu.
+    #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+    fn studio_frame(&mut self) {
+        if self.studio.is_none() {
+            let action = match self.studio_start.as_mut() {
+                Some(page) => studio::start::frame(page, &self.audio.settings.studio),
+                None => studio::start::Action::Back,
+            };
+            match action {
+                studio::start::Action::None => {}
+                studio::start::Action::Back => {
+                    self.studio_start = None;
+                    self.screen = Screen::MainMenu;
+                }
+                studio::start::Action::Open(folder) => {
+                    if let Err(e) = self.open_studio(&folder) {
+                        if let Some(page) = self.studio_start.as_mut() {
+                            page.set_error(e);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let Some(studio) = self.studio.as_mut() else { return };
+        let asked = studio.frame(self.assets.dt.as_ref(), &mut self.audio.settings.studio);
+        // The studio's own settings (layouts, shortcuts, scale) are written when they changed.
+        self.audio.save_now();
+        match asked {
+            studio::Action::None => {}
+            studio::Action::Exit => {
+                self.studio = None;
+                self.screen = Screen::MainMenu;
+            }
+        }
     }
 
     /// The content custom battles are fought with: the install's, else the demo's.
@@ -1020,6 +1108,8 @@ impl App {
         match &self.screen {
             Screen::Authors(_) => Mood::Credits,
             Screen::MainMenu | Screen::Options | Screen::ScenarioSelect | Screen::TutorialOffer | Screen::ClassSelect { .. } | Screen::Editor | Screen::CustomSetup | Screen::Hub(_) => Mood::Menu,
+            #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+            Screen::Studio => Mood::Menu,
             Screen::CustomBattle(_) => Mood::Battle { garrison: false },
             Screen::Load(v) if v.back == saves::Back::Title || self.game.is_none() => Mood::Menu,
             Screen::Battle(_) => Mood::Battle { garrison: matches!(self.game.as_ref().and_then(|g| g.foe.as_ref()), Some(Foe::Garrison(_))) },
@@ -1169,6 +1259,8 @@ impl App {
                 summary::After::Victory | summary::After::Defeat => Place::End,
             },
             Screen::Editor => Place::Editor,
+            #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+            Screen::Studio => Place::Editor,
             Screen::Watch(_) => Place::Watch,
         }
     }
@@ -1330,6 +1422,8 @@ impl App {
             Screen::Summary(_) => "summary",
             Screen::Watch(_) => "watch",
             Screen::Editor => "editor",
+            #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+            Screen::Studio => "studio",
             Screen::CustomSetup => "custom battle setup",
             Screen::CustomBattle(_) => "custom battle",
             Screen::Hub(_) => "hub",
@@ -1682,6 +1776,11 @@ impl App {
             self.editor_frame();
             return;
         }
+        #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+        if matches!(self.screen, Screen::Studio) {
+            self.studio_frame();
+            return;
+        }
         // The cheat console on the map and in battle: while it is open the screen takes no keys.
         let place = self.place();
         let console_here = matches!(place, hotkeys::Place::WorldMap | hotkeys::Place::Battle) && (self.game.is_some() || self.in_custom());
@@ -1793,6 +1892,11 @@ impl App {
                 }
                 Some(main_menu::Pick::Options) => Some(Screen::Options),
                 Some(main_menu::Pick::Authors) => Some(Screen::Authors(crate::ui::clock::now())),
+                #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+                Some(main_menu::Pick::Studio) => {
+                    self.open_studio_entry();
+                    None
+                }
                 None => None,
             },
             (Screen::Authors(started), _) => main_menu::authors(*started).then_some(Screen::MainMenu),
@@ -1900,6 +2004,8 @@ impl App {
             (Screen::Summary(_), None) => Some(Screen::MainMenu),
             (Screen::Watch(view), _) => view.frame(&self.assets, crate::ui::clock::frame_dt()).map(|watch::Exit::Close| view.close()),
             (Screen::Editor, _) => None,
+            #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+            (Screen::Studio, _) => None,
             (Screen::CustomSetup, _) => {
                 let view = self.custom.get_or_insert_with(|| custom_battle::SetupView::new(&custom_content));
                 match custom_battle::frame(view, &custom_content, &self.assets, &mut self.audio.settings) {
