@@ -64,8 +64,9 @@ REMAP="$REMAP --remap-path-prefix=$PWD=razdor"
 # scripts/menu-art.env, unpacked into menu-art/ (`assets` in Cargo.toml packs that folder).
 sh scripts/fetch-menu-art.sh menu-art
 
-# The program only (`--bin razdor`, not the map translator), without gamepads (gilrs).
-BUILD="--release --no-default-features --features audio,depth-model --bin razdor"
+# The program only (`--bin razdor`, not the map translator), without gamepads (gilrs), with
+# Razdor Studio (`studio`).
+BUILD="--release --no-default-features --features audio,depth-model,studio --bin razdor"
 APK="${CARGO_TARGET_DIR:-target}/android-artifacts/release/apk/razdor.apk"
 
 # Symbols for the native crash reports (docs/specs/native-crash-reports-2026-11-28.md, Part C):
