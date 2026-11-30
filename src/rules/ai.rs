@@ -3993,7 +3993,7 @@ fn building_name(l: &Location) -> String {
 mod tests;
 
 #[cfg(test)]
-mod real_maps;
+pub(crate) mod real_maps;
 
 #[cfg(test)]
 mod bigmap_bench;

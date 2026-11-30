@@ -344,3 +344,83 @@ fn every_map_imports_and_compiles_back() {
         panic!("{} map(s) failed:\n{details}", failures.len());
     }
 }
+
+/// Step 9: every map that passes the round trip plays 30 days on the original scenario and on
+/// the compiled-back one, with the same `Content` of the install and the same hero class; the
+/// compiled one must not panic or softlock, and both must end with the same fingerprint.
+#[test]
+fn converted_maps_play_like_the_originals() {
+    if std::env::var_os("RAZDOR_DT_DIR").is_none() || std::env::var_os("RAZDOR_COMMUNITY_DIR").is_none() {
+        eprintln!("RAZDOR_DT_DIR and RAZDOR_COMMUNITY_DIR both required: skipping the corpus test");
+        return;
+    }
+    use crate::rules::ai::real_maps::play_days;
+    use crate::rules::content::Content;
+    use std::sync::Arc;
+    let samples = discover();
+    let mut mismatched: Vec<String> = Vec::new();
+    let mut play_failures: Vec<String> = Vec::new();
+    let mut played = 0;
+    let mut skipped = 0;
+    let t0 = std::time::Instant::now();
+
+    for sample in &samples {
+        // Only maps that pass the round trip.
+        let scenario = match Scenario::load(&sample.path) {
+            Ok(s) => s,
+            Err(_) => { skipped += 1; continue; }
+        };
+        let imported = match import_dtm::import(&scenario, &sample.map_id, &sample.map_name) {
+            Ok(i) => i,
+            Err(_) => { skipped += 1; continue; }
+        };
+        let (pkg, _report) = Package::parse(imported.files.clone());
+        let report = check::check(&pkg);
+        if report.has_errors() { skipped += 1; continue; }
+        let compiled = match compile::compile(&pkg, &sample.install, "ru", &sample.map_id) {
+            Ok(c) => c,
+            Err(_) => { skipped += 1; continue; }
+        };
+        let skip = skip_paths(&scenario);
+        let diff_lines = dtm_dump::diff(&sorted(&scenario), &sorted(&compiled.scenario), &skip.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        if !diff_lines.is_empty() { skipped += 1; continue; }
+
+        let content = Arc::new(Content::from_dt(&sample.install));
+        let orig = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play_days(&content, &scenario, 30)));
+        let back = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play_days(&content, &compiled.scenario, 30)));
+        let label = format!("{}/{}", sample.install_name, sample.map_name);
+        played += 1;
+        match (orig, back) {
+            (Ok(o), Ok(b)) => {
+                if b.stalled {
+                    play_failures.push(format!("{label}: compiled scenario stalled (softlock)"));
+                }
+                if o.fingerprint != b.fingerprint {
+                    mismatched.push(format!("{label}: fingerprints differ (orig {:#x} vs compiled {:#x})", o.fingerprint, b.fingerprint));
+                }
+            }
+            (Ok(_), Err(payload)) => {
+                play_failures.push(format!("{label}: compiled scenario panicked: {}", panic_text_of(&*payload)));
+            }
+            (Err(payload), _) => {
+                play_failures.push(format!("{label}: original scenario panicked: {}", panic_text_of(&*payload)));
+            }
+        }
+    }
+
+    let wall = t0.elapsed().as_secs_f64();
+    println!("converted-map play-like-original: {played} maps played ({skipped} skipped), {} mismatches, {} play failures, {:.1} s",
+        mismatched.len(), play_failures.len(), wall);
+    for m in &mismatched { println!("MISMATCH {m}"); }
+    for f in &play_failures { println!("FAIL {f}"); }
+
+    let mut failures: Vec<String> = play_failures;
+    failures.extend(mismatched.iter().cloned());
+    assert!(failures.is_empty(), "{} failure(s):\n{}", failures.len(), failures.join("\n"));
+}
+
+fn panic_text_of(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() { s.to_string() }
+    else if let Some(s) = payload.downcast_ref::<String>() { s.clone() }
+    else { "panic with a non-text payload".to_string() }
+}

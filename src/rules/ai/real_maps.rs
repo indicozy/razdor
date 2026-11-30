@@ -10,7 +10,7 @@ use crate::rules::content::HeroClass;
 use crate::rules::game::BattleResult;
 
 /// Days simulated on every map.
-pub(super) const DAYS: u64 = 30;
+pub(crate) const DAYS: u64 = 30;
 /// Seconds a map may take in a release build, times `RAZDOR_PERF_BUDGET_SCALE` (a float,
 /// 1 by default) for slower cores: the E-cores the tests are pinned to need 2 (РК6 takes ~8 s).
 const RELEASE_BUDGET_SECS: f64 = 5.0;
@@ -22,7 +22,7 @@ fn release_budget_secs() -> f64 {
 }
 
 /// Auto-plays the player's pending battle, the AI on both sides.
-pub(super) fn fight_it_out(g: &mut Game) -> Outcome {
+pub(crate) fn fight_it_out(g: &mut Game) -> Outcome {
     let mut b = g.start_battle();
     b.auto_play_to_end();
     g.resolve_battle(&b);
@@ -59,27 +59,27 @@ fn quick_battles_against_real_armies() {
 }
 
 /// What [`play_days`] saw on one map.
-pub(super) struct DaysRun {
+pub(crate) struct DaysRun {
     /// The AI's counts over the run.
-    pub(super) ai: AiStats,
+    pub(crate) ai: AiStats,
     /// [`fingerprint`] of the game at the end of the run.
-    pub(super) fingerprint: u64,
+    pub(crate) fingerprint: u64,
     /// Armies at the start and at the end of the run.
-    armies: usize,
-    armies_after: usize,
+    pub(crate) armies: usize,
+    pub(crate) armies_after: usize,
     /// Armies waiting to respawn at the end.
-    waiting: usize,
-    player_battles: usize,
+    pub(crate) waiting: usize,
+    pub(crate) player_battles: usize,
     /// The hero lost a battle (the world went on without him).
-    player_lost: bool,
+    pub(crate) player_lost: bool,
     /// The clock did not reach the end within the call budget (a softlock).
-    stalled: bool,
-    secs: f64,
+    pub(crate) stalled: bool,
+    pub(crate) secs: f64,
 }
 
 /// Plays `days` days of `s` with the hero standing at his start: he fights whoever comes and
 /// answers yes to every question.
-pub(super) fn play_days(c: &Arc<Content>, s: &Scenario, days: u64) -> DaysRun {
+pub(crate) fn play_days(c: &Arc<Content>, s: &Scenario, days: u64) -> DaysRun {
     let t0 = Instant::now();
     let mut g = Game::from_scenario(c.clone(), s, HeroClass::Knight);
     let end = g.clock.total_minutes() + (days * MINUTES_PER_DAY) as f64;
@@ -126,7 +126,7 @@ pub(super) fn play_days(c: &Arc<Content>, s: &Scenario, days: u64) -> DaysRun {
 /// generator state, the clock and the AI's plan count. FNV-1a over that text; the maps in the
 /// records are ordered (`BTreeMap`), so the text, and the hash, does not depend on the run.
 /// `ai_fingerprint` prints it for every map (`bigmap_bench.rs`).
-pub(super) fn fingerprint(g: &Game) -> u64 {
+pub(crate) fn fingerprint(g: &Game) -> u64 {
     use std::fmt::Write;
     let mut text = String::new();
     for a in &g.world.armies {
