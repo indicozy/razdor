@@ -515,16 +515,33 @@ fn draw_cloud_mark(r: Rect, state: razdor::cloud::SaveState) {
     }
 }
 
-/// Razdor's pin of a save: a round head with a needle, gold when pinned, grey when not.
+/// Razdor's pin of a save: a small painted sprite (`data/ui/pin-22.png`, gold when pinned;
+/// `pin-22-off.png`, grey, brighter on hover). Scaled with nearest filtering so the pixels stay crisp.
 fn draw_pin(r: Rect, on: bool, hover: bool) {
-    let gold = Color::new(0.95, 0.78, 0.3, 1.0);
-    let grey = Color::new(0.75, 0.75, 0.75, if hover { 1.0 } else { 0.7 });
-    let c = if on { gold } else { grey };
-    let head = vec2(r.x + r.w * 0.62, r.y + r.h * 0.38);
-    let tip = vec2(r.x + r.w * 0.18, r.y + r.h * 0.85);
-    draw_line(head.x, head.y, tip.x, tip.y, (r.w * 0.09).max(1.5), Color::new(0.85, 0.85, 0.85, 1.0));
-    draw_circle(head.x, head.y, r.w * 0.27, Color::new(0.0, 0.0, 0.0, 0.6));
-    draw_circle(head.x, head.y, r.w * 0.22, c);
+    thread_local! {
+        static PIN_ON: std::cell::OnceCell<Texture2D> = const { std::cell::OnceCell::new() };
+        static PIN_OFF: std::cell::OnceCell<Texture2D> = const { std::cell::OnceCell::new() };
+    }
+    let (cell, bytes, alpha) = if on {
+        (&PIN_ON, &include_bytes!("../../data/ui/pin-22.png")[..], 1.0)
+    } else {
+        (&PIN_OFF, &include_bytes!("../../data/ui/pin-22-off.png")[..], if hover { 1.0 } else { 0.7 })
+    };
+    let tex = cell.with(|c| {
+        c.get_or_init(|| {
+            let t = Texture2D::from_file_with_format(bytes, None);
+            t.set_filter(FilterMode::Nearest);
+            t
+        })
+        .clone()
+    });
+    draw_texture_ex(
+        &tex,
+        r.x,
+        r.y,
+        Color::new(1.0, 1.0, 1.0, alpha),
+        DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), ..Default::default() },
+    );
 }
 
 /// "2023 год, 1 месяц, 31 день, 13:01": when a file was saved, in the original's words, on the
