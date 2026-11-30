@@ -33,10 +33,12 @@ class Verdicts(unittest.TestCase):
     def test_suspicious_without_a_reason_gets_one(self):
         self.assertTrue(vb.verdict_body("b2", {"verdict": "suspicious"})["reason"])
 
-    def test_unverified_is_posted_as_suspicious_with_a_prefix(self):
+    def test_unverified_is_posted_as_its_own_kind_without_a_prefix(self):
         body = vb.verdict_body("b3", {"verdict": "unverified", "reason": "a mod's battle"})
-        self.assertEqual(body["kind"], "suspicious")
-        self.assertEqual(body["reason"], "unverified: a mod's battle")
+        self.assertEqual(body, {"schema": 1, "battle_id": "b3", "kind": "unverified", "reason": "a mod's battle"})
+
+    def test_unverified_without_a_reason_gets_one(self):
+        self.assertEqual(vb.verdict_body("b3", {"verdict": "unverified"})["reason"], "no reason given")
 
     def test_unknown_kind_is_not_posted(self):
         self.assertIsNone(vb.verdict_body("b4", {"verdict": "maybe"}))

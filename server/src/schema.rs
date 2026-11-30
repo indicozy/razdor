@@ -191,7 +191,19 @@ pub fn migrate_stats(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     if !has_country {
         c.execute_batch("ALTER TABLE pings ADD COLUMN country TEXT NOT NULL DEFAULT 'unknown';")?;
     }
-    c.execute_batch("CREATE INDEX IF NOT EXISTS pings_country ON pings(day, country);")
+    c.execute_batch("CREATE INDEX IF NOT EXISTS pings_country ON pings(day, country);")?;
+    migrate_unverified(c)
+}
+
+/// The verifier's «unverified» verdicts were stored as `suspicious` with a reason that starts with
+/// `unverified: ` (the prefix is 11 characters, so `substr(.., 12)` starts at the space after the colon,
+/// and `ltrim` drops that space). They become the real kind; the rest of the reason is kept. Idempotent:
+/// once moved, no row matches again.
+fn migrate_unverified(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "UPDATE battles SET verdict = 'unverified', verdict_reason = ltrim(substr(verdict_reason, 12))
+         WHERE verdict = 'suspicious' AND verdict_reason LIKE 'unverified:%';",
+    )
 }
 
 pub const CLOUD: &str = "
@@ -300,5 +312,43 @@ mod tests {
         .expect("a new ping with a country");
         let n: i64 = c.query_row("SELECT COUNT(*) FROM pings WHERE country = 'DE'", [], |r| r.get(0)).expect("count");
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn an_unverified_verdict_stored_as_suspicious_moves_to_its_own_kind() {
+        let c = rusqlite::Connection::open_in_memory().expect("a database");
+        c.execute_batch(STATS).expect("the schema");
+        let rows = [
+            ("old", "suspicious", Some("unverified: a mod's unit")),
+            ("bare", "suspicious", Some("unverified:")),
+            ("real", "suspicious", Some("turn 2 differs")),
+            ("ok", "ok", None),
+            ("open", "", None),
+        ];
+        for (id, verdict, reason) in rows {
+            let verdict = (!verdict.is_empty()).then_some(verdict);
+            c.execute(
+                "INSERT INTO battles (id, install_id, received_at, day, razdor, platform, game, map, map_hash, rules,
+                 experiments, tags, winner, turns, player_losses, foe_losses, started_at, ended_at,
+                 record_sha256, record_len, file, verdict, verdict_reason)
+                 VALUES (?1, 'i', 1, 1, '1', 'linux', 'dt', 'm', 'h', 0, '{}', '[]', 'p', 1, 0, 0, 1, 2,
+                 'x', 1, 'f', ?2, ?3)",
+                rusqlite::params![id, verdict, reason],
+            )
+            .expect("a battle row");
+        }
+        migrate_stats(&c).expect("the migration");
+        migrate_stats(&c).expect("a second run changes nothing");
+        let get = |id: &str| -> (Option<String>, Option<String>) {
+            c.query_row("SELECT verdict, verdict_reason FROM battles WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("the row")
+        };
+        assert_eq!(get("old"), (Some("unverified".into()), Some("a mod's unit".into())));
+        assert_eq!(get("bare"), (Some("unverified".into()), Some(String::new())));
+        assert_eq!(get("real"), (Some("suspicious".into()), Some("turn 2 differs".into())));
+        assert_eq!(get("ok"), (Some("ok".into()), None));
+        assert_eq!(get("open"), (None, None));
     }
 }

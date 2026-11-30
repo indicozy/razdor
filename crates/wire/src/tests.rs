@@ -353,6 +353,11 @@ fn battle_and_verdict_rules() {
     refused(&suspicious, "reason");
     let suspicious = Verdict { reason: Some("units moved twice".into()), ..suspicious };
     suspicious.validate().unwrap();
+    let unverified = Verdict { schema: SCHEMA, battle_id: "b1".into(), kind: VerdictKind::Unverified, reason: None };
+    refused(&unverified, "reason");
+    let unverified = Verdict { reason: Some("a mod's unit".into()), ..unverified };
+    unverified.validate().unwrap();
+    assert_eq!(serde_json::to_string(&VerdictKind::Unverified).unwrap(), "\"unverified\"");
 }
 
 #[test]

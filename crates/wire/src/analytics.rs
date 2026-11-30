@@ -459,12 +459,15 @@ impl Validate for BattleUpload {
     }
 }
 
-/// The verifier's verdict on a battle record: `ok` or `suspicious`, with the reason for the latter.
+/// The verifier's verdict on a battle record: `ok`, `suspicious` (the replay did not match) or
+/// `unverified` (the verifier cannot replay the battle, e.g. a mod's unit). `suspicious` and
+/// `unverified` need a reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerdictKind {
     Ok,
     Suspicious,
+    Unverified,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,7 +476,7 @@ pub struct Verdict {
     /// The battle's id, as the server issued it.
     pub battle_id: String,
     pub kind: VerdictKind,
-    /// Required for `suspicious`: what the replay did not match.
+    /// Required for `suspicious` (what the replay did not match) and `unverified` (why it cannot be replayed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -483,9 +486,10 @@ impl Validate for Verdict {
         check::schema(self.schema)?;
         check::key("battle_id", &self.battle_id, limits::MAX_KEY)?;
         match (&self.kind, &self.reason) {
-            (VerdictKind::Suspicious, None) => {
-                Err(crate::WireError::Invalid { field: "reason", reason: "a suspicious verdict needs a reason" })
-            }
+            (VerdictKind::Suspicious | VerdictKind::Unverified, None) => Err(crate::WireError::Invalid {
+                field: "reason",
+                reason: "a suspicious or unverified verdict needs a reason",
+            }),
             (_, Some(r)) => check::text("reason", r, limits::MAX_TEXT),
             (VerdictKind::Ok, None) => Ok(()),
         }

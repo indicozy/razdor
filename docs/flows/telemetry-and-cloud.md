@@ -25,7 +25,7 @@ strips `/api`, so the routes are `/v1/...` on the service) and listens on 127.0.
 | `POST /v1/battles` | a battle record, framed | none |
 | `POST /v1/verdicts` | the verifier's verdict on a battle | admin token |
 | `GET /v1/battles/pending` | battles not judged yet | admin token |
-| `GET /v1/battles` | all battles, paged (after\|since, limit, game, manual, pending) | admin token |
+| `GET /v1/battles` | all battles, paged (after\|since, limit, game, manual, pending, verdict) | admin token |
 | `GET /v1/battles/{id}` | one battle's metadata and record, framed | admin token |
 | `POST /v1/install/delete` | «Удалить мои данные» | none (the install id) |
 | `POST /v1/account` | a new account; the answer carries its key. A body with a `key` the device brings answers with that key's account, created only once (idempotent) | none |
@@ -267,7 +267,17 @@ and the adapter (`formations_to_try`) tries the install's formation and then the
 player's unit or bench cell is in column 4 or 5. A battle that has a unit the verifier's install lacks (a mod not
 identified as one) is `unverified`, not suspicious. `tools/stats/verify_battles.py` runs it
 on the pending battles (all pages of `GET /v1/battles?pending=1`, or `--limit N`) and posts the `ok` verdicts;
-a `suspicious` verdict is printed and left pending unless `--post-suspicious` is given.
+a `suspicious` verdict is printed and left pending unless `--post-suspicious` is given; an `unverified` one is posted.
+
+Verdict kinds (`VerdictKind`, wire): `ok`, `suspicious` (the replay did not match) and `unverified` (the verifier
+cannot replay the battle). `suspicious` and `unverified` need a `reason`. `verdict IS NULL` is "not judged yet"
+(`pending=1`). `GET /v1/battles?verdict=<kind>` lists one kind (bound parameter; any other value is 400).
+The server deploys before the verifier: an older server refuses `unverified` with 400.
+The migration in `schema::migrate_stats` (it runs on every open of `stats.sqlite`, after `STATS`) moves the rows
+an older server stored as `suspicious` with a reason `unverified: <text>` to `unverified` with reason `<text>`:
+`UPDATE battles SET verdict = 'unverified', verdict_reason = ltrim(substr(verdict_reason, 12)) WHERE verdict =
+'suspicious' AND verdict_reason LIKE 'unverified:%'` (the prefix is 11 characters; 12 starts at the space after
+the colon). Idempotent: a moved row no longer matches.
 
 The decision analysis (`razdor-decisions`, `telemetry::decisions`, driven by `tools/stats/battle_decisions.py`)
 replays the same battles and, for each decision the player made by hand, gives the original AI's and «Максимум»'s
