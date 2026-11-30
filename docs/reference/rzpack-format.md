@@ -477,6 +477,7 @@ Another package's units are not loaded yet.
 | `defeat_army` | `army`, `message` | a global event: `beaten_armies` = that army | the army is beaten when the player defeats it |
 | `capture` | `building`, `message` | a global event: `buildings` = that building, owner the player | the building must not be the player's from the start |
 | `reach` | `cell`, `message` | a local event on an event point (model 9) at the cell | fires when the hero steps onto the cell |
+| `dtm` | — | nothing: the victory is the raw event named by `[ext.dtm] victory_event` | an imported map with `events.dtm.toml`; the victory event is the map's own raw event, nothing is generated |
 
 The victory event shows its window in the victory look (its title is the map's name with `#VICTORY`),
 which the game uses when the map has no next map.
@@ -894,7 +895,38 @@ examples/packs/pepelnaya-marka --map siege-test --trace --seed 1`.
 
 A map imported from a `.DTm` scenario carries the facts the format cannot hold yet in an `[ext.dtm]` table at the top of `maps/<id>/map.toml` (and `[hero.ext.dtm]` in the hero): the header's raw fields (an optional `start_time` — the exact u32 minutes — only when the start is not at midnight — plus `generator_seed`, `unknown_0x34`, `victory_event`, `defeat_event`, `unknown_0xd4`, `unknown_0xda`, `named_character_slots`, `scenario_kind`, `carry_over`, `unknown_0x117`, `scenario_picture_index`, `unknown_0x121`) and, when the scenario has named characters the typed form cannot carry, `named_characters` (the whole list, raw, in scenario order), the scenario's strings (`campaign_name`, `next_map`), and — in the hero's table — `heroes`, one full preset per offered class in the `classes` order. An `ext` key other than `dtm` is a warning (the format has only `dtm`), and `ext.dtm` itself is a warning (the package comes from an import and is not editable yet), never an error; the importer writes it, not a hand edit. Armies carry the same per-army `ext` table (`[army.ext.dtm]`) for the fields the typed form cannot hold; the whole-list `named_characters` entry is the one raw the compiler applies across the header, and it re-resolves each typed leader's named character by (unit, name). `compile` applies the table back onto the header, hero presets, buildings and armies by field name, and an unknown key, a missing value or a wrong type or range is a compile error.
 
-An import also writes a 
+The victory is the one typed fact an import decides rather than types: the scenario's victory
+event (`[ext.dtm] victory_event`) is compared **exactly** against what `compile` would generate
+for each typed kind — `defeat_army` (one army, beaten), `defeat_all` (the enemy armies beaten)
+and `capture` (a building captured) — with the map's title as the event's title, the scenario's
+start time, `once = 1`, the victory picture (201) and the raw event's own message. When one of
+the candidates matches the raw event byte for byte, the typed kind is written in `[victory]`
+(`kind = "defeat_army"` with `army = "<type>-<n>"`, `defeat_all`, or `capture` with
+`building = "<type>-<n>"`) plus the message as a text key under `[<map_id>.victory]` (written
+only when the raw event carries one). Otherwise the victory is written as `kind = "dtm"` and the
+victory event is the raw event in `events.dtm.toml` — the typed victory table then carries no
+message and no other key, and `compile` ignores it (nothing is generated from it). `check`
+accepts `kind = "dtm"` only when the map folder has `events.dtm.toml`. An imported map that
+wins by a reach keeps `kind = "dtm"`: the reach-point scheme would have to match the raw
+scenario's points exactly, which the importer does not promise.
+
+An import also writes a `maps/<id>/events.dtm.toml`: every event of the scenario, in scenario
+order, as `[[event]]` tables. Each table carries every field of the engine's event by its Rust
+name — the scalar fields at the table's top (`kind`, `start_time`, `repeat`, `duration`,
+`archetype`, `once`, …), the nested structs as sub-tables (`[event.conditions]`,
+`[event.results]`, `[event.flags]`), and the event's texts (`title`, `question`, `message`) as
+text keys in `texts/ru.toml` under `[event.<n>]` (`n` is the event's 0-based index, so the
+key is `event.<n>.title`; an empty text writes no key). Only fields that differ from the
+engine's default are written; `custom_picture` is **not** carried (it is dropped, with a gap).
+`flags` carries only the `raw` script — the parsed `set`/`clear`/`require_*` are recomputed
+from it at load (the `raw` string is the source of truth). The texts are read at compile time
+from the package's texts (the compile's language, falling back to any language holding the key).
+The file is parsed with `deny_unknown_fields`, and an unknown key, a wrong type or a range, or
+a `<n>` out of range is a compile error. `compile` takes the events from this file — exactly —
+and generates no victory event or reach point from it; `[ext.dtm] victory_event` and
+`defeat_event` name the raw events that the game plays (they must point at an event the file
+carries). A hand-written package never writes `events.dtm.toml`: the events come from the typed
+victory only, exactly as before.
 
 A building imported from a `.DTm` scenario carries the facts the format cannot hold yet in an
 `[ext.dtm]` table **inside the `[[building]]`** (all of the building's typed keys — `id`, `type`,
@@ -918,4 +950,4 @@ so a building's typed id and the text key never disagree with the scenario's pos
 kept in scenario order (compile does not sort them); a building whose kind has no format type
 (kind 16 and above) is dropped with a gap.
 
-`gaps.md` at the package's top: one section per kind of gap the import left (`raw` — kept raw; `dropped` — not converted yet; `event` — one line per event, never its text; `victory` — the victory is a reach at the hero's cell, not the original's; `license` — the map author's rights are not known to the importer), with the path and a one-line note each. `gaps.md` is read and checked like any other top-level file; it is what distinguishes an import from a hand-written package.
+`gaps.md` at the package's top: one section per kind of gap the import left (`raw` — kept raw, including one line per event in `events.dtm.toml` (never its text); `dropped` — not converted yet (`scenario_picture` and every event's `custom_picture`); `license` — the map author's rights are not known to the importer), with the path and a one-line note each. `gaps.md` is read and checked like any other top-level file; it is what distinguishes an import from a hand-written package.

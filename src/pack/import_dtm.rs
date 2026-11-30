@@ -8,11 +8,14 @@
 //! (typed fields from the first offered preset, the rest raw in `ext.dtm`), the title and
 //! description (text keys), the objects (typed `kind` and `cell`, `sprite` only when it
 //! differs from the kind's default; an unknown class is dropped), the points (typed `cell`,
-//! `radius` and `active`, the rest raw in `point.ext.dtm`), and the victory (`reach` at the
-//! hero's cell, not converted yet). Everything else is raw (`ext.dtm`) or dropped (`gaps.md`).
+//! `radius` and `active`, the rest raw in `point.ext.dtm`), the events (raw in
+//! `events.dtm.toml`, texts as text keys), and the victory (typed when the scenario's victory
+//! event is exactly what compile would generate; `kind = "dtm"` otherwise). Everything else
+//! is raw (`ext.dtm`) or dropped (`gaps.md`).
 
 use crate::dt::dtm::{GameDate, Scenario, Surface};
 use crate::pack::aliases::{names as unit_names, resolve as unit_resolve};
+use crate::pack::dtm_events::events_toml;
 use crate::pack::compile::{BUILDING_NAMES, DEFAULT_FOOTPRINTS, OBJECT_KINDS};
 use crate::pack::refs::DtKind;
 use crate::pack::terrain::{self};
@@ -93,13 +96,32 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
     }
 
 
-    // The victory is not converted yet (step 8): reach at the hero's cell.
+    // The hero's cell (used for the legacy reach fallback; the victory itself is decided below).
     let hero_cell = [preset.x as u32, preset.y as u32];
-    gaps.push(gap("victory", "victory", "the victory is not converted yet (step 8): a reach at the hero's cell, not the original's"));
 
     // The texts.
     let title = s.title.clone();
     let description = s.description.clone();
+
+    // The events, raw: every event of the scenario in `events.dtm.toml`, in scenario order,
+    // with its texts as text keys (empty texts are not written). `custom_picture` is not
+    // carried (it is dropped, with a gap).
+    let (events_toml_text, events_texts) = events_toml(&s.events);
+    for (i, e) in s.events.iter().enumerate() {
+        gaps.push(gap("raw", format!("events[{i}]"), format!("kind {}, archetype {}: kept raw in events.dtm.toml", e.kind, e.archetype)));
+        if e.custom_picture.is_some() {
+            gaps.push(gap("dropped", format!("events[{i}].custom_picture"), "the custom picture is not carried (the map carries pictures only after the asset overlay, D5)"));
+        }
+    }
+
+    // The victory: the event the header's `victory_event` points at. When it is exactly what
+    // compile would generate for a typed kind, the typed kind is written; otherwise the
+    // victory is the raw event and `kind = "dtm"` is written.
+    let victory_index = match s.header.victory_event {
+        0 => None,
+        id => s.events.get(id as usize - 1).map(|_| id as usize - 1),
+    };
+    let victory = victory_decision(s, &title, victory_index);
 
     // The buildings: typed fields and the raw facts in `building.ext.dtm`.
     let (buildings_toml, buildings_texts, mut building_gaps) = buildings(s)?;
@@ -110,8 +132,9 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
     // The files.
     let mut files = Files::default();
     files.insert("package.toml", manifest(map_id, source_name));
-    files.insert("texts/ru.toml", texts(map_id, &title, &description, &buildings_texts, &armies_texts));
-    files.insert(&format!("maps/{map_id}/map.toml"), map_toml(s, map_id, hero_cell, &classes, &troops, preset, (&start_date, start_time), &buildings_toml, &armies_toml, raw_named_characters.as_deref()));
+    files.insert("texts/ru.toml", texts(map_id, &title, &description, &victory, &buildings_texts, &armies_texts, &events_texts));
+    files.insert(&format!("maps/{map_id}/map.toml"), map_toml(s, map_id, hero_cell, &classes, &troops, preset, (&start_date, start_time), &buildings_toml, &armies_toml, raw_named_characters.as_deref(), &victory));
+    files.insert(&format!("maps/{map_id}/events.dtm.toml"), events_toml_text);
     let png = terrain::encode(&terrain::Terrain { width: w, height: h, cells: s.terrain.clone() }, &terrain::Palette::default());
     files.insert(&format!("maps/{map_id}/terrain.png"), png);
 
@@ -157,11 +180,6 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
     }
     if s.scenario_picture.is_some() {
         gaps.push(gap("dropped", "scenario_picture", "the scenario picture is not converted yet (the package carries pictures only after the asset overlay, D5)"));
-    }
-
-    // The events: one gap each, with the index, kind and archetype (never the texts).
-    for (i, e) in s.events.iter().enumerate() {
-        gaps.push(gap("event", format!("events[{i}]"), format!("kind {}, archetype {}: not converted yet (slice 2)", e.kind, e.archetype)));
     }
 
     // The license: the map author's rights are not known to the importer.
@@ -775,6 +793,131 @@ fn buildings(s: &Scenario) -> Result<(String, String, Vec<Gap>), String> {
     Ok((toml_out, texts_out, gaps))
 }
 
+/// How the victory is written in the map file: a typed kind (when the scenario's victory event
+/// is exactly what compile would generate for it) or the raw event itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum VictoryDecision {
+    /// A typed victory; `message` is the raw event's message (written as a text key when non-empty).
+    Typed {
+        kind: TypedVictory,
+        message: String,
+    },
+    /// The victory is the raw event named by `[ext.dtm] victory_event` (`kind = "dtm"`).
+    Dtm,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TypedVictory {
+    DefeatArmy { army: String },
+    DefeatAll,
+    Capture { building: String },
+}
+
+impl VictoryDecision {
+    /// The raw event's message, when a typed victory carries one (written as a text key).
+    fn message_text(&self) -> Option<&str> {
+        match self {
+            VictoryDecision::Typed { message, .. } if !message.is_empty() => Some(message),
+            _ => None,
+        }
+    }
+}
+
+/// Decides how the victory is written in the map file. `victory_index` is the index of the
+/// raw victory event (`header.victory_event - 1`), or `None` when the header does not point
+/// inside the event list.
+fn victory_decision(s: &Scenario, title: &str, victory_index: Option<usize>) -> VictoryDecision {
+    use crate::dt::dtm::{Event, EventConditions, EventResults};
+    let Some(i) = victory_index else {
+        return VictoryDecision::Dtm;
+    };
+    let raw = &s.events[i];
+    let candidate = |conditions: EventConditions| -> Event {
+        Event {
+            kind: 1,
+            start_time: s.header.start_time,
+            once: 1,
+            conditions,
+            results: EventResults { picture: 201, ..EventResults::default() },
+            title: format!("{title}#VICTORY"),
+            message: raw.message.clone(),
+            ..Event::default()
+        }
+    };
+    // Each army, in scenario order: beaten exactly that one.
+    for (pos, _a) in s.armies.iter().enumerate() {
+        let conditions = EventConditions {
+            beaten_check: 1,
+            beaten_armies: [(pos + 1) as u8, 0],
+            ..EventConditions::default()
+        };
+        if candidate(conditions) == *raw {
+            let army = format!("army-{}", s.armies[pos].id);
+            return VictoryDecision::Typed { kind: TypedVictory::DefeatArmy { army }, message: raw.message.clone() };
+        }
+    }
+    // Every enemy beaten (the compile order: the enemies' raw ids, at most two).
+    let enemies: Vec<u8> = s.armies.iter().filter(|a| a.faction == 4).map(|a| a.id).collect();
+    let conditions = EventConditions {
+        beaten_check: 1,
+        beaten_armies: [enemies.first().copied().unwrap_or(0), enemies.get(1).copied().unwrap_or(0)],
+        ..EventConditions::default()
+    };
+    if candidate(conditions) == *raw {
+        return VictoryDecision::Typed { kind: TypedVictory::DefeatAll, message: raw.message.clone() };
+    }
+    // The building captured (scenario order, per-type counters as the builder writes them).
+    let mut counters: std::collections::HashMap<&'static str, u32> = std::collections::HashMap::new();
+    for (pos, b) in s.buildings.iter().enumerate() {
+        if b.kind >= 16 {
+            continue;
+        }
+        let type_name = BUILDING_NAMES[b.kind as usize];
+        let counter = counters.entry(type_name).or_insert(0);
+        *counter += 1;
+        let id = format!("{type_name}-{counter}");
+        let conditions = EventConditions {
+            buildings_check: 1,
+            buildings: [(pos + 1) as u8, 0, 0],
+            buildings_owner: [1, 0, 0],
+            ..EventConditions::default()
+        };
+        if candidate(conditions) == *raw {
+            return VictoryDecision::Typed { kind: TypedVictory::Capture { building: id }, message: raw.message.clone() };
+        }
+    }
+    VictoryDecision::Dtm
+}
+
+/// The victory block's lines (`kind = "…"`, the typed army/building, the message when typed).
+fn victory_toml(victory: &VictoryDecision, map_id: &str) -> String {
+    let mut t = String::new();
+    match victory {
+        VictoryDecision::Dtm => {
+            t.push_str(&write::line("kind", &write::string("dtm")));
+            t.push('\n');
+        }
+        VictoryDecision::Typed { kind, message } => {
+            let (kind_str, spec) = match kind {
+                TypedVictory::DefeatArmy { army } => ("defeat_army", Some(("army", army.as_str()))),
+                TypedVictory::DefeatAll => ("defeat_all", None),
+                TypedVictory::Capture { building } => ("capture", Some(("building", building.as_str()))),
+            };
+            t.push_str(&write::line("kind", &write::string(kind_str)));
+            t.push('\n');
+            if let Some((key, value)) = spec {
+                t.push_str(&write::line(key, &write::string(value)));
+                t.push('\n');
+            }
+            if !message.is_empty() {
+                t.push_str(&write::line("message", &write::string(&format!("{map_id}.victory.message"))));
+                t.push('\n');
+            }
+        }
+    }
+    t
+}
+
 /// `package.toml`: fixed key order, `<map_id>.title` as the manifest's title.
 fn manifest(map_id: &str, source_name: &str) -> String {
     let mut t = String::new();
@@ -795,7 +938,7 @@ fn manifest(map_id: &str, source_name: &str) -> String {
 
 /// `texts/ru.toml`: the map's title and description under one table, the buildings'
 /// names and descriptions in `[building.<id>]` tables.
-fn texts(map_id: &str, title: &str, description: &str, buildings_texts: &str, armies_texts: &str) -> String {
+fn texts(map_id: &str, title: &str, description: &str, victory: &VictoryDecision, buildings_texts: &str, armies_texts: &str, events_texts: &str) -> String {
     let mut t = String::new();
     t.push_str(&write::nested_table_header(map_id));
     t.push('\n');
@@ -803,14 +946,23 @@ fn texts(map_id: &str, title: &str, description: &str, buildings_texts: &str, ar
     t.push('\n');
     t.push_str(&write::line("description", &write::string(description)));
     t.push('\n');
+    // The victory's message (a typed victory only, when the raw event carries one).
+    if let Some(m) = victory.message_text() {
+        t.push('\n');
+        t.push_str(&write::nested_table_header(&format!("{map_id}.victory")));
+        t.push('\n');
+        t.push_str(&write::line("message", &write::string(m)));
+        t.push('\n');
+    }
     t.push_str(buildings_texts);
     t.push_str(armies_texts);
+    t.push_str(events_texts);
     t
 }
 
 /// `maps/<id>/map.toml`: fixed key order, the hero's typed fields and the raw ext.
 #[allow(clippy::too_many_arguments)]
-fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], troops: &[(u8, u8, u8)], hero_preset: &crate::dt::dtm::HeroPreset, start: (&str, Option<u32>), buildings_toml: &str, armies_toml: &str, raw_named_characters: Option<&str>) -> String {
+fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], troops: &[(u8, u8, u8)], hero_preset: &crate::dt::dtm::HeroPreset, start: (&str, Option<u32>), buildings_toml: &str, armies_toml: &str, raw_named_characters: Option<&str>, victory: &VictoryDecision) -> String {
     let (start_date, start_time) = start;
     let mut t = String::new();
     t.push_str(&write::line("title", &write::string(&format!("{map_id}.title"))));
@@ -941,14 +1093,11 @@ fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], t
     // The armies: typed blocks in scenario order, each with a raw ext table only when raw.
     t.push_str(armies_toml);
 
-    // The victory: a reach at the hero's cell, not converted yet.
+    // The victory: the typed kind when the raw event matches exactly; `dtm` otherwise.
     t.push('\n');
     t.push_str(&write::table_header("victory"));
     t.push('\n');
-    t.push_str(&write::line("kind", &write::string("reach")));
-    t.push('\n');
-    t.push_str(&write::line("cell", &format!("[{}, {}]", hero_cell[0], hero_cell[1])));
-    t.push('\n');
+    t.push_str(&victory_toml(victory, map_id));
 
     t
 }
@@ -1349,6 +1498,64 @@ mod tests {
             crate::dt::dtm::NamedCharacter { unit: 15, name: "Леон".into() },
         ];
 
+        // Events: the first is the victory (exactly what compile would generate for
+        // `defeat_army army-1` — the enemy at scenario position 0); the second is the defeat
+        // event; the third carries a custom picture; the fourth carries conditions, results
+        // and a flag script. All events share the scenario's start time.
+        let mut events = vec![
+            crate::dt::dtm::Event {
+                kind: 1,
+                once: 1,
+                conditions: crate::dt::dtm::EventConditions {
+                    beaten_check: 1,
+                    beaten_armies: [1, 0],
+                    ..Default::default()
+                },
+                results: crate::dt::dtm::EventResults { picture: 201, ..Default::default() },
+                title: "The demo map#VICTORY".into(),
+                message: "Торг пал.".into(),
+                ..Default::default()
+            },
+            crate::dt::dtm::Event {
+                kind: 1,
+                archetype: 2,
+                title: "Конец пути".into(),
+                question: "Продолжить?".into(),
+                message: "Сражение \"проиграно\".\nИгра окончена.".into(),
+                ..Default::default()
+            },
+            crate::dt::dtm::Event {
+                kind: 2,
+                archetype: 3,
+                repeat: 30,
+                duration: 15,
+                title: "Reward".into(),
+                message: "A reward.".into(),
+                custom_picture: Some(vec![1, 0, 1, 0, 0xab, 0xcd]),
+                ..Default::default()
+            },
+            crate::dt::dtm::Event {
+                kind: 3,
+                archetype: 1,
+                conditions: crate::dt::dtm::EventConditions {
+                    army_strength: 120,
+                    gold: 80,
+                    ..Default::default()
+                },
+                results: crate::dt::dtm::EventResults {
+                    gold: -50,
+                    experience: 10,
+                    ..Default::default()
+                },
+                flags: crate::dt::dtm::FlagScript::from_title("Send the knights%+send_legions/sent"),
+                title: "Send the knights%+send_legions/sent".into(),
+                message: "Миссия выполнена.".into(),
+                ..Default::default()
+            },
+        ];
+        for e in &mut events {
+            e.start_time = header.start_time;
+        }
         let mut scenario = Scenario {
             header,
             terrain,
@@ -1356,7 +1563,7 @@ mod tests {
             buildings: vec![town, castle, village, bridge, tavern],
             armies,
             points,
-            events: vec![crate::dt::dtm::Event { kind: 1, archetype: 1, ..Default::default() }],
+            events,
             title: "The demo map".into(),
             description: "A demo scenario.".into(),
             campaign_name: "Demo campaign".into(),
@@ -1395,10 +1602,9 @@ mod tests {
         let report = check::check(&pkg);
         assert!(!report.has_errors(), "{}", report.to_text());
         let c = compile_demo(&pkg).unwrap_or_else(|r| panic!("{}", r.to_text()));
-        // The victory is a reach at the hero's cell (step 8): compile adds one extra point at
-        // that cell, after the scenario's own points — skip exactly that one.
-        let victory_point = format!("points[{}]", scenario.points.len());
-        let skip = ["events", "scenario_picture", "header.victory_event", "header.defeat_event", victory_point.as_str()];
+        // The scenario picture is dropped, and the one event with a custom picture keeps it
+        // raw (dropped): skip exactly those paths.
+        let skip = ["scenario_picture", "events[2].custom_picture"];
         let diff = diff(&scenario, &c.scenario, &skip);
         assert!(diff.is_empty(), "the round trip differs: {diff:?}");
     }
@@ -1623,8 +1829,7 @@ mod tests {
         let report = check::check(&pkg);
         assert!(!report.has_errors(), "{}", report.to_text());
         let c = compile_demo(&pkg).unwrap_or_else(|r| panic!("{}", r.to_text()));
-        let victory_point = format!("points[{}]", scenario.points.len());
-        let skip = ["events", "scenario_picture", "header.victory_event", "header.defeat_event", victory_point.as_str()];
+        let skip = ["scenario_picture", "events[2].custom_picture"];
         let diff = diff(&scenario, &c.scenario, &skip);
         let army_diff: Vec<&String> = diff.iter().filter(|d| d.starts_with(&format!("armies[{case_index}]"))).collect();
         assert!(army_diff.is_empty(), "{slot}: {army_diff:?}");
@@ -1677,11 +1882,52 @@ mod tests {
         assert!(md.contains("# Gaps"));
         let raw_count = imported.gaps.iter().filter(|g| g.kind == "raw").count();
         let dropped_count = imported.gaps.iter().filter(|g| g.kind == "dropped").count();
-        let event_count = imported.gaps.iter().filter(|g| g.kind == "event").count();
+        let event_raw = imported.gaps.iter().filter(|g| g.kind == "raw" && g.path.starts_with("events[")).count();
+        assert_eq!(event_raw, 4, "one raw gap per event");
         assert!(md.contains(&format!("## raw ({raw_count})")));
         assert!(md.contains(&format!("## dropped ({dropped_count})")));
-        assert!(md.contains(&format!("## event ({event_count})")));
-        assert!(md.contains("## victory (1)"));
         assert!(md.contains("## license (1)"));
+    }
+
+    #[test]
+    fn the_victory_is_typed_when_the_raw_event_matches_exactly() {
+        let imported = super::import(&demo_scenario(), "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        assert!(map.contains("kind = \"defeat_army\""), "{map}");
+        assert!(map.contains("army = \"army-1\""), "{map}");
+        assert!(map.contains("message = \"demo.victory.message\""), "{map}");
+        let texts = imported.files.text("texts/ru.toml").expect("texts");
+        assert!(texts.contains("[demo.victory]"), "{texts}");
+        assert!(texts.contains("Торг пал."), "{texts}");
+        // The round trip is exact (the victory event compiled from the typed kind equals the
+        // raw one; the map carries no extra event).
+        let (scenario, pkg, _) = import_demo();
+        let report = check::check(&pkg);
+        assert!(!report.has_errors(), "{}", report.to_text());
+        let c = compile_demo(&pkg).unwrap_or_else(|r| panic!("{}", r.to_text()));
+        assert_eq!(c.scenario.events.len(), scenario.events.len());
+        assert_eq!(c.scenario.events[0], scenario.events[0]);
+    }
+
+    #[test]
+    fn a_victory_that_matches_no_typed_kind_is_written_dtm() {
+        let mut scenario = demo_scenario();
+        // Break the raw victory event so no typed candidate matches: an extra condition.
+        scenario.events[0].conditions.gold = 42;
+        let imported = super::import(&scenario, "demo", "demo.DTm").expect("import");
+        let map = imported.files.text("maps/demo/map.toml").expect("map.toml");
+        assert!(map.contains("kind = \"dtm\""), "{map}");
+        let v: toml::Value = toml::from_str(map).unwrap();
+        let victory = v["victory"].as_table().expect("victory");
+        assert_eq!(victory.len(), 1, "{victory:?}");
+        assert!(!victory.contains_key("army") && !victory.contains_key("message"), "{victory:?}");
+        let pkg = crate::pack::load::Package::parse(imported.files.clone()).0;
+        let report = check::check(&pkg);
+        assert!(!report.has_errors(), "{}", report.to_text());
+        let c = compile_demo(&pkg).unwrap_or_else(|r| panic!("{}", r.to_text()));
+        // The custom pictures are dropped (the package carries no event pictures yet); everything else is exact.
+        let mut dropped = scenario.clone();
+        dropped.events[2].custom_picture = None;
+        assert_eq!(c.scenario.events, dropped.events, "the raw events round-trip exactly");
     }
 }

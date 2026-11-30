@@ -19,7 +19,7 @@ use crate::rules::map::{is_water, surface_minutes};
 use crate::rules::world::footprint_cells;
 
 /// Files a map folder holds.
-const MAP_FILES: [&str; 2] = ["map.toml", "terrain.png"];
+const MAP_FILES: [&str; 3] = ["map.toml", "terrain.png", "events.dtm.toml"];
 /// Cells a lantern's visibility may reach.
 const MAX_RADIUS: u8 = 24;
 /// Enemy armies `defeat_all` can count: one event checks two armies (`beaten_armies`).
@@ -59,7 +59,7 @@ pub(super) fn check_maps(pkg: &Package, r: &mut Report) {
         let Some((id, file)) = rest.split_once('/') else { continue };
         folders.insert(id);
         if file.contains('/') {
-            r.warning_hint(path, None, "not read: a map folder holds map.toml and terrain.png only", "move the file or remove it");
+            r.warning_hint(path, None, format!("not read: a map folder holds {} only", MAP_FILES.join(", ")), "move the file or remove it");
         } else if !MAP_FILES.contains(&file) && !super::load::is_game_file(path) {
             r.warning_hint(path, None, format!("not read: a map folder holds {} only", MAP_FILES.join(" and ")), "move the file or remove it");
         }
@@ -70,6 +70,9 @@ pub(super) fn check_maps(pkg: &Package, r: &mut Report) {
         }
     }
     for entry in pkg.maps.values() {
+        if entry.events.is_some() {
+            r.warning_hint(&entry.file, None, "carries raw events from an import: the file `events.dtm.toml` is read as-is", "keep it, or replace the map with a hand-written one");
+        }
         check_map(pkg, entry, r);
     }
 }
@@ -365,6 +368,11 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
         Victory::Reach { cell, .. } => {
             if !bad_cell(r, "the reach cell", cell, vspan) && at_cell(cell).is_some_and(|s| ground(s) != Ground::Land) {
                 r.error_hint(file, vline, "reach: the cell is not land a walker can stand on", "choose a cell on land");
+            }
+        }
+        Victory::Dtm => {
+            if entry.events.is_none() {
+                r.error_hint(file, vline, "victory: kind = \"dtm\" needs `events.dtm.toml` in the map folder", "add the events file, or use a typed victory kind");
             }
         }
     }

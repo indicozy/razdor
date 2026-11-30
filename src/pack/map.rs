@@ -198,33 +198,44 @@ pub struct PointSpec {
 }
 
 /// How the map is won. Defeat is the original's: the hero falls (his army is lost).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Victory {
     /// Every enemy army is beaten (at most two in this slice: one event checks two armies).
     DefeatAll {
         /// A text key, shown in the victory window.
-        #[serde(default)]
         message: Option<String>,
     },
     /// One army is beaten.
     DefeatArmy {
         army: String,
-        #[serde(default)]
         message: Option<String>,
     },
     /// The building is the player's.
     Capture {
         building: String,
-        #[serde(default)]
         message: Option<String>,
     },
     /// The hero steps onto the cell (an event point with the victory event).
     Reach {
         cell: [u32; 2],
-        #[serde(default)]
         message: Option<String>,
     },
+    /// The victory is the raw event named by `[ext.dtm] victory_event` (an imported map with
+    /// `events.dtm.toml`: the victory event is kept raw, like every other event).
+    Dtm,
+}
+
+/// The wire shape of `Victory`, checked field by field (a unit variant with serde's
+/// internally tagged enums would accept unknown fields; the victory table is never allowed
+/// to carry them).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VictoryRepr {
+    kind: String,
+    army: Option<String>,
+    building: Option<String>,
+    cell: Option<[u32; 2]>,
+    message: Option<String>,
 }
 
 impl Victory {
@@ -234,6 +245,52 @@ impl Victory {
             Victory::DefeatAll { message } | Victory::DefeatArmy { message, .. } | Victory::Capture { message, .. } | Victory::Reach { message, .. } => {
                 message.as_deref()
             }
+            Victory::Dtm => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Victory {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let r = VictoryRepr::deserialize(deserializer)?;
+        match r.kind.as_str() {
+            "defeat_all" => {
+                if r.army.is_some() || r.building.is_some() || r.cell.is_some() {
+                    return Err(serde::de::Error::custom(format!("victory: `army`, `building` and `cell` are not fields of kind `{}`", r.kind)));
+                }
+                Ok(Victory::DefeatAll { message: r.message })
+            }
+            "defeat_army" => {
+                if r.building.is_some() || r.cell.is_some() {
+                    return Err(serde::de::Error::custom(format!("victory: `building` and `cell` are not fields of kind `{}`", r.kind)));
+                }
+                let army = r.army.ok_or_else(|| serde::de::Error::custom("victory: defeat_army needs an `army`"))?;
+                Ok(Victory::DefeatArmy { army, message: r.message })
+            }
+            "capture" => {
+                if r.army.is_some() || r.cell.is_some() {
+                    return Err(serde::de::Error::custom(format!("victory: `army` and `cell` are not fields of kind `{}`", r.kind)));
+                }
+                let building = r.building.ok_or_else(|| serde::de::Error::custom("victory: capture needs a `building`"))?;
+                Ok(Victory::Capture { building, message: r.message })
+            }
+            "reach" => {
+                if r.army.is_some() || r.building.is_some() {
+                    return Err(serde::de::Error::custom(format!("victory: `army` and `building` are not fields of kind `{}`", r.kind)));
+                }
+                let cell = r.cell.ok_or_else(|| serde::de::Error::custom("victory: reach needs a `cell`"))?;
+                Ok(Victory::Reach { cell, message: r.message })
+            }
+            "dtm" => {
+                if r.army.is_some() || r.building.is_some() || r.cell.is_some() || r.message.is_some() {
+                    return Err(serde::de::Error::custom("victory: `army`, `building`, `cell` and `message` are not fields of kind `dtm`"));
+                }
+                Ok(Victory::Dtm)
+            }
+            other => Err(serde::de::Error::custom(format!("victory: unknown kind `{other}`"))),
         }
     }
 }
@@ -245,6 +302,9 @@ pub struct MapEntry {
     pub id: String,
     pub file: String,
     pub spec: Option<MapFile>,
+    /// The raw events of an imported map (`events.dtm.toml`); `None` when the map folder has
+    /// no such file.
+    pub events: Option<crate::pack::dtm_events::EventFile>,
 }
 
 /// The start date as `(year, month, day)`: `YYYY-MM-DD` with month 1–12 and day 1–30.
@@ -278,6 +338,9 @@ mod tests {
         assert_eq!(v, Victory::Reach { cell: [3, 4], message: Some("m.text".into()) });
         assert!(toml::from_str::<Victory>("kind = \"survive\"\n").is_err());
         assert!(toml::from_str::<Victory>("kind = \"defeat_all\"\narmy = \"x\"\n").is_err());
+        let v: Victory = toml::from_str("kind = \"dtm\"\n").unwrap();
+        assert_eq!(v, Victory::Dtm);
+        assert!(toml::from_str::<Victory>("kind = \"dtm\"\nmessage = \"x\"\n").is_err());
     }
 
     #[test]

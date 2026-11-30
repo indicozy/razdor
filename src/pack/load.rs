@@ -11,6 +11,7 @@ use super::files::Files;
 use super::manifest::Manifest;
 // Not ported yet (rzpack-import step 1): the playtest tests (`tests/<name>.toml`) and the campaign graph (`campaign.toml`).
 use super::triggers::{self, Dialog, DialogFile, Trigger, TriggerFile, Var};
+use super::dtm_events::EventFile;
 use super::map::{MapEntry, MapFile};
 
 /// Something read from one file, with where it was.
@@ -194,7 +195,31 @@ impl Package {
             }
         }
         // maps/<id>/map.toml; the other files of a map folder are read by `check` (the terrain).
-        for path in paths.iter().filter(|p| p.starts_with("maps/")) {
+        let mut map_paths: Vec<String> = paths.iter().filter(|p| p.starts_with("maps/")).cloned().collect();
+        map_paths.retain(|p| {
+            // Warn (once) for a `maps/<id>/...` file that is not a direct child or is nested
+            // deeper than the folder: the rest of a map folder is read by `check`.
+            let Some((id, rest)) = p.strip_prefix("maps/").and_then(|r| r.split_once('/')) else {
+                if !is_game_file(p) {
+                    report.warning(p, None, "not read: a map is maps/<id>/map.toml with maps/<id>/terrain.png");
+                }
+                return false;
+            };
+            if id.is_empty() {
+                if !is_game_file(p) {
+                    report.warning(p, None, "not read: a map is maps/<id>/map.toml with maps/<id>/terrain.png");
+                }
+                return false;
+            }
+            if rest.contains('/') {
+                if !is_game_file(p) {
+                    report.warning(p, None, "not read: a map's files sit directly in its folder");
+                }
+                return false;
+            }
+            true
+        });
+        for path in map_paths.iter_mut().filter(|p| p.ends_with("/map.toml")) {
             let Some((id, rest)) = path.strip_prefix("maps/").and_then(|r| r.split_once('/')) else {
                 if !is_game_file(path) {
                     report.warning(path, None, "not read: a map is maps/<id>/map.toml with maps/<id>/terrain.png");
@@ -205,11 +230,10 @@ impl Package {
                 report.warning(path, None, "not read: a map's files sit directly in its folder");
                 continue;
             }
-            if rest != "map.toml" {
-                continue;
-            }
+            let events_path = format!("maps/{id}/events.dtm.toml");
+            let events = text_of(&files, &events_path, &mut report).and_then(|text| parse_toml::<EventFile>(&events_path, text, &mut report));
             let spec = text_of(&files, path, &mut report).and_then(|text| parse_toml::<MapFile>(path, text, &mut report));
-            package.maps.insert(id.to_string(), MapEntry { id: id.to_string(), file: path.clone(), spec });
+            package.maps.insert(id.to_string(), MapEntry { id: id.to_string(), file: path.clone(), spec, events });
         }
 
         package.problems = report.clone();

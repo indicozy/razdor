@@ -76,12 +76,19 @@ The importer's spec (decision D4 of `docs/specs/rzpack-modding-2026-11-30.md`). 
 
 ## Events (`Event`)
 
-Slice 1: an event converts only when it is exactly one of the format's victory kinds (`defeat_all`, `defeat_army`,
-`capture`, `reach`) and is the scenario's `victory_event`. Every other event is **dropped** and listed in `gaps.md`
-(its index, kind, archetype and the condition and result fields it uses; never its texts). Their texts are not
-copied into the package in slice 1. A map whose victory event matches no kind gets `victory.kind = "defeat_all"` only
-if that is exactly what it does; otherwise the import fails for that map with the reason, and the corpus test counts
-it. Converting events into triggers is slice 2, after reading the gap report.
+Revised 2026-11-30 during step 7 (Claude's call while the owner slept; reported to the owner): events are kept raw instead of
+dropped, so nothing is lost and a converted map plays like the original once the runtime is ported.
+
+- Every event goes into `maps/<id>/events.dtm.toml` as `[[event]]` with every field of `Event`, `EventConditions`,
+  `EventResults` and `FlagScript` by its Rust name. Its texts (`title`, `question`, `message`) go into `texts/ru.toml`
+  under `event.<n>.title` etc., and the event holds the keys. `custom_picture` is dropped with a gap (pictures wait for
+  the asset overlay, D5).
+- `[victory]`: when the scenario's victory event is exactly one of the format's kinds (`defeat_all`, `defeat_army`,
+  `capture`, `reach`), it is typed. Otherwise `kind = "dtm"`: the victory is the raw event that `header.victory_event`
+  names. With `events.dtm.toml` present, compile takes the event list from it verbatim and generates no victory event or
+  point of its own.
+- Each raw event gets one `raw` gap line (its index, kind, archetype; never its texts). Converting raw events into the
+  format's triggers is slice 2, after reading the gap report.
 
 ## Determinism and tests
 

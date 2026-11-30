@@ -993,11 +993,15 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         points.push(point);
     }
 
-    // The victory: one event, scanned globally (its conditions), or local at a point (reach).
+    // The victory: one event, scanned globally (its conditions), or local at a point (reach). An
+    // imported map with `events.dtm.toml` carries its events raw: the victory event is kept in
+    // the file like every other, so nothing is generated here.
     let victory = m.victory.get_ref();
+    let raw_events = pkg.maps.get(map_id).and_then(|e| e.events.as_ref());
     let mut conditions = EventConditions::default();
     let mut kind = 1u8;
-    match victory {
+    if raw_events.is_none() {
+        match victory {
         Victory::DefeatAll { .. } => {
             let enemies: Vec<u8> = armies.iter().filter(|a| a.faction == 4).map(|a| a.id).collect();
             conditions.beaten_check = 1;
@@ -1026,6 +1030,11 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
                 event_count: 1,
                 ..Point::default()
             });
+        }
+        Victory::Dtm => {
+            r.error(file, None, "victory: kind = \"dtm\" needs `events.dtm.toml` in the map folder");
+            return Err(r);
+        }
         }
     }
     let message = match victory.message() {
@@ -1064,17 +1073,38 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         }
         named = resolved;
     }
-    let event = Event {
-        kind,
-        start_time: header.start_time,
-        once: 1,
-        conditions,
-        results: EventResults { picture: 201, ..EventResults::default() },
-        title: format!("{title}#VICTORY"),
-        message,
-        ..Event::default()
+    let events: Vec<Event> = match raw_events {
+        Some(events_file) => {
+            let mut out = Vec::with_capacity(events_file.event.len());
+            for (i, spec) in events_file.event.iter().enumerate() {
+                let ev_title = texts.get(&format!("event.{i}.title")).unwrap_or_default();
+                let ev_question = texts.get(&format!("event.{i}.question")).unwrap_or_default();
+                let ev_message = texts.get(&format!("event.{i}.message")).unwrap_or_default();
+                out.push(spec.to_event(ev_title, ev_question, ev_message));
+            }
+            // The header's victory/defeat slots must point at an event the file carries.
+            for (field, id) in [("victory_event", header.victory_event), ("defeat_event", header.defeat_event)] {
+                if id > out.len() as u16 {
+                    r.error(file, None, format!("[ext.dtm] {field} is {id}, but the events file holds {} event{}", out.len(), if out.len() == 1 { "" } else { "s" }));
+                    return Err(r);
+                }
+            }
+            out
+        }
+        None => vec![Event {
+            kind,
+            start_time: header.start_time,
+            once: 1,
+            conditions,
+            results: EventResults { picture: 201, ..EventResults::default() },
+            title: format!("{title}#VICTORY"),
+            message,
+            ..Event::default()
+        }],
     };
-    header.victory_event = 1;
+    if raw_events.is_none() {
+        header.victory_event = 1;
+    }
     // The header keeps the named characters' units in its slots (`Scenario::parse_payload` reads
     // them back from there).
     for (slot, nc) in header.named_character_slots.iter_mut().zip(&named) {
@@ -1091,7 +1121,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         buildings,
         armies,
         points,
-        events: vec![event],
+        events,
         title,
         description: match &m.description {
             Some(d) => text(d)?,
