@@ -3,7 +3,12 @@
 # Hero, Building, Army and Objects are in the other catalogs (game.txt, world.txt, common.txt).
 
 # Docks (tab titles)
+Clear the search = Очистить поиск
+Drag to reorder = Перетащите, чтобы изменить порядок
+Duplicate the selected row = Повторить выбранную строку
 File system = Файлы
+Remove the selected row = Удалить выбранную строку
+Reset to the base value = Вернуть исходное значение
 Script = Скрипт
 Problems = Проблемы
 Output = Вывод
@@ -16,6 +21,7 @@ No file open: pick a text file in the file system. = Файл не открыт:
 # Problems and output
 No problems. Press Check to look again. = Проблем нет. Нажмите «Проверка», чтобы проверить снова.
 Error = Ошибка
+Search fields = Поиск полей
 Warning = Предупреждение
 Hint: {hint} = Подсказка: {hint}
 Nothing yet. = Пока пусто.
@@ -37,6 +43,8 @@ No map to show. = Нет карты для показа.
 # Step 3: menus, undo, outside changes, the drag on the map
 Undone: {label} = Отменено: {label}
 Redone: {label} = Возвращено: {label}
+{label}: key in the file = {label}: ключ в файле
+{n} cells outside the selection were not pasted = Клетки вне выделения не вставлены: {n}
 {path} changed on disk: reloaded (Ctrl+Z takes the old text back) = {path} изменён на диске: перечитан (Ctrl+Z вернёт прежний текст)
 {path} reloaded from disk (Ctrl+Z takes the old text back) = {path} перечитан с диска (Ctrl+Z вернёт прежний текст)
 {path} kept: the disk text is the saved one now = {path} оставлен: текст на диске теперь считается сохранённым
@@ -232,7 +240,6 @@ Brush smaller = Кисть меньше
 Click a cell: its terrain becomes the brush (Alt while painting does the same) = Щелчок по клетке: её местность станет кистью (Alt при рисовании то же)
 Click places the armed stamp = Щелчок ставит выбранный штамп
 Click takes the cell's terrain = Щелчок берёт местность клетки
-Dead forest = Мёртвый лес
 Density = Плотность
 Density less = Плотность меньше
 Density more = Плотность больше

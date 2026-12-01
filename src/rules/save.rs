@@ -2816,7 +2816,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "fixture: story_package uses dt:militiaman/dt:bandit (unit 62), absent from the demo content, so the restore guard refuses it; give the fixture a content with those units (Studio round TODO)"]
     fn a_package_game_saved_mid_story_loads_with_its_story() {
         use crate::pack::open::test_support::{opened, story_package};
         use crate::rules::triggers::{Ending, When};

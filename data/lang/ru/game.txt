@@ -34,6 +34,7 @@ Downloading the game: {mb} / {all} MB, {pct}%. = Скачивается игра
 2. Do not unpack it: Razdor reads the .zip itself. = 2. Не распаковывайте его: Раздор читает .zip сам.
 Pick the game archive… = Выбрать архив игры…
 Press «Download the game»: Razdor downloads the game archive (43 MB) from GitHub or the Razdor server (Razdor's community releases) and installs it. = Нажмите «Скачать игру»: Раздор скачает архив игры (43 МБ) с GitHub или с сервера Раздора (релизы сообщества Раздора) и установит его.
+this save needs the package {name}: open it and load the save again = для этого сохранения нужен пакет {name}: откройте его и загрузите сохранение снова
 Version 1.8 with Community Update 1.2. = Версия 1.8 с Community Update 1.2.
 Choose the archive… = Выбрать архив…
 Loading the game = Загрузка игры
