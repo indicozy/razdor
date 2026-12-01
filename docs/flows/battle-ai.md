@@ -352,8 +352,8 @@ BattleView::ai_move (computer's turn) → max_move → MaxThinker::poll(battle)
   `max_guard_keeps_casters_out_of_a_lethal_hit` (install battles 46 and 71 of `custom_battles`
   seed 99) fails with the filter removed.
 - **Tables** (`max_ai/tables.rs`, `MaxTables`, one per battle in the `MaxThinker`, shared by
-  its searches): positions are keyed by `Battle::max_key`, a 128-bit hash (two SipHash
-  digests) of every field of `Battle` and `Fighter` that the future depends on (the fields are
+  its searches): positions are keyed by `Battle::max_key`, a 128-bit hash (two 64-bit
+  multiply-mix streams, `Mix128`, fed word by word as `Hash` writes them, no byte buffer) of every field of `Battle` and `Fighter` that the future depends on (the fields are
   destructured by name, so a new field does not build until it is placed), the patch's globals
   and the searching side. The transposition table holds, per position, bounds of its score at
   up to three (depth, leaf class) pairs and the best move; the leaf class is the distance from
@@ -412,7 +412,7 @@ BattleView::ai_move (computer's turn) → max_move → MaxThinker::poll(battle)
   deepest completed depth decides); unasked, it stops at `PONDER_LIMIT`.
 
 - **Copies** (profiled with perf on the E-cores: rollouts ~88% of the time, the keys ~25%,
-  allocations ~15%): the key hash is MurmurHash3 x64 128 (`murmur3_128`) and leaves out what
+  allocations ~15%): the key hash is `Mix128` (streamed, no byte buffer; before 2026-12-01 it was MurmurHash3 x64 128 over a buffer, which cost +25% instructions when streamed) and leaves out what
   the rules never read; the search copies positions into the buffers of old ones
   (`Search::scratch`, one per distance from the root, and one for rollouts) with `clone_from`,
   which `Battle`, `Fighter` and `Stats` implement by hand (`src/rules/battle/clone.rs`) to

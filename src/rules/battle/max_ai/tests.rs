@@ -551,14 +551,6 @@ fn max_pause_per_action_with_pondering() {
     }
 }
 
-/// The key's hash is MurmurHash3 x64 128 (its reference values, seed 0).
-#[test]
-fn the_key_hash_is_murmur3() {
-    assert_eq!(tables::murmur3_128(b""), 0);
-    let h = tables::murmur3_128(b"hello");
-    assert_eq!((h as u64, (h >> 64) as u64), (0xcbd8a7b341bd9b02, 0x5b1e906a48ae1d19));
-}
-
 /// Everything of a battle the search could change: its key for both sides, every fighter
 /// field, the log.
 fn snapshot(b: &Battle) -> (StateKey, StateKey, String, Vec<String>) {

@@ -1876,12 +1876,12 @@ impl Battle {
 
     /// Long-strike targets from column `col`: the nearest front unit of `team` to the right
     /// (c+2, c+3 …) and to the left (c−2, c−3 …).
-    fn long_strike_targets(&self, team: Team, col: u8) -> Vec<usize> {
+    fn long_strike_targets(&self, team: Team, col: u8) -> [Option<usize>; 2] {
         let front = |c: i32| (0..self.formation.cols as i32).contains(&c).then(|| self.at(team, Slot::new(Row::Front, c as u8))).flatten();
         let c = col as i32;
         let right = (c + 2..self.formation.cols as i32).find_map(front);
         let left = (0..=c - 2).rev().find_map(front);
-        [right, left].into_iter().flatten().collect()
+        [right, left]
     }
 
     /// The enemy front row is "clear" opposite `col` (484ac8): the cells c−1, c and c+1 all
@@ -1931,7 +1931,7 @@ impl Battle {
             if f.is_warrior() && from.row == Row::Front {
                 if adjacent {
                     kind = Some(Melee);
-                } else if self.front_near_empty(t.team, from.col) && self.long_strike_targets(t.team, from.col).contains(&target) {
+                } else if self.front_near_empty(t.team, from.col) && self.long_strike_targets(t.team, from.col).contains(&Some(target)) {
                     kind = Some(LongStrike);
                 }
             }
@@ -2015,7 +2015,9 @@ impl Battle {
     }
 
     fn all_options(&self, id: usize) -> Vec<(usize, ActionKind)> {
-        (0..self.fighters.len()).filter_map(|t| self.option_at(id, self.fighters[id].slot, t).map(|k| (t, k))).collect()
+        let mut v = Vec::with_capacity(self.fighters.len());
+        v.extend((0..self.fighters.len()).filter_map(|t| self.option_at(id, self.fighters[id].slot, t).map(|k| (t, k))));
+        v
     }
 
     /// A unit that could attack but cannot from where it stands (e.g. a warrior in the back

@@ -2,76 +2,94 @@
 //! decides how it goes on, the transposition table of searched positions and the cache of
 //! rollouts, kept for the whole battle and shared by the threads that search it.
 
-use crate::local;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::Mutex;
 
 use super::*;
 
-/// A position's key: a 128-bit hash (two SipHash-1-3 digests) of every field of the battle
-/// that its future depends on, the Community patch's globals and the searching side. Two
-/// different positions share a key with a chance of about 2⁻¹²⁸ per pair: never in practice.
+/// A position's key: a 128-bit hash (two 64-bit multiply-mix streams, `Mix128`) of every field
+/// of the battle that its future depends on, the Community patch's globals and the searching
+/// side. Any change of one written word changes the key; a collision between two positions
+/// could only swap a table's answer, so the streams are built to make it unlikely.
 pub type StateKey = u128;
 
-/// Collects the bytes `Hash` writes.
-struct Sink<'a>(&'a mut Vec<u8>);
+/// A position's key stream: two 64-bit multiply-mix states, fed one 64-bit word at a time as
+/// `Hash` writes them (no byte buffer). Each word goes through both states with different
+/// constants and rotations, so the two halves are independent; `finish` mixes the count of words.
+struct Mix128 {
+    a: u64,
+    b: u64,
+    words: u64,
+}
 
-impl Hasher for Sink<'_> {
+const K1: u64 = 0x9e37_79b9_7f4a_7c15;
+const K2: u64 = 0xc2b2_ae3d_27d4_eb4f;
+
+#[inline(always)]
+fn mix64(mut k: u64) -> u64 {
+    k ^= k >> 33;
+    k = k.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    k ^= k >> 33;
+    k
+}
+
+impl Mix128 {
+    fn new() -> Self {
+        Mix128 { a: 0x243f_6a88_85a3_08d3, b: 0x1319_8a2e_0370_7344, words: 0 }
+    }
+
+    #[inline(always)]
+    fn word(&mut self, v: u64) {
+        self.words += 1;
+        self.a = (self.a ^ v).wrapping_mul(K1);
+        self.a = (self.a ^ (self.a >> 31)).rotate_left(29);
+        self.b = (self.b ^ v.rotate_left(32)).wrapping_mul(K2);
+        self.b = (self.b ^ (self.b >> 29)).rotate_left(31);
+    }
+
+    fn digest(&self) -> u128 {
+        let h1 = mix64(self.a ^ self.words.wrapping_mul(K2));
+        let h2 = mix64(self.b.wrapping_add(self.words.wrapping_mul(K1)));
+        ((h2 as u128) << 64) | h1 as u128
+    }
+}
+
+impl Hasher for Mix128 {
     fn write(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.word(u64::from_le_bytes(c.try_into().unwrap_or_default()));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut t = [0u8; 8];
+            t[..rest.len()].copy_from_slice(rest);
+            self.word(u64::from_le_bytes(t) ^ ((rest.len() as u64) << 56));
+        }
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.word(i as u64 | 1 << 60);
+    }
+    fn write_u16(&mut self, i: u16) {
+        self.word(i as u64 | 2 << 60);
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.word(i as u64 | 4 << 60);
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.word(i);
+    }
+    fn write_u128(&mut self, i: u128) {
+        self.word(i as u64);
+        self.word((i >> 64) as u64);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.word(i as u64);
     }
     fn finish(&self) -> u64 {
-        0
+        self.digest() as u64
     }
-}
-
-/// MurmurHash3 x64 128 (Austin Appleby's, public domain), seed 0: a well-mixed 128-bit hash
-/// several times faster than SipHash; the keys are no secret, only collisions matter.
-pub(super) fn murmur3_128(data: &[u8]) -> u128 {
-    const C1: u64 = 0x87c3_7b91_1142_53d5;
-    const C2: u64 = 0x4cf5_ad43_2745_937f;
-    fn fmix(mut k: u64) -> u64 {
-        k ^= k >> 33;
-        k = k.wrapping_mul(0xff51_afd7_ed55_8ccd);
-        k ^= k >> 33;
-        k = k.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-        k ^ (k >> 33)
-    }
-    let (mut h1, mut h2) = (0u64, 0u64);
-    let mut blocks = data.chunks_exact(16);
-    for b in &mut blocks {
-        let k1 = u64::from_le_bytes(b[..8].try_into().unwrap_or_default());
-        let k2 = u64::from_le_bytes(b[8..].try_into().unwrap_or_default());
-        h1 ^= k1.wrapping_mul(C1).rotate_left(31).wrapping_mul(C2);
-        h1 = h1.rotate_left(27).wrapping_add(h2).wrapping_mul(5).wrapping_add(0x52dc_e729);
-        h2 ^= k2.wrapping_mul(C2).rotate_left(33).wrapping_mul(C1);
-        h2 = h2.rotate_left(31).wrapping_add(h1).wrapping_mul(5).wrapping_add(0x3849_5ab5);
-    }
-    let tail = blocks.remainder();
-    let mut t = [0u8; 16];
-    t[..tail.len()].copy_from_slice(tail);
-    let (k1, k2) = (u64::from_le_bytes(t[..8].try_into().unwrap_or_default()), u64::from_le_bytes(t[8..].try_into().unwrap_or_default()));
-    if tail.len() > 8 {
-        h2 ^= k2.wrapping_mul(C2).rotate_left(33).wrapping_mul(C1);
-    }
-    if !tail.is_empty() {
-        h1 ^= k1.wrapping_mul(C1).rotate_left(31).wrapping_mul(C2);
-    }
-    let len = data.len() as u64;
-    h1 ^= len;
-    h2 ^= len;
-    h1 = h1.wrapping_add(h2);
-    h2 = h2.wrapping_add(h1);
-    h1 = fmix(h1);
-    h2 = fmix(h2);
-    h1 = h1.wrapping_add(h2);
-    h2 = h2.wrapping_add(h1);
-    ((h2 as u128) << 64) | h1 as u128
-}
-
-local! {
-    static KEY_BYTES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl Battle {
@@ -83,12 +101,9 @@ impl Battle {
     /// cards alone show (the stats at the start, the items, the world spells, the potion
     /// sign), which the rules never read.
     pub(crate) fn max_key(&self, side: Team) -> StateKey {
-        KEY_BYTES.with(|buf| {
-            let mut buf = buf.borrow_mut();
-            buf.clear();
-            self.write_key(&mut Sink(&mut buf), side);
-            murmur3_128(&buf)
-        })
+        let mut m = Mix128::new();
+        self.write_key(&mut m, side);
+        m.digest()
     }
 
     fn write_key(&self, h: &mut impl Hasher, side: Team) {
@@ -395,5 +410,49 @@ impl MaxTables {
 
     pub fn is_empty(&self) -> bool {
         self.len() == (0, 0)
+    }
+}
+
+#[cfg(test)]
+mod key_hash_tests {
+    use super::*;
+
+    fn digest(words: &[u64]) -> u128 {
+        let mut m = Mix128::new();
+        for &w in words {
+            m.write_u64(w);
+        }
+        m.digest()
+    }
+
+    /// The key depends on every word written, their order and their number.
+    #[test]
+    fn the_key_follows_every_word_written() {
+        let base: Vec<u64> = (0..40u64).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 7).collect();
+        let d = digest(&base);
+        assert_eq!(d, digest(&base));
+        for i in 0..base.len() {
+            let mut w = base.clone();
+            w[i] ^= 1 << (i % 64);
+            assert_ne!(digest(&w), d, "word {i} changed");
+        }
+        assert_ne!(digest(&base[..39]), d);
+        let mut swapped = base.clone();
+        swapped.swap(3, 4);
+        assert_ne!(digest(&swapped), d);
+    }
+
+    /// Byte writes are absorbed in order, whatever their sizes.
+    #[test]
+    fn byte_writes_are_absorbed_in_order() {
+        let mut a = Mix128::new();
+        a.write(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        let mut b = Mix128::new();
+        b.write(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        b.write(&[9]);
+        assert_eq!(a.digest(), b.digest());
+        let mut c = Mix128::new();
+        c.write(&[9, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_ne!(a.digest(), c.digest());
     }
 }
