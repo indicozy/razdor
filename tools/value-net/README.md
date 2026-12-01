@@ -38,3 +38,18 @@ The net's training and measurement (plan M1, steps B1-B3):
 - `eval.py`: measures on split 1 (and its random custom battles) against the rollout and the
   search value; writes the table and the gate verdict. Split 1 is read only here.
 - `test_train.py`: unit tests on a synthetic folder (`python -I -m unittest discover -s tools/value-net -p 'test_*.py'`).
+
+The integer net (plan B4): `export.py` quantises a checkpoint to `<name>.vnet` (the weights
+file `src/rules/battle/max_ai/value/net.rs` loads, integer arithmetic only) and `<name>.ref`
+(about 200 held-out positions with the outputs the integer arithmetic gives; the Rust test
+`net_matches_python` must reproduce them exactly). Example:
+
+```sh
+/mnt/ai_models/razdor-scratch/value-net/venv/bin/python -I tools/value-net/export.py \
+    --data /mnt/ai_models/razdor-scratch/value-net/data/<name> \
+    --ckpt /mnt/ai_models/razdor-scratch/value-net/ckpt/<name>/S32.pt \
+    --out /mnt/ai_models/razdor-scratch/value-net/ckpt/<name>
+```
+
+It prints the float-against-integer agreement on the held-out split. Its unit tests are in
+`test_export.py` (run with the other Python tests above).

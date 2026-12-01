@@ -16,6 +16,7 @@
 //! (the bench and the quick battle promise the same numbers on every machine).
 
 pub(crate) mod features;
+pub(crate) mod net;
 #[cfg(test)]
 pub(crate) mod gen;
 #[cfg(test)]

@@ -103,15 +103,16 @@ def load(folder, rollout_extra=False):
     margin, m_ok = _margin(sp_own, sp_other, now_own, now_other, ds)
     ro_margin, ro_ok = _margin(ro_own, ro_other, now_own, now_other, ds)
     m_ok &= sp != 0
+    # The rollout's four numbers as the search has them (outcome, own worth, other worth,
+    # steps); the residual net's extra inputs are made from them by `rollout_inputs`.
+    roll = np.stack([
+        ro.astype(np.int64),
+        np.where(_valid(ro_own, ds), ro_own, 0),
+        np.where(_valid(ro_other, ds), ro_other, 0),
+        np.clip(np.where(_valid(ds.label("rollout_steps"), ds), ds.label("rollout_steps"), 0), 0, 32767),
+    ], axis=1).astype(np.int64)
     if rollout_extra:
-        steps = np.clip(np.where(_valid(ds.label("rollout_steps"), ds), ds.label("rollout_steps"), 0), 0, 32767)
-        extra = np.stack([
-            ro.astype(np.int64) * CLIP,
-            lg(np.where(_valid(ro_own, ds), ro_own, 0)),
-            lg(np.where(_valid(ro_other, ds), ro_other, 0)),
-            steps,
-        ], axis=1).astype(np.int16)
-        g = np.concatenate([g, extra], axis=1)
+        g = np.concatenate([g, rollout_inputs(roll)], axis=1)
     split = ds.meta[:, ds.meta_names.index("split")].astype(np.int8)
     install = np.asarray(ds.meta[:, ds.meta_names.index("install")])
     set_ = np.asarray(ds.meta[:, ds.meta_names.index("set")]).astype(np.int16)
@@ -128,7 +129,7 @@ def load(folder, rollout_extra=False):
         "margin": margin.astype(np.float32), "m_ok": m_ok,
         "ro_margin": ro_margin.astype(np.float32), "ro_ok": ro_ok & (ro != 0),
         "split": split, "set": set_, "cluster": cluster.reshape(-1).astype(np.int64),
-        "set_names": ds.sets, "records": n, "fields": fields,
+        "set_names": ds.sets, "records": n, "fields": fields, "roll": roll,
     }
 
 
@@ -139,6 +140,16 @@ def _margin(own, other, now_own, now_other, ds):
     ok &= den > 0
     val = np.where(ok, (own - other).astype(np.float64) / np.where(den > 0, den, 1.0), 0.0)
     return np.clip(val, -1.0, 1.0), ok
+
+
+def rollout_inputs(roll):
+    """The residual net's four extra globals from the rollout numbers `[outcome, own, other,
+    steps]` (int64 rows): outcome × 127, lg(own), lg(other), steps clipped to 0..32767. The
+    integer inference (`export.py`, `net.rs`) makes the same four numbers."""
+    roll = np.asarray(roll, dtype=np.int64)
+    return np.stack([
+        roll[:, 0] * CLIP, lg(roll[:, 1]), lg(roll[:, 2]), np.clip(roll[:, 3], 0, 32767),
+    ], axis=1).astype(np.int16)
 
 
 def normalize(x, shift):
