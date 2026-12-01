@@ -1,7 +1,8 @@
 //! The value network's laboratory (Razdor's; the 2026-12-01 brief): a small net trained by
 //! self-play to stand in for most of «Максимум»'s rollout leaf evaluation
-//! (`docs/flows/value-net.md`). Lab only, for now: nothing here runs in the game (the module
-//! is compiled for the tests alone) and nothing in the search reads it.
+//! (`docs/flows/value-net.md`). Lab only: the search reads the net only through
+//! `MaxBudget::value_net`, which the game never sets, and the dataset's pipeline (`gen`) and
+//! the tests are compiled for the tests alone.
 //!
 //! - [`features`]: a battle position as a fixed vector of integers, the net's input. The
 //!   same code will encode the leaves in the search, so it is complete (every field

@@ -2,8 +2,8 @@
 
 **Status (2026-12-01, A4):** the input's encoding and the dataset's pipeline exist and are
 tested (M0, then the fixes A1–A4: `mm` games are Max on both sides, one copy of each start,
-log-scale columns instead of clamping, a faster encoder); nothing in the game or in the search
-reads them (the module is compiled for the tests alone). M1 trains the net, M2 puts it into the search behind a `MaxBudget` field, M3
+log-scale columns instead of clamping, a faster encoder); the search reads the net only behind
+`MaxBudget::value_net` (off in the game, C2; the lab's `max:<n>:net=<path>:s|:r` spec sets it). M1 trains the net, M2 puts it into the search, M3
 iterates the self-play. The plan and the milestones are the owner's brief of 2026-12-01.
 
 ## Why
