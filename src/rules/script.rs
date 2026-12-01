@@ -270,12 +270,13 @@ impl Game {
         };
         let id = self.world.armies[i].id;
         // No scan once the army has fallen (events.md §11, as in `run_script`).
-        if id == 0 || self.script.is_none() || self.army_fallen() {
+        // Razdor package triggers (S3-H); nothing without a story: the guard is R's then.
+        if id == 0 || (self.script.is_none() && self.story.is_none()) || self.army_fallen() {
             events.push(e);
             return false;
         }
         self.met_armies.insert(id);
-        let after = match self.script.take() {
+        let mut after = match self.script.take() {
             Some(mut engine) => {
                 let out = engine.meet(self, id);
                 self.script = Some(engine);
@@ -283,13 +284,18 @@ impl Game {
             }
             None => Vec::new(),
         };
+        // Razdor package triggers (S3-H); nothing without a story. The package's meeting
+        // triggers (`hero_meets_army`) run after the scenario's events; a trigger that fired
+        // counts as an event that fired.
+        let (story, story_fired) = self.story_meet(id);
+        after.extend(story);
         let now = self.world.armies.iter().position(|a| a.id == id);
         // The scan counts as having fired only when it stops on an event's window (a message
         // or a question; 0x4abfbc returns 1 then): silent events fire, finish and the scan
         // goes on, and when it runs out it returns 0 (0x4a7b80 clears the silent-run flag
         // 0x674966 on each event that does not pass), so the battle opens all the same.
         // РК4's «- Колдуны мертвы» fires silently on every scan once the warlocks are beaten.
-        let mut fired = after.iter().any(super::game::fires);
+        let mut fired = after.iter().any(super::game::fires) || story_fired;
         // The noon (0x4abfbc): when no event opens a window in this scan, no spell is being read
         // and the noon is due, the noon report is the scan's event. It is paid here (`pay_noon`)
         // and the battle does not open; a meeting event that fires wins, and the noon waits for

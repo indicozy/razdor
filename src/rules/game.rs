@@ -1921,6 +1921,8 @@ impl Game {
         }
         loop {
             let mut it = Vec::new();
+            // Razdor package triggers (S3-H); nothing without a story.
+            let before_step = self.tile();
             let (stepping, mut go) = if self.pause.is_some() {
                 match self.run_pause(keep_going, &mut it) {
                     Some(done) => done,
@@ -1964,6 +1966,12 @@ impl Game {
                 if self.wait_ticks == 0 || self.foe.is_some() || it.iter().any(fires) {
                     self.end_reading(&mut it);
                 }
+            }
+            // Razdor package triggers (S3-H); nothing without a story. A story moment of a new cell
+            // joins the step's events here, so a dialog it opens stops the walk like any other window.
+            if stepping && self.story.is_some() && self.tile() != before_step {
+                let to = self.tile();
+                it.extend(self.story_events(super::triggers::When::HeroEnters(crate::pack::triggers::Place::Cell(to.0, to.1))));
             }
             let stop = !go || it.iter().any(Event::needs_reading);
             events.append(&mut it);
@@ -2162,6 +2170,11 @@ impl Game {
                     self.world.give_to_player(l);
                     self.chronicle_capture(l);
                     it.push(Event::Captured(l));
+                    // Razdor package triggers (S3-H); nothing without a story.
+                    if self.story.is_some() {
+                        let id = self.world.locations[l].id;
+                        it.extend(self.story_events(super::triggers::When::BuildingCaptured(id)));
+                    }
                 }
             }
             None => {}
@@ -2379,6 +2392,11 @@ impl Game {
         self.recount_hero();
         events.push(Event::Arrived(l));
         events.extend(self.auto_tribute(l));
+        // Razdor package triggers (S3-H); nothing without a story.
+        if self.story.is_some() {
+            let id = self.world.locations[l].id;
+            events.extend(self.story_events(super::triggers::When::HeroEntersBuilding(id)));
+        }
     }
 
     /// What stops or changes the hero's step onto `next` (world.md §4.2, 0x4ad94c), in this
@@ -2739,6 +2757,12 @@ impl Game {
             self.midnight();
         }
         self.clock.set_total_minutes(end);
+        // Razdor package triggers (S3-H); nothing without a story.
+        let days: Vec<u64> = if self.story.is_some() {
+            ticks.iter().filter_map(|t| if let Tick::Midnight(d) = t { Some(*d) } else { None }).collect()
+        } else {
+            Vec::new()
+        };
         for tick in ticks {
             match tick {
                 Tick::Midnight(_) => {}
@@ -2758,6 +2782,14 @@ impl Game {
         let deferred = consumes_contact && self.contact_army().is_some();
         if let Some(day) = self.noon_due.filter(|_| !fired && self.reading.is_none() && !deferred) {
             self.pay_noon_report(day, events);
+        }
+        // Razdor package triggers (S3-H); nothing without a story. The moments of each midnight
+        // come after the scenario's events, as in v2.
+        if self.story.is_some() {
+            for day in days {
+                let story = self.story_midnight(day);
+                events.extend(story);
+            }
         }
     }
 
@@ -3115,6 +3147,8 @@ impl Game {
         let _rec = crate::rules::recording::actions::scope(self, || crate::rules::recording::actions::PlayerAction::ResolveBattle);
         crate::diag::play(&self.clock.label(), &format!("BATTLE log:\n  {}\nBATTLE ends: {:?} after {} turns", battle.log.join("\n  "), battle.outcome(), battle.round));
         let start = self.chronicle_battle_start();
+        // Razdor package triggers (S3-H); nothing without a story.
+        let before = self.story_battle_snapshot();
         let result = self.settle_battle(battle);
         self.chronicle_battle(start, battle, &result);
         // A building taken from its garrison is not entered: he fought it from the cell
@@ -3123,6 +3157,11 @@ impl Game {
         // under Wine on РК1's ruins).
         let after = self.run_script();
         self.pending.extend(after);
+        // Razdor package triggers (S3-H); nothing without a story.
+        if let Some(before) = before {
+            let events = self.story_battle_end(before);
+            self.pending.extend(events);
+        }
         result
     }
 

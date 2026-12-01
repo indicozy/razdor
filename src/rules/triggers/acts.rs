@@ -575,4 +575,46 @@ mod tests {
         let active = g.journal_rows(Tab::Active);
         assert_eq!((active.len(), active[0].chapter), (1, 1), "updated on the next map, it is listed there");
     }
+
+    // Razdor package triggers (S3-H); nothing without a story.
+    #[test]
+    fn a_meeting_trigger_fires_for_its_army_and_a_once_one_only_once() {
+        let mut g = game();
+        let greet = trig("greet", When::HeroMeetsArmy(7), vec![], vec![Act::Add { name: "greeted".into(), value: 1, min: None, max: None }]);
+        g.attach_story(story(&[("greeted", VarValue::Int(0))], vec![greet], vec![]));
+        assert!(!g.story_meet(8).1, "another army: no trigger fires");
+        assert!(g.story_meet(7).1, "its meeting fires the trigger");
+        assert_eq!(g.story_var("greeted"), Some(VarValue::Int(1)));
+        assert!(!g.story_meet(7).1, "a once trigger is spent by its first meeting");
+    }
+
+    // Razdor package triggers (S3-H); nothing without a story.
+    #[test]
+    fn a_meeting_the_ai_starts_fires_a_trigger_that_is_not_once_each_time() {
+        let mut g = game();
+        g.world.spawn_army(7, (5, 5), 1, 0, Vec::new(), 10);
+        let i = g.world.armies.len() - 1;
+        let greet = Trigger { once: false, ..trig("greet", When::HeroMeetsArmy(7), vec![], vec![Act::Add { name: "greeted".into(), value: 1, min: None, max: None }]) };
+        g.attach_story(story(&[("greeted", VarValue::Int(0))], vec![greet], vec![]));
+        let mut events = Vec::new();
+        assert!(g.meet(Event::Met(i), &mut events), "the AI's greeting fires the trigger");
+        assert!(g.meet(Event::Met(i), &mut events), "not once: it fires at the next meeting too");
+        assert_eq!(g.story_var("greeted"), Some(VarValue::Int(2)));
+        let mut events = Vec::new();
+        assert!(g.meet(Event::Encounter(i), &mut events), "an attack the trigger answers");
+        assert!(g.foe.is_none(), "no battle opens: the event fired");
+        assert_eq!(g.story_var("greeted"), Some(VarValue::Int(3)));
+    }
+
+    // Razdor package triggers (S3-H); nothing without a story.
+    #[test]
+    fn a_meeting_trigger_that_fires_without_a_dialog_still_counts_as_fired() {
+        let mut g = game();
+        let quiet = Trigger { once: false, ..trig("quiet", When::HeroMeetsArmy(7), vec![], vec![Act::Set("seen".into(), VarValue::Bool(true))]) };
+        g.attach_story(story(&[("seen", VarValue::Bool(false))], vec![quiet], vec![]));
+        let (events, fired) = g.story_meet(7);
+        assert!(fired, "its actions ran");
+        assert!(events.is_empty(), "no window opened: {events:?}");
+        assert_eq!(g.story_var("seen"), Some(VarValue::Bool(true)));
+    }
 }
