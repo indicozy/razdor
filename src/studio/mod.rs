@@ -43,7 +43,10 @@ pub mod newpkg;
 pub mod objects;
 pub mod region;
 pub mod select;
+pub mod story;
+pub mod story_graph;
 pub mod texts;
+pub mod vars;
 pub mod worker;
 #[cfg(test)]
 mod tests;
