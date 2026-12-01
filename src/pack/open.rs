@@ -102,7 +102,7 @@ pub fn open(path: &Path, map: Option<&str>, lang: &str, install: &DtInstall) -> 
 /// `hash` is the package's [`package_hash`]. The tests open packages this way without an install.
 pub fn build(package: &Package, hash: u64, path: &Path, map: &str, compiled: Compiled, lang: &str) -> Result<Opened, String> {
     let manifest = package.manifest.as_ref().ok_or("the package has no package.toml")?;
-    let story = triggers::compile(package, lang, map, &compiled.names, story_seed(&manifest.id, map, RUN_SEED)).map_err(|errors| errors.join("\n"))?;
+    let story = triggers::compile(package, lang, map, &compiled.names, story_seed(&manifest.id, map, RUN_SEED)).map_err(|errors| errors.iter().map(|e| e.text()).collect::<Vec<_>>().join("\n"))?;
     Ok(Opened {
         id: manifest.id.clone(),
         version: manifest.version.clone(),

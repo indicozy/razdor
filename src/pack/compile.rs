@@ -122,7 +122,7 @@ pub fn compile_drawn(pkg: &Package, install: &DtInstall, lang: &str, map_id: &st
 }
 
 /// The compile of one map, after the checks (see [`compile_with`] and [`compile_drawn`]).
-fn compile_map(pkg: &Package, base: &Base, lang: &str, map_id: &str) -> Result<Compiled, Report> {
+pub(crate) fn compile_map(pkg: &Package, base: &Base, lang: &str, map_id: &str) -> Result<Compiled, Report> {
     let mut r = Report::default();
     let texts = Texts { pkg, lang };
     let units = unit_ids(pkg);

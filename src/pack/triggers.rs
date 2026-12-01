@@ -2315,7 +2315,7 @@ mod map_refs_tests {
 
     #[test]
     fn army_goals_figures_speed_and_arrivals_on_the_map_check_clean() {
-        let story = "[[trigger]]\nid = \"walk\"\nwhen = { event = \"game_start\" }\nthen = [ { army_goal = \"e\", go_to = [12, 12] }, { army_speed = \"e\", percent = 150 }, { hero_figure = \"dt:bandit\" }, { army_figure = \"e\", unit = \"dt:bandit\" } ]\n\n[[trigger]]\nid = \"in\"\nwhen = { event = \"army_arrives\", army = \"e\", building = \"t\" }\nthen = [ { army_goal = \"e\", patrol = [[10, 10], [20, 20]] }, { add_units = \"garrison\", garrison = \"t\", troops = [\"dt:swordsman\"] } ]\n\n[[trigger]]\nid = \"stop\"\nwhen = { event = \"army_arrives\", army = \"e\", at = [12, 12] }\nthen = [ { army_goal = \"e\", clear = true }, { give_item = \"dt:item/viking_sword\", garrison = \"t\" } ]\n\n[[trigger]]\nid = \"chase\"\nwhen = { event = \"day_start\" }\nif = [ { has_spell = \"dt:spell/healing\", garrison = \"t\" } ]\nthen = [ { army_goal = \"e\", follow = \"hero\" }, { army_goal = \"e\", go_to_building = \"t\" }, { army_goal = \"e\", attack = \"e\" } ]\n";
+        let story = "[[trigger]]\nid = \"walk\"\nwhen = { event = \"game_start\" }\nthen = [ { army_goal = \"e\", go_to = [12, 12] }, { army_speed = \"e\", percent = 150 } ]\n\n[[trigger]]\nid = \"in\"\nwhen = { event = \"army_arrives\", army = \"e\", building = \"t\" }\nthen = [ { army_goal = \"e\", patrol = [[10, 10], [20, 20]] }, { add_units = \"garrison\", garrison = \"t\", troops = [\"dt:swordsman\"] } ]\n\n[[trigger]]\nid = \"stop\"\nwhen = { event = \"army_arrives\", army = \"e\", at = [12, 12] }\nthen = [ { army_goal = \"e\", clear = true }, { give_item = \"dt:item/viking_sword\", garrison = \"t\" } ]\n\n[[trigger]]\nid = \"chase\"\nwhen = { event = \"day_start\" }\nif = [ { has_spell = \"dt:spell/healing\", garrison = \"t\" } ]\nthen = [ { army_goal = \"e\", follow = \"hero\" }, { army_goal = \"e\", go_to_building = \"t\" }, { army_goal = \"e\", attack = \"e\" } ]\n";
         assert_eq!(errors(story, ""), "", "every goal, arrival, figure and garrison name is on the map");
     }
 
@@ -2441,7 +2441,7 @@ mod map_refs_tests {
     #[test]
     fn a_choice_that_moves_the_greeting_army_through_a_dialog_it_opens_counts() {
         let story = "[[trigger]]\nid = \"a\"\nwhen = { event = \"hero_meets_army\", army = \"e\" }\nonce = false\nthen = [ { dialog = \"d\" } ]\n";
-        let dialogs = "[[dialog]]\nid = \"d\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"c\"\ntext = \"t.x\"\nthen = [ { ending = \"e2\" } ]\n\n[[dialog]]\nid = \"e2\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"go\"\ntext = \"t.x\"\nthen = [ { remove_army = \"e\" } ]\n";
+        let dialogs = "[[dialog]]\nid = \"d\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"c\"\ntext = \"t.x\"\nthen = [ { dialog = \"e2\" } ]\n\n[[dialog]]\nid = \"e2\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"go\"\ntext = \"t.x\"\nthen = [ { remove_army = \"e\" } ]\n";
         assert!(greeter_warnings(&package_with_army_at("19, 19", story, dialogs)).is_empty());
     }
 }

@@ -11,7 +11,7 @@ use crate::pack::triggers::{self as pt};
 use crate::rules::ai::goals::{Goal, GoalTarget};
 use crate::rules::events::Holder as DtHolder;
 use crate::rules::units::{SpellSlot, SPELL_SLOTS};
-pub fn compile(pkg: &Package, lang: &str, map: &str, resolve: &dyn Resolve, seed: u32) -> Result<Story, Vec<String>> {
+pub fn compile(pkg: &Package, lang: &str, map: &str, resolve: &dyn Resolve, seed: u32) -> Result<Story, Vec<StoryError>> {
     let mut b = Builder {
         pkg,
         resolve,
@@ -93,7 +93,7 @@ pub fn named_text(texts: &BTreeMap<String, String>, id: &str, map: &str) -> Stri
 
 /// Compiles conditions (a campaign's `if`, `campaign.toml`) against the names of a map, as a
 /// trigger's `if` is compiled.
-pub fn compile_conditions(pkg: &Package, resolve: &dyn Resolve, conds: &[pt::Cond]) -> Result<Vec<Cond>, Vec<String>> {
+pub fn compile_conditions(pkg: &Package, resolve: &dyn Resolve, conds: &[pt::Cond]) -> Result<Vec<Cond>, Vec<StoryError>> {
     let mut b = Builder {
         pkg,
         resolve,
@@ -146,6 +146,22 @@ fn default_of(v: &pt::Var) -> VarValue {
     v.default.clone()
 }
 
+/// A reason the story does not compile. `code` is a package diagnostic code (`T004`, `T005`, ...), or
+/// empty when the error has no code yet; `at` is where the table being compiled is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryError {
+    pub code: &'static str,
+    pub at: String,
+    pub message: String,
+}
+
+impl StoryError {
+    /// The plain text of the error: `at: message`.
+    pub fn text(&self) -> String {
+        format!("{}: {}", self.at, self.message)
+    }
+}
+
 struct Builder<'a> {
     pkg: &'a Package,
     resolve: &'a dyn Resolve,
@@ -159,7 +175,7 @@ struct Builder<'a> {
     building_names: BTreeMap<u16, String>,
     /// Where the table being compiled is, for the errors.
     at: String,
-    errors: Vec<String>,
+    errors: Vec<StoryError>,
 }
 
 impl Builder<'_> {
@@ -184,7 +200,11 @@ impl Builder<'_> {
     }
 
     fn fail<T>(&mut self, message: impl Into<String>) -> Option<T> {
-        self.errors.push(format!("{}: {}", self.at, message.into()));
+        self.fail_code("", message)
+    }
+
+    fn fail_code<T>(&mut self, code: &'static str, message: impl Into<String>) -> Option<T> {
+        self.errors.push(StoryError { code, at: self.at.clone(), message: message.into() });
         None
     }
 
@@ -197,7 +217,7 @@ impl Builder<'_> {
                 self.army_names.insert(id, name.to_string());
                 Some(id)
             }
-            None => self.fail(format!("no army `{name}`: a spawn_army of this package or a scenario army")),
+            None => self.fail_code("T004", format!("no army `{name}`: a spawn_army of this package or a scenario army")),
         }
     }
 
@@ -220,7 +240,7 @@ impl Builder<'_> {
                 self.building_names.insert(id, name.to_string());
                 Some(id)
             }
-            None => self.fail(format!("no building `{name}` in the scenario")),
+            None => self.fail_code("T004", format!("no building `{name}` in the scenario")),
         }
     }
 
@@ -233,7 +253,7 @@ impl Builder<'_> {
         match id {
             Some(u) if u.0 <= 255 => Some(u),
             Some(_) => self.fail(format!("unit `{r}` has an id above 255: not supported yet")),
-            None => self.fail(format!("unit `{r}` does not resolve")),
+            None => self.fail_code("T004", format!("unit `{r}` does not resolve")),
         }
     }
 
@@ -245,7 +265,7 @@ impl Builder<'_> {
         };
         match id {
             Some(i) => Some(i),
-            None => self.fail(format!("item `{r}` does not resolve")),
+            None => self.fail_code("T004", format!("item `{r}` does not resolve")),
         }
     }
 
@@ -253,9 +273,9 @@ impl Builder<'_> {
         match r {
             Ref::Dt { kind: DtKind::Spell, alias } => match aliases::resolve(DtKind::Spell, alias) {
                 Some(s) => Some(s),
-                None => self.fail(format!("spell `{r}` does not resolve")),
+                None => self.fail_code("T004", format!("spell `{r}` does not resolve")),
             },
-            _ => self.fail(format!("spell `{r}` is not a base spell")),
+            _ => self.fail_code("T004", format!("spell `{r}` is not a base spell")),
         }
     }
 
@@ -279,7 +299,7 @@ impl Builder<'_> {
 
     /// A cut action (not in this round): the package is refused, by name.
     fn cut<T>(&mut self, action: &str) -> Option<T> {
-        self.fail(format!("{action} is not supported yet (Razdor Studio round 2026-12-01)"))
+        self.fail_code("T005", format!("{action} is not supported yet (Razdor Studio round 2026-12-01)"))
     }
 
     fn entity(&mut self, e: &pt::Entity) -> Option<Entity> {
@@ -293,7 +313,7 @@ impl Builder<'_> {
         if self.pkg.vars.iter().any(|v| v.value.name == name) {
             Some(())
         } else {
-            self.fail(format!("variable `{name}` is not declared"))
+            self.fail_code("V001", format!("variable `{name}` is not declared"))
         }
     }
 
@@ -363,7 +383,7 @@ impl Builder<'_> {
             }
             pt::Action::Dialog(d) => {
                 if !self.pkg.dialogs.iter().any(|x| &x.value.id == d) {
-                    return self.fail(format!("no dialog `{d}`"));
+                    return self.fail_code("T004", format!("no dialog `{d}`"));
                 }
                 Act::Dialog(d.clone())
             }
@@ -608,7 +628,7 @@ mod tests {
             ("triggers/main.toml", "[[trigger]]\nid = \"t\"\nwhen = { event = \"army_defeated\", army = \"ghost\" }\nthen = [ { give_gold = 1 } ]\n"),
         ]);
         let errs = compile(&pkg, "en", "demo", &NoScenario, 1).unwrap_err();
-        assert!(errs.iter().any(|e| e.contains("no army `ghost`") && e.contains("triggers/main.toml:")), "{errs:?}");
+        assert!(errs.iter().any(|e| e.text().contains("no army `ghost`") && e.text().contains("triggers/main.toml:")), "{errs:?}");
     }
 
     #[test]
@@ -680,6 +700,6 @@ mod tests {
             ("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"dt\" } ]\n"),
         ]);
         let errs = compile(&pkg, "en", "demo", &NoScenario, 1).unwrap_err();
-        assert!(errs.iter().any(|e| e.contains("start_battle is not supported yet")), "{errs:?}");
+        assert!(errs.iter().any(|e| e.text().contains("start_battle is not supported yet")), "{errs:?}");
     }
 }
