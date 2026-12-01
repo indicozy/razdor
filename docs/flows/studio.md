@@ -75,7 +75,8 @@ upright phone is not a layout goal. The Story workspace shows a note that it is 
 
 - The game has no window for a package dialog: `Event::Package` is raised but not drawn; nothing in the UI
   calls `answer_story_dialog` or `story_end`, so an ending does not end the game.
-- A game started by Play saves with `Install.pack: None` (save and battle restart fail) and always as a Knight.
+- A game started by Play saves with `Install.pack: None` (save and battle restart fail) and always as a Knight. Backlog,
+  with saving a play-test run as a video (the owner, 2026-12-01).
 - Edit paths (new trigger, template, row edit, choice add/remove, variable rename, map pick) are checked in
   screenshots only; the matching `razdor-pack` subcommands do not exist yet.
 - Backlog (docs/specs/studio-editor-2026-12-01.md): Lua and field battles, `hero_figure`/`army_figure`,

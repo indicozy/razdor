@@ -58,6 +58,8 @@ no phone-specific layout this round.
 - New trigger fields for confirmed gaps with the original (Q12). Verified table: "Package triggers vs the original's events" in `docs/OPEN_QUESTIONS.md` (new trigger fields for the confirmed gaps: see OPEN_QUESTIONS.md).
 - `hero_figure` (and its sibling `army_figure`): draw the hero or an army on the map with another unit's figure or an
   army model, kept in the save. Пепельная Марка uses it 8 times and cannot open without it.
+- Saving a game started with Play (F5): today it saves with no package attached (the save and a battle restart fail)
+  and always as a Knight. Together with it: save a play-test run as a video (the owner, 2026-12-01).
 - Converting raw DT events into typed triggers; dialog node graph; scenario settings editing (Q15b).
 
 ## Rules that apply
