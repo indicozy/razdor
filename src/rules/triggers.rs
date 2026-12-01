@@ -23,6 +23,9 @@ use super::map::Tile;
 
 use crate::pack::triggers::{Cmp, Place, VarKind, VarValue, Until};
 
+pub mod compile;
+pub use compile::*;
+
 /// The first id of a package's army or named character: the k-th one is `PACKAGE_BASE + k`.
 /// Scenario armies and named characters of the base game stay below it.
 pub const PACKAGE_BASE: u8 = 200;
