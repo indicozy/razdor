@@ -33,7 +33,8 @@ impl Doctrine {
 /// The most damage fighter `a` can deal `t` next turn from its cell or any cell it can move to
 /// (0 for an ally, or when either is not standing).
 fn best_damage(b: &Battle, a: usize, t: usize) -> i64 {
-    if b.fighters[a].team == b.fighters[t].team {
+    let standing = |f: usize| b.fighters[f].alive() && !b.fighters[f].surrendered;
+    if b.fighters[a].team == b.fighters[t].team || !standing(a) || !standing(t) {
         return 0;
     }
     let mut cells = b.moves(a);
@@ -92,4 +93,62 @@ pub(super) fn lost_pick(b: &Battle, actor: usize, moves: &[MaxMove], values: &[i
         }
     }
     pick.map(|(i, _)| (moves[i], values[i]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::content::Content;
+
+    /// A battle of the demo's units: the player's `ours` then the enemy's `theirs`, each as
+    /// (unit id, slot), begun.
+    fn battle(ours: &[(u32, Slot)], theirs: &[(u32, Slot)]) -> Battle {
+        let c = Arc::new(Content::builtin());
+        let squad: Vec<Unit> = ours.iter().map(|&(id, s)| Unit::new(&c, UnitId(id), s)).collect();
+        let p: Vec<_> = squad.iter().enumerate().collect();
+        let e: Vec<Unit> = theirs.iter().map(|&(id, s)| Unit::new(&c, UnitId(id), s)).collect();
+        let mut b = Battle::new(c.clone(), &p, &e, Team::Player);
+        b.begin();
+        b
+    }
+
+    const FRONT2: Slot = Slot::new(Row::Front, 2);
+    const BACK2: Slot = Slot::new(Row::Back, 2);
+
+    #[test]
+    fn a_shooter_threatens_a_back_row_ally_and_nobody_reaches_a_healer_only_side() {
+        // Player: a healer in front, a knight in the back row. Enemy: an archer (a shooter).
+        let b = battle(&[(7, FRONT2), (1, BACK2)], &[(5, FRONT2)]);
+        let doc = Doctrine::new(&b);
+        let knight = 1;
+        assert!(doc.threat[knight] > 0, "an enemy archer must threaten the back-row knight");
+        // Enemy side with only a healer (no damage at all): nothing threatens the knight.
+        let calm = battle(&[(7, FRONT2), (1, BACK2)], &[(7, FRONT2)]);
+        let doc = Doctrine::new(&calm);
+        assert_eq!(doc.threat[knight], 0, "a healer deals no damage, so no threat");
+        assert_eq!(doc.output[knight], 0);
+    }
+
+    #[test]
+    fn a_dead_enemy_contributes_no_threat() {
+        let mut b = battle(&[(7, FRONT2), (1, BACK2)], &[(5, FRONT2)]);
+        let archer = b.fighters.iter().position(|f| f.team != Team::Player).unwrap();
+        b.fighters[archer].hp = 0;
+        let doc = Doctrine::new(&b);
+        assert_eq!(doc.threat[1], 0, "a dead archer must not threaten");
+        assert_eq!(doc.output[archer], 0, "a dead archer has no output");
+    }
+
+    #[test]
+    fn a_heal_on_the_ally_that_would_die_beats_a_heal_on_a_safe_one() {
+        // Player: a healer (fighter 0) and two knights (1 and 2); the enemy's archer threatens
+        // fighter 1 with twice its HP and nothing reaches fighter 2.
+        let b = battle(&[(7, FRONT2), (1, BACK2), (1, Slot::new(Row::Back, 3))], &[(5, FRONT2)]);
+        let (dying, safe) = (1, 2);
+        let mut threat = vec![0; b.fighters.len()];
+        threat[dying] = 2 * b.fighters[dying].hp.max(1) as i64;
+        let doc = Doctrine { threat, output: vec![0; b.fighters.len()] };
+        let heal = |t: usize| MaxMove(Some(Plan::Act(t, ActionKind::Heal)));
+        assert!(score(&b, 0, heal(dying), &doc) > score(&b, 0, heal(safe), &doc));
+    }
 }

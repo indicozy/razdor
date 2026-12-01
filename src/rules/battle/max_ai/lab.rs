@@ -47,47 +47,52 @@ pub fn budget(nodes: u64) -> MaxBudget {
 
 /// A line of the head-to-head: the original AI, or «Максимум» at a node budget, with the lab's
 /// candidate switches: `lost` plays the best depth-1 rollout on a lost position
-/// ([`LostPlay::BestRollout`]), `human` plays the human rollout policy ([`RolloutPolicy::Human`]).
+/// ([`LostPlay::BestRollout`]), `human` plays the human rollout policy ([`RolloutPolicy::Human`]),
+/// and `doc` turns on the doctrine ([`MaxBudget::doctrine`]: threat map and target rules).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Config {
     Original,
-    Max { nodes: u64, lost: bool, human: bool },
+    Max { nodes: u64, lost: bool, human: bool, doc: bool },
 }
 
 impl Config {
-    /// `orig`, or `max:<nodes>` (nodes above zero) with any of `:lost` and `:human` after it, each
-    /// once.
+    /// `orig`, or `max:<nodes>` (nodes above zero) with any of `:lost`, `:human` and `:doc` after it,
+    /// each once.
     pub fn parse(s: &str) -> Result<Config, String> {
-        let bad = || format!("a configuration is `orig` or `max:<nodes>[:lost][:human]`, not `{s}`");
+        let bad = || format!("a configuration is `orig` or `max:<nodes>[:lost][:human][:doc]`, not `{s}`");
         if s == "orig" {
             return Ok(Config::Original);
         }
         let mut parts = s.strip_prefix("max:").ok_or_else(bad)?.split(':');
         let nodes = parts.next().and_then(|n| n.parse::<u64>().ok()).filter(|&n| n > 0).ok_or_else(bad)?;
-        let (mut lost, mut human) = (false, false);
+        let (mut lost, mut human, mut doc) = (false, false, false);
         for flag in parts {
             let seen = match flag {
                 "lost" => std::mem::replace(&mut lost, true),
                 "human" => std::mem::replace(&mut human, true),
+                "doc" => std::mem::replace(&mut doc, true),
                 _ => return Err(bad()),
             };
             if seen {
                 return Err(bad());
             }
         }
-        Ok(Config::Max { nodes, lost, human })
+        Ok(Config::Max { nodes, lost, human, doc })
     }
 
     pub fn label(self) -> String {
         match self {
             Config::Original => "orig".into(),
-            Config::Max { nodes, lost, human } => {
+            Config::Max { nodes, lost, human, doc } => {
                 let mut label = format!("max:{nodes}");
                 if lost {
                     label.push_str(":lost");
                 }
                 if human {
                     label.push_str(":human");
+                }
+                if doc {
+                    label.push_str(":doc");
                 }
                 label
             }
@@ -98,9 +103,10 @@ impl Config {
     fn budget(self) -> Option<MaxBudget> {
         match self {
             Config::Original => None,
-            Config::Max { nodes, lost, human } => Some(MaxBudget {
+            Config::Max { nodes, lost, human, doc } => Some(MaxBudget {
                 lost_play: if lost { LostPlay::BestRollout } else { LostPlay::Original },
                 rollout: if human { RolloutPolicy::Human } else { RolloutPolicy::Original },
+                doctrine: doc,
                 ..budget(nodes)
             }),
         }
@@ -474,9 +480,12 @@ mod tests {
     #[test]
     fn configurations_parse_and_name_themselves() {
         assert_eq!(Config::parse("orig"), Ok(Config::Original));
-        assert_eq!(Config::parse("max:600"), Ok(Config::Max { nodes: 600, lost: false, human: false }));
+        assert_eq!(Config::parse("max:600"), Ok(Config::Max { nodes: 600, lost: false, human: false, doc: false }));
         assert_eq!(Config::parse("max:600:human:lost").map(Config::label), Ok("max:600:lost:human".into()));
-        assert_eq!(Config::Max { nodes: 4800, lost: false, human: false }.label(), "max:4800");
+        assert_eq!(Config::parse("max:600:lost:doc"), Ok(Config::Max { nodes: 600, lost: true, human: false, doc: true }));
+        assert_eq!(Config::parse("max:600:doc:lost:human").map(Config::label), Ok("max:600:lost:human:doc".into()));
+        assert!(Config::parse("max:600:doc:doc").is_err());
+        assert_eq!(Config::Max { nodes: 4800, lost: false, human: false, doc: false }.label(), "max:4800");
         assert!(Config::parse("max:0").is_err());
         assert!(Config::parse("max:").is_err());
         assert!(Config::parse("max:600:lost:lost").is_err());
