@@ -4999,7 +4999,7 @@ mod tests {
         let (Some(save), Some(dir)) = (std::env::var_os("RAZDOR_REPORT_SAVE"), std::env::var_os("RAZDOR_REPORT_DIR")) else { return };
         let dt = DtInstall::load(std::path::Path::new(&dir)).unwrap();
         let content = Arc::new(Content::from_dt(&dt));
-        let install = crate::rules::save::Install { dir: std::path::Path::new(&dir), content: content.clone() };
+        let install = crate::rules::save::Install { dir: std::path::Path::new(&dir), content: content.clone(), pack: None };
         let load = || crate::rules::save::load(std::path::Path::new(&save), content.clone(), Some(&install)).unwrap();
         let g = load();
         let k = g.squad.iter().position(|u| u.named == 6).expect("Большой Билли is in the army");

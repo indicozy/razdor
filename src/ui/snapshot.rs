@@ -654,7 +654,7 @@ fn sample_record(game: &mut Game, title: &str) {
 
 fn game_from_save(app: &mut App) -> Result<Option<Game>, String> {
     let Some(path) = std::env::var("RAZDOR_SCENE_SAVE").ok().filter(|p| !p.is_empty()) else { return Ok(None) };
-    let install = app.assets.dt.as_ref().zip(app.dt_content.clone()).map(|(d, content)| razdor::rules::save::Install { dir: &d.install.dir, content });
+    let install = app.assets.dt.as_ref().zip(app.dt_content.clone()).map(|(d, content)| razdor::rules::save::Install { dir: &d.install.dir, content, pack: None });
     let mut game = razdor::rules::save::load(std::path::Path::new(&path), app.demo.clone(), install.as_ref())
         .map_err(|e| format!("cannot load the save {path}: {e}"))?;
     super::main_menu::follow_settings(&app.audio.settings, &mut game);

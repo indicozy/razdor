@@ -1170,7 +1170,7 @@ fn every_difftest_list_plays_back_from_its_recording() {
     let Some(dir) = crate::dt::install::locate() else { return };
     let dt = crate::dt::install::DtInstall::load(&dir).unwrap();
     let content = Arc::new(Content::from_dt(&dt));
-    let install = crate::rules::save::Install { dir: &dt.dir, content: content.clone() };
+    let install = crate::rules::save::Install { dir: &dt.dir, content: content.clone(), pack: None };
     let lists = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/difftest")).unwrap();
     let mut paths: Vec<std::path::PathBuf> = lists.map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect();
     paths.sort();

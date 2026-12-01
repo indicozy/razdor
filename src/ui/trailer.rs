@@ -627,7 +627,7 @@ fn start(app: &mut App, cfg: &Config) -> Result<(), String> {
         "ranger" => HeroClass::Ranger,
         _ => HeroClass::Knight,
     };
-    let install = app.assets.dt.as_ref().zip(app.dt_content.clone()).map(|(d, content)| razdor::rules::save::Install { dir: &d.install.dir, content });
+    let install = app.assets.dt.as_ref().zip(app.dt_content.clone()).map(|(d, content)| razdor::rules::save::Install { dir: &d.install.dir, content, pack: None });
     let mut game = match &map {
         MapRef::Scenario(name) => {
             let index = app.scenarios.iter().position(|e| e.file == *name).ok_or_else(|| format!("no map {name} in the install"))?;

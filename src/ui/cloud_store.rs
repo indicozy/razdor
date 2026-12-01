@@ -240,6 +240,7 @@ pub fn origin_of(path: &Path) -> Option<String> {
 fn map_of(meta: &SaveMeta) -> String {
     match &meta.scenario {
         ScenarioRef::Map { file, .. } => save::map_slot_key_of_file(file),
+        ScenarioRef::Pack { id, map, .. } => save::map_slot_key_of_file(&format!("{id}/{map}")),
         ScenarioRef::Demo => "demo".to_string(),
     }
 }

@@ -1,0 +1,222 @@
+//! Opening a package's map as a game: the package read from its folder or `.rzpack`, checked, its
+//! map compiled on the install, its story compiled for that map, and the package's hash. The game
+//! plays the result; a save names the map by [`Opened::origin`] and finds the package again by its
+//! hash, never from the save's path as it is.
+//!
+//! Studio S3-I: the first map only (no campaign, no routes, no travel points).
+
+use std::path::{Path, PathBuf};
+
+use super::check::check;
+use super::compile::{self, Compiled};
+use super::files::Files;
+use super::load::Package;
+use crate::dt::data::{ArtefactDef, UnitDef};
+use crate::dt::dtm::Scenario;
+use crate::dt::install::DtInstall;
+use crate::rules::game::Game;
+use crate::rules::save::{fnv1a, ScenarioRef};
+use crate::rules::triggers::{self, Story};
+
+/// A package's map, opened: what a game of it needs.
+#[derive(Clone, Debug)]
+pub struct Opened {
+    /// The package's id and version (`package.toml`).
+    pub id: String,
+    pub version: String,
+    /// The package's content hash ([`package_hash`]). It identifies the package in a save; the
+    /// story's seed does not come from it ([`story_seed`]).
+    pub hash: u64,
+    /// The path the package was read from: its folder or its `.rzpack`.
+    pub path: PathBuf,
+    /// The map's id (its folder name).
+    pub map: String,
+    pub scenario: Scenario,
+    /// The package's units and items, with their new ids (`Content::with_package`).
+    pub units: Vec<UnitDef>,
+    pub items: Vec<ArtefactDef>,
+    /// `(new unit id, picture frame)` of each package unit with a picture.
+    pub pictures: Vec<(u32, usize)>,
+    /// The package's triggers and dialogs for this map.
+    pub story: Story,
+}
+
+/// The language the package's texts are read in: Russian when the game is, else English.
+pub fn lang() -> &'static str {
+    if matches!(crate::i18n::lang(), crate::i18n::Lang::Ru) {
+        "ru"
+    } else {
+        "en"
+    }
+}
+
+/// The content hash of a package: FNV-1a over each file's path and bytes, in path order.
+pub fn package_hash(files: &Files) -> u64 {
+    let mut bytes = Vec::new();
+    for path in files.paths() {
+        bytes.extend_from_slice(path.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(files.get(path).unwrap_or_default());
+        bytes.push(0);
+    }
+    fnv1a(&bytes)
+}
+
+/// The run seed a game is opened with when none is named.
+pub const RUN_SEED: u32 = 1;
+
+/// The seed of a package's story generator for a map and a run: FNV-1a over `id/map/run`, odd so
+/// never zero. It comes from the package's id, never its content: a text or unit edit leaves every
+/// battle and roll of the run as it was. (The content hash stays for the save's package check.)
+pub fn story_seed(id: &str, map: &str, run: u32) -> u32 {
+    (fnv1a(format!("{id}/{map}/{run}").as_bytes()) as u32) | 1
+}
+
+impl Opened {
+    /// This map's story seeded for run `run` ([`story_seed`]); the rest of the map is unchanged.
+    pub fn with_run(mut self, run: u32) -> Opened {
+        self.story.seed = story_seed(&self.id, &self.map, run);
+        self
+    }
+}
+
+/// Reads the package at `path` and opens its first map (`map` names another) on `install`. The
+/// errors are for a person: the package does not read or check, or the map does not compile.
+pub fn open(path: &Path, map: Option<&str>, lang: &str, install: &DtInstall) -> Result<Opened, String> {
+    let files = Files::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let hash = package_hash(&files);
+    let (package, _) = Package::parse(files);
+    let report = check(&package);
+    if report.has_errors() {
+        return Err(format!("{} does not check:\n{}", path.display(), report.to_text()));
+    }
+    let map_id = match map {
+        Some(m) => m.to_string(),
+        None => package.maps.keys().next().cloned().ok_or("the package has no map (maps/<id>/map.toml)")?,
+    };
+    let compiled = compile::compile(&package, install, lang, &map_id).map_err(|r| r.to_text())?;
+    build(&package, hash, path, &map_id, compiled, lang)
+}
+
+/// The opened map from a compiled map of `package`: its story is compiled against the map's ids.
+/// `hash` is the package's [`package_hash`]. The tests open packages this way without an install.
+pub fn build(package: &Package, hash: u64, path: &Path, map: &str, compiled: Compiled, lang: &str) -> Result<Opened, String> {
+    let manifest = package.manifest.as_ref().ok_or("the package has no package.toml")?;
+    let story = triggers::compile(package, lang, map, &compiled.names, story_seed(&manifest.id, map, RUN_SEED)).map_err(|errors| errors.join("\n"))?;
+    Ok(Opened {
+        id: manifest.id.clone(),
+        version: manifest.version.clone(),
+        hash,
+        path: path.to_path_buf(),
+        map: map.to_string(),
+        scenario: compiled.scenario,
+        units: compiled.units,
+        items: compiled.items,
+        pictures: compiled.pictures,
+        story,
+    })
+}
+
+impl Opened {
+    /// The reference a save names this map by.
+    pub fn origin(&self) -> ScenarioRef {
+        ScenarioRef::Pack { id: self.id.clone(), version: self.version.clone(), hash: self.hash, path: self.path.display().to_string(), map: self.map.clone() }
+    }
+
+    /// Starts the game of this map: its story is attached and its `game_start` moment raised (the
+    /// events wait in `Game::drain_events`, as the scenario's opening events do).
+    pub fn start(&self, g: &mut Game) {
+        g.set_origin(self.origin());
+        g.attach_story(self.story.clone());
+        g.start_story();
+    }
+
+    /// Whether this is the package a save names: the same id, version, content hash and map. The
+    /// path does not count: a save's path is a hint, and the package is found again by its hash.
+    pub fn same_package(&self, origin: &ScenarioRef) -> bool {
+        matches!(origin, ScenarioRef::Pack { id, version, hash, map, .. } if *id == self.id && *version == self.version && *hash == self.hash && *map == self.map)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::pack::compile::compile_with;
+    use crate::pack::compile::Base;
+    use crate::pack::terrain::{encode_rgb, DEFAULT_PALETTE};
+    use crate::rules::content::Content;
+
+    /// The package `story-test` with one map `m`: a 50×50 meadow, a knight hero, a bandit army and
+    /// a story. At the start a dialog «intro» (take, refuse); «take» sets `dread` to 2 and gives 50
+    /// gold; each week with `dread` at 2 or more spawns the host `host` (militiamen, stand-ins for the dead) at (10, 10), once;
+    /// beating the host is a victory.
+    pub fn story_package() -> Package {
+        let manifest = "id = \"story-test\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"story.title\"\nauthor = \"Razdor\"\nlicense = \"MIT\"\n";
+        let map = "title = \"map.title\"\nstart_date = \"1300-04-01\"\nrelations = [[3,3,0,-3],[3,3,0,-3],[0,0,3,-3],[-3,-3,-3,3]]\n\n[hero]\ncell = [5, 5]\nclasses = [\"knight\"]\ngold = 100\ntroops = [{ unit = \"dt:militiaman\", level = 1, count = 3 }]\n\n[[army]]\nid = \"e\"\nname = \"army.e\"\ncell = [30, 30]\nfaction = \"enemy\"\nmodel = \"bandits\"\ntroops = [{ unit = \"dt:bandit\", level = 1, count = 2 }]\n\n[victory]\nkind = \"reach\"\ncell = [45, 45]\nmessage = \"win.message\"\n";
+        let triggers = "[vars]\ndread = 0\n\n[[trigger]]\nid = \"start\"\nwhen = { event = \"game_start\" }\nthen = [ { dialog = \"intro\" } ]\n\n[[trigger]]\nid = \"take\"\nwhen = { event = \"dialog_choice\", dialog = \"intro\", choice = \"take\" }\nthen = [ { set = \"dread\", value = 2 }, { give_gold = 50 } ]\n\n[[trigger]]\nid = \"host\"\nwhen = { event = \"week_start\" }\nif = [ { var = \"dread\", op = \">=\", value = 2 } ]\nthen = [ { spawn_army = \"host\", at = [10, 10], faction = \"enemy\", model = 11, troops = [\"dt:militiaman\"] } ]\n\n[[trigger]]\nid = \"won\"\nwhen = { event = \"army_defeated\", army = \"host\" }\nthen = [ { victory = true } ]\n";
+        let dialog = "[[dialog]]\nid = \"intro\"\ntitle = \"intro.title\"\ntext = \"intro.text\"\n\n[[dialog.choice]]\nid = \"take\"\ntext = \"intro.take\"\n\n[[dialog.choice]]\nid = \"refuse\"\ntext = \"intro.refuse\"\n";
+        let texts = "[story]\ntitle = \"Story test\"\n\n[map]\ntitle = \"Map\"\n\n[intro]\ntitle = \"Intro\"\ntext = \"A rider waits.\"\ntake = \"Take the purse\"\nrefuse = \"Refuse\"\n\n[win]\nmessage = \"Won\"\n\n[army]\ne = \"Bandits\"\n";
+        let mut f = Files::default();
+        f.insert("package.toml", manifest);
+        f.insert("texts/en.toml", texts);
+        f.insert("maps/m/map.toml", map);
+        f.insert("maps/m/terrain.png", encode_rgb(50, 50, |_, _| DEFAULT_PALETTE[6].1));
+        f.insert("triggers/main.toml", triggers);
+        f.insert("dialogs/intro.toml", dialog);
+        Package::parse(f).0
+    }
+
+    /// The package's map `m` opened on the demo content.
+    pub fn opened(pkg: &Package) -> Opened {
+        let content = Content::builtin();
+        let picture = |_: u32| -> Option<usize> { None };
+        let base = Base { units: &content.units, items: &content.items, picture: &picture };
+        let compiled = compile_with(pkg, &base, "en", "m").unwrap_or_else(|r| panic!("{}", r.to_text()));
+        build(pkg, package_hash(&pkg.files), Path::new("story-test"), "m", compiled, "en").unwrap_or_else(|e| panic!("{e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pack::files::Files;
+
+    #[test]
+    fn the_hash_follows_the_content_not_the_order() {
+        let mut a = Files::default();
+        a.insert("package.toml", "x");
+        a.insert("texts/en.toml", "y");
+        let mut b = Files::default();
+        b.insert("texts/en.toml", "y");
+        b.insert("package.toml", "x");
+        assert_eq!(package_hash(&a), package_hash(&b));
+        b.insert("package.toml", "z");
+        assert_ne!(package_hash(&a), package_hash(&b));
+    }
+
+    #[test]
+    fn the_story_seed_is_the_ids_map_and_run_not_the_content() {
+        assert_eq!(story_seed("pkg", "brod", 1), story_seed("pkg", "brod", 1));
+        assert_ne!(story_seed("pkg", "brod", 1), story_seed("pkg", "brod", 2), "the run seed counts");
+        assert_ne!(story_seed("pkg", "brod", 1), story_seed("pkg", "salt", 1), "the map counts");
+        assert_ne!(story_seed("pkg", "brod", 1), story_seed("other", "brod", 1), "the id counts");
+        assert_eq!(story_seed("pkg", "brod", 3) & 1, 1, "odd, so never zero");
+    }
+
+    /// Two packages that differ only in a text file: the same story seed for the same map and run.
+    #[test]
+    fn a_text_edit_leaves_the_story_seed() {
+        let original = super::test_support::story_package();
+        let mut files = original.files.clone();
+        let text = std::str::from_utf8(original.files.get("texts/en.toml").expect("the texts")).expect("UTF-8").to_string();
+        files.insert("texts/en.toml", format!("{text}\n[extra]\nnote = \"An edit that changes no key the map uses.\"\n"));
+        let (edited, _) = Package::parse(files);
+        assert_ne!(package_hash(&original.files), package_hash(&edited.files), "the hash follows the edit");
+        let a = super::test_support::opened(&original);
+        let b = super::test_support::opened(&edited);
+        assert_eq!(a.story.seed, b.story.seed, "the seed does not follow the content");
+        assert_eq!(a.clone().with_run(5).story.seed, b.clone().with_run(5).story.seed, "the same run seed");
+        assert_ne!(a.clone().with_run(5).story.seed, a.story.seed, "another run seed, another seed");
+    }
+
+}

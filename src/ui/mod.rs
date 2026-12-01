@@ -333,6 +333,7 @@ fn finished<T>(job: &std::sync::mpsc::Receiver<T>) -> Option<Result<T, ()>> {
 pub(super) fn play_game_line(game: &Game, how: &str) -> String {
     let map = match &game.origin {
         Some(save::ScenarioRef::Map { file, .. }) => file.clone(),
+        Some(save::ScenarioRef::Pack { id, map, .. }) => format!("{id}/{map}"),
         Some(save::ScenarioRef::Demo) | None => "demo".into(),
     };
     format!(
@@ -967,7 +968,7 @@ impl App {
     /// same map file only). A pending battle starts again; a pending question is asked again.
     /// The battle under way played again from the game as it began (`BattleView::restart_state`).
     fn restart_battle(&mut self, meta: &save::SaveMeta, bytes: &[u8]) {
-        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content });
+        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: None });
         let restored = save::decode(bytes).and_then(|(_, game)| save::restore(meta, game, self.demo.clone(), install.as_ref()));
         match restored {
             Ok(mut game) => {
@@ -986,7 +987,7 @@ impl App {
     }
 
     fn load(&mut self, path: &std::path::Path) {
-        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content });
+        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: None });
         match save::load(path, self.demo.clone(), install.as_ref()) {
             Ok(mut game) => {
                 // Loading a save made earlier in the same run does not clear what the run has used (1532).
