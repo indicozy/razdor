@@ -602,7 +602,9 @@ mod tests {
         let dir: PathBuf = std::env::temp_dir().join(format!("razdor-native-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temp folder");
         let file = dir.join("crash-pending.json");
-        let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        // The child's exit status and output go into the failure text, so a CI failure says why
+        // the child died (a signal name, what it printed) and not only that no report came.
+        let out = std::process::Command::new(std::env::current_exe().expect("the test binary"))
             .args([
                 "--exact",
                 "telemetry::native::tests::a_native_segfault_writes_the_report",
@@ -610,10 +612,16 @@ mod tests {
                 "--test-threads=1",
             ])
             .env("RAZDOR_NATIVE_CHILD", &file)
-            .status()
+            .output()
             .expect("the child runs");
-        assert!(!status.success(), "the child died of the signal");
-        let bytes = std::fs::read(&file).expect("the child wrote the report");
+        let child = format!(
+            "{}; stdout: {:?}; stderr: {:?}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "the child died of the signal: {child}");
+        let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("the child wrote no report ({e}); child: {child}"));
         let _ = std::fs::remove_dir_all(&dir);
         let p = parse(&bytes);
         assert!(p.panic_text.starts_with("native crash: SIGSEGV"), "{}", p.panic_text);
