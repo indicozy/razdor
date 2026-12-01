@@ -556,6 +556,17 @@ impl Content {
         Content { formation, tactical: TacticalCache::default(), ..self.clone() }
     }
 
+    /// This content with a content package's units and items added (their ids are the package's,
+    /// see `pack::compile`). The ids must be new: a later definition of an id wins in the index.
+    #[allow(dead_code)] // S3-D..F of the Studio round call it (2026-12-01)
+    pub fn with_package(&self, units: Vec<UnitDef>, items: Vec<ArtefactDef>) -> Content {
+        let mut all_units = self.units.clone();
+        all_units.extend(units);
+        let mut all_items = self.items.clone();
+        all_items.extend(items);
+        Content { experimental: self.experimental, ..Content::new(all_units, all_items, self.spells.clone(), self.options.clone(), self.formation) }
+    }
+
     /// Content read from a Discord Times install. The formation is the Community wide row
     /// (2 × 6) when the player's `OptValue11` is on (as in his install), else the vanilla
     /// 3 × 4 (0x4b8974: 6 or 4 per row).
@@ -1015,6 +1026,16 @@ mod tests {
         // The footage: unit 28 fresh at 0/580, unit 14 at level 2 needs 560, hero 2 at
         // level 5 needs 590.
         assert_eq!((c.xp_to_next(UnitId(28), 1), c.xp_to_next(UnitId(14), 2), c.xp_to_next(UnitId(2), 5)), (580, 560, 590));
+    }
+
+    #[test]
+    fn with_package_adds_a_unit_and_an_item() {
+        let base = content(vec![unit(1, "Knight")], vec![item(1, ArtefactType::Ring)]);
+        let added = base.with_package(vec![unit(900, "Package unit")], vec![item(901, ArtefactType::Ring)]);
+        assert_eq!(added.unit(UnitId(900)).name, "Package unit");
+        assert_eq!(added.item(ItemId(901)).kind, ArtefactType::Ring);
+        assert_eq!(added.unit(UnitId(1)).name, "Knight");
+        assert!(base.try_unit(UnitId(900)).is_none(), "the base content is not changed");
     }
 }
 

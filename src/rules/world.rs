@@ -1486,6 +1486,9 @@ impl World {
                         a.ai.garrison_level = f.ai.garrison_level;
                     }
                 }
+                // A package's spawned army (`rules::triggers`): the scenario has no such army, and
+                // the save carries all of it.
+                None if a.id >= super::triggers::PACKAGE_BASE => {}
                 None => return Err(format!("army {} is not on the map", a.id)),
             }
         }
@@ -1588,6 +1591,51 @@ impl World {
             ship_marker: false,
             // A gang pays the player's XP in full (a map's army gives its byte 71).
             ai: AiProfile { exp_correction: 100, ..AiProfile::default() },
+            mind: AiMind::default(),
+        });
+    }
+
+    /// A package army (`rules::triggers`): on the map at `at`, with its own id and a fresh uid.
+    /// Hostile unless it is the player's (attitude −3, or 3 for the player's faction). It is an AI
+    /// army: steered by the AI and its goals; its record is set up by `Game::fresh_mind`.
+    #[allow(dead_code)] // S3-D..F of the Studio round call it (2026-12-01)
+    pub fn spawn_army(&mut self, id: u8, at: Tile, faction: u8, model: u8, troops: Vec<Troop>, speed: u32) {
+        self.next_uid = self.next_uid.max(FIRST_GANG_UID) + 1;
+        self.armies.push(Army {
+            id,
+            uid: self.next_uid,
+            name: String::new(),
+            leader_name: String::new(),
+            description: String::new(),
+            model,
+            figure: model,
+            pos: self.map.center(at),
+            home: None,
+            post: at,
+            box_centre: None,
+            patrols: false,
+            patrol_radius: 0,
+            troops,
+            faction,
+            // The loader's rule (`relation`, 0x4a0868): the player's attitude to the faction, from the
+            // scenario's matrix. A spawned army was always hostile before: a package's ally was an enemy.
+            attitude: relation(player_attitude_to(&self.relations, faction), 0),
+            gold: 0,
+            items: Vec::new(),
+            speed,
+            budget: 0.0,
+            walk: Walk::default(),
+            path: Vec::new(),
+            chasing: false,
+            ignore_until: 0.0,
+            talk: 0,
+            arrived: false,
+            rest_until: 0.0,
+            named: 0,
+            old_effects: Vec::new(),
+            ship: 0,
+            ship_marker: false,
+            ai: AiProfile::package_army(model, (faction as usize).checked_sub(1).and_then(|f| self.relations.get(f)).copied().unwrap_or([0; 4])),
             mind: AiMind::default(),
         });
     }
@@ -2247,6 +2295,30 @@ mod tests {
         w.give_to_player(0);
         let v = &w.locations[0];
         assert_eq!((v.owner, v.faction, v.attitude, v.relations), (Owner::Player, 1, 1, [1, -2, -3, -3]));
+    }
+
+    #[test]
+    fn a_spawned_package_army_gets_its_id_a_fresh_uid_and_its_tile() {
+        let c = content();
+        let mut w = World::from_scenario(&scenario(8, 8), &c);
+        let last = w.armies.iter().map(|a| a.uid).max().unwrap_or(0);
+        w.spawn_army(crate::rules::triggers::PACKAGE_BASE + 1, (3, 4), 2, 0, vec![Troop::new(c.unit_ids().next().unwrap(), 1, Slot::new(Row::Front, 2))], 10);
+        let a = w.armies.last().unwrap();
+        assert_eq!(a.id, crate::rules::triggers::PACKAGE_BASE + 1);
+        assert!(a.uid > last, "a fresh uid above the last one");
+        assert_eq!(a.uid, w.next_uid);
+        assert_eq!(a.post, (3, 4));
+        assert_eq!(a.pos, w.map.center((3, 4)));
+    }
+
+    #[test]
+    fn a_save_with_a_package_army_restores_without_error() {
+        let c = content();
+        let s = scenario(8, 8);
+        let mut w = World::from_scenario(&s, &c);
+        w.spawn_army(crate::rules::triggers::PACKAGE_BASE + 1, (3, 4), 2, 0, vec![Troop::new(c.unit_ids().next().unwrap(), 1, Slot::new(Row::Front, 2))], 10);
+        w.restore_statics(World::from_scenario(&s, &c)).unwrap();
+        assert!(w.armies.iter().any(|a| a.id == crate::rules::triggers::PACKAGE_BASE + 1));
     }
 }
 

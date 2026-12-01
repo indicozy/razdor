@@ -197,6 +197,17 @@ fn unknown_level() -> i32 {
 }
 
 impl AiProfile {
+
+    /// The profile of a package's army spawned by `World::spawn_army`: the one the package compiler
+    /// writes for a scenario army of the same model (`pack::compile`), with its behaviour
+    /// (`ARMY_MODELS`), its faction's attitudes (`relations`, the faction's row of the scenario's
+    /// matrix), garrison strength 50 and experience correction 100, and every other byte at 0.
+    #[allow(dead_code)] // S3-D..F of the Studio round call it (2026-12-01)
+    pub fn package_army(model: u8, relations: [i8; 4]) -> AiProfile {
+        let behaviour = crate::pack::compile::ARMY_MODELS.iter().find(|m| m.1 == model).map_or(0, |m| m.2);
+        AiProfile::from_dt(&DtArmy { model, behaviour, relations, garrison_strength: 50, exp_correction: 100, ..DtArmy::default() })
+    }
+
     /// The profile of a scenario army.
     pub fn from_dt(a: &DtArmy) -> AiProfile {
         AiProfile {
