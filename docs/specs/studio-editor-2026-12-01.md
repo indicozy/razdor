@@ -47,7 +47,7 @@ no phone-specific layout this round.
 
 - Lua for custom fights and other triggers (Q4).
 - A texts table for translators: every dialog and message text of a package, ru/en side by side (Q15a).
-- New trigger fields for confirmed gaps with the original (Q12).
+- New trigger fields for confirmed gaps with the original (Q12). Verified table: "Package triggers vs the original's events" in `docs/OPEN_QUESTIONS.md` (new trigger fields for the confirmed gaps: see OPEN_QUESTIONS.md).
 - Converting raw DT events into typed triggers; dialog node graph; scenario settings editing (Q15b).
 
 ## Rules that apply
