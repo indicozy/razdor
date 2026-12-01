@@ -43,6 +43,12 @@ no phone-specific layout this round.
   `razdor-pack` subcommand, so an agent can drive and fix a package without the UI. New slice S12.
 - Field battles (`start_battle`) and Lua stay out (backlog).
 
+## The owner's answers of 2026-12-01 morning (Telegram)
+
+- «Сюжет» workspace: mockup A (three columns: triggers | form | Dialogs/Map/Inspector; Problems + Variables below).
+- `start_battle`: option b, DT rules only (a normal DT battle with the named army, opened as a meeting). Field battles
+  (`lua:`) stay out. `hero_figure` and `sim_victory` stay cut (asked whether hero_figure should come).
+
 ## Backlog (wanted, not this round)
 
 - Lua for custom fights and other triggers (Q4).
