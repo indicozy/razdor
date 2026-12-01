@@ -71,6 +71,10 @@ fn check_stories(pkg: &Package, r: &mut Report) {
         let seed = story_seed(&manifest.id, map, RUN_SEED);
         let Err(errors) = crate::rules::triggers::compile(pkg, "en", map, &compiled.names, seed) else { continue };
         for e in errors {
+            // The package check reports T005 itself, with its field and no map compile needed.
+            if e.code == "T005" {
+                continue;
+            }
             if !seen.insert((e.code, e.at.clone(), e.message.clone())) {
                 continue;
             }
@@ -902,6 +906,18 @@ mod tests {
         let r = check(&Package::parse(f).0);
         assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("T005")), "{}", r.to_text());
         assert!(r.to_json().contains("\"code\": \"T005\""), "{}", r.to_json());
+    }
+
+    #[test]
+    fn a_cut_action_is_reported_without_a_map() {
+        let mut f = Files::default();
+        f.insert("package.toml", MANIFEST.as_bytes());
+        f.insert("texts/en.toml", "[story]\ntitle = \"Story\"\n\n[t]\nx = \"X\"\n".as_bytes());
+        f.insert("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"dt\" } ]\n".as_bytes());
+        let r = check(&Package::parse(f).0);
+        let t005: Vec<_> = r.diagnostics.iter().filter(|d| d.code.as_deref() == Some("T005")).collect();
+        assert_eq!(t005.len(), 1, "{}", r.to_text());
+        assert!(t005[0].field.is_some(), "{}", r.to_text());
     }
 
     #[test]

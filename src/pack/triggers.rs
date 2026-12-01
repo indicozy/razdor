@@ -1216,6 +1216,9 @@ pub fn check(pkg: &Package, r: &mut Report) {
         if let Event::VarChanged(name) = &t.value.when {
             ctx.var(r, &t.file, t.line, name);
         }
+        if t.value.when == Event::SimVictory {
+            unsupported(r, &t.file, t.line, &format!("{at}.when"), "sim_victory");
+        }
         for (n, c) in t.value.cond.iter().enumerate() {
             ctx.cond(r, &t.file, t.line, &format!("{at}.cond[{n}]"), c);
         }
@@ -1592,6 +1595,12 @@ impl Scope<'_, '_> {
     }
 }
 
+/// An action or event the Razdor packages cannot use yet (T005): checked on the package alone,
+/// so a story is reported even when its maps do not compile.
+fn unsupported(r: &mut Report, file: &str, line: u32, field: &str, name: &str) {
+    coded_at(r, "T005", file, line, field, format!("{name} is not supported yet in Razdor packages (Studio round 2026-12-01)"), "remove it, or use one that is supported (see `razdor-pack schema`)");
+}
+
 /// A diagnostic with its stable code and the field path it is about.
 fn coded_at(r: &mut Report, code: &'static str, file: &str, line: u32, field: &str, message: impl Into<String>, hint: impl Into<String>) {
     r.error_at(code, file, Some(line), Some(field), message, Some(hint.into()));
@@ -1680,6 +1689,11 @@ impl Ctx<'_> {
                 }
             }
             Action::Cast { spell, .. } | Action::ForgetSpell(spell) => self.spell(r, file, line, field, spell),
+            Action::StartBattle { .. } => unsupported(r, file, line, field, "start_battle"),
+            Action::VictoryTo(_) => unsupported(r, file, line, field, "victory_to"),
+            Action::Travel { .. } => unsupported(r, file, line, field, "travel"),
+            Action::HeroFigure(_) => unsupported(r, file, line, field, "hero_figure"),
+            Action::ArmyFigure { .. } => unsupported(r, file, line, field, "army_figure"),
             _ => {}
         }
     }
