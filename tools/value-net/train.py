@@ -84,6 +84,8 @@ def main():
     ap.add_argument("--wd", type=float, default=1e-4)
     ap.add_argument("--val-share", type=float, default=0.1)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--max-train", type=int, default=1000000,
+                    help="at most this many train positions (drawn at random, seed 0)")
     args = ap.parse_args()
     torch.set_num_threads(min(4, args.threads))
     torch.manual_seed(args.seed)
@@ -98,7 +100,8 @@ def main():
         log.flush()
 
     t0 = time.time()
-    D = data.load(args.data, rollout_extra=args.net == "R")
+    rows = data.select_rows(args.data, 0, args.max_train)
+    D = data.load(args.data, rollout_extra=args.net == "R", rows=rows)
     gdim = D["G"].shape[1]
     shift_g = torch.from_numpy(D["shift_G"]).to(dev)
     shift_u = torch.from_numpy(D["shift_U"]).to(dev)
@@ -109,7 +112,7 @@ def main():
     is_val = train0 & np.isin(D["cluster"], val_c)
     tr_idx = np.flatnonzero(train0 & ~is_val & (D["sp"] != 0))
     va_idx = np.flatnonzero(is_val & (D["sp"] != 0))
-    say(f"{args.name}: {args.net} hidden {args.hidden} gdim {gdim} data {args.data}: positions {D['records']}, "
+    say(f"{args.name}: {args.net} hidden {args.hidden} gdim {gdim} data {args.data}: positions {D['records']} of {D['records_total']}, "
         f"train {len(tr_idx)} (battles {len(np.unique(D['cluster'][tr_idx]))}), val {len(va_idx)} "
         f"(battles {len(val_c)}), split 1 not read; load {time.time() - t0:.1f} s on {dev}")
 

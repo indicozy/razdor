@@ -28,6 +28,7 @@ CLIP = 127
 ROWS = ("front", "back", "reserve")
 CELL_RE = re.compile(r"^(own|other)\.(front|back|reserve)\.c(\d+)\.(.+)$")
 SAMPLE = 200_000  # rows used for the shifts' percentile
+CHUNK = 32768  # rows per read block in `_gather`
 
 
 def layout(names):
@@ -64,9 +65,14 @@ def lg(v):
     return np.where(v > 0, n * 16 + frac, 0)
 
 
-def shifts_for(values):
-    """Per column: the smallest s with `99.9th percentile(|x|) >> s` at most CLIP."""
-    p = np.percentile(np.abs(values.astype(np.int64)), 99.9, axis=0)
+def shifts_for(values, block=256):
+    """Per column: the smallest s with `99.9th percentile(|x|) >> s` at most CLIP. Columns go in
+    blocks of `block`, so the int64 copy stays small (a 200k × 4716 sample would be 7.5 GB)."""
+    values = np.asarray(values)
+    p = np.concatenate([
+        np.percentile(np.abs(values[:, a:a + block].astype(np.int64)), 99.9, axis=0)
+        for a in range(0, values.shape[1], block)
+    ])
     s = np.zeros(p.shape, dtype=np.int64)
     for k in range(16):
         s += p >= (CLIP + 1) << k
@@ -77,23 +83,71 @@ def _valid(label, ds):
     return label != ds.no_label
 
 
-def load(folder, rollout_extra=False):
-    """Every position of a generated folder as numpy arrays (see the module doc). With
-    `rollout_extra`, `G` gets the residual net's four rollout inputs after the 67 globals:
-    the rollout's outcome × 127, lg(rollout own worth), lg(rollout other worth), rollout steps."""
+def select_rows(folder, split, max_rows=None, seed=0):
+    """The global row indices (sorted int64) of one split (0 train, 1 heldout), at most
+    `max_rows` of them, drawn at random with `seed`. Reads the meta only."""
+    ds = dataset.Dataset(folder)
+    idx = np.flatnonzero(np.asarray(ds.meta[:, ds.meta_names.index("split")]) == split)
+    if max_rows is not None and len(idx) > max_rows:
+        idx = np.sort(np.random.default_rng(seed).choice(idx, max_rows, replace=False))
+    return idx.astype(np.int64)
+
+
+def _rows(rows, total):
+    """`rows` as sorted int64 global indices (None: every row); raises unless they are unique,
+    increasing and inside 0..total-1."""
+    if rows is None:
+        return np.arange(total, dtype=np.int64)
+    rows = np.asarray(rows, dtype=np.int64)
+    if rows.ndim != 1 or (rows.size and (rows[0] < 0 or rows[-1] >= total or np.any(np.diff(rows) <= 0))):
+        raise ValueError("rows must be a 1-D, strictly increasing list of indices inside the dataset")
+    return rows
+
+
+def _gather(ds, rows, glob, cell_cols):
+    """The global columns `g` [n, len(glob)] and the cell columns `u` [n, 36, fields] of the
+    given rows (sorted global indices), int16. Each selected row is read on its own with
+    `pread`: memory-mapped pages would count toward the process's RSS."""
+    g = np.empty((len(rows), len(glob)), dtype=np.int16)
+    u = np.empty((len(rows), *cell_cols.shape), dtype=np.int16)
+    row_bytes = ds.width * 2
+    start = 0
+    for part in ds.manifest["parts"]:
+        k = part["records"]
+        lo, hi = np.searchsorted(rows, [start, start + k])
+        if hi > lo:
+            fd = os.open(os.path.join(ds.folder, part["features"]), os.O_RDONLY)
+            try:
+                buf = np.empty((min(CHUNK, hi - lo), ds.width), dtype="<i2")
+                for a in range(lo, hi, CHUNK):
+                    b = min(a + CHUNK, hi)
+                    for j, r in enumerate(rows[a:b] - start):
+                        if os.preadv(fd, [buf[j]], int(r) * row_bytes) != row_bytes:
+                            raise OSError(f"short read in {part['features']}")
+                    sub = buf[:b - a]
+                    g[a:b] = sub[:, glob]
+                    u[a:b] = sub[:, cell_cols]
+            finally:
+                os.close(fd)
+        start += k
+    return g, u
+
+
+def load(folder, rollout_extra=False, rows=None):
+    """Every position of a generated folder as numpy arrays (see the module doc), or only the
+    positions in `rows` (sorted global indices, see `select_rows`; None: all). Per-row arrays
+    follow `rows`; `records` is their count and `records_total` the folder's. The shifts are
+    always the population's: the percentile over a 200k sample of all split-0 positions, so they
+    match a full load and the checkpoints. With `rollout_extra`, `G` gets the residual net's four
+    rollout inputs after the 67 globals: the rollout's outcome × 127, lg(rollout own worth),
+    lg(rollout other worth), rollout steps."""
     ds = dataset.Dataset(folder)
     glob, cell_cols, fields = layout(ds.names)
-    n = ds.records
-    x = np.empty((n, len(ds.names)), dtype=np.int16)
-    start = 0
-    for feats, _ in (ds.part(p) for p in range(len(ds.manifest["parts"]))):
-        k = feats.shape[0]
-        x[start:start + k] = np.asarray(feats)
-        start += k
-    g = x[:, glob]
-    u = x[:, cell_cols]
-    del x
+    total = ds.records
+    rows = _rows(rows, total)
+    g, u = _gather(ds, rows, glob, cell_cols)
     occ = u[:, :, fields.index("listed")] != 0
+    # Labels and meta are small (a few tens of MB): whole columns, then the selected rows.
     sp = ds.outcome("selfplay_eval").astype(np.int8)
     ro = ds.outcome("rollout_eval").astype(np.int8)
     se = ds.outcome("search_value").astype(np.int8)
@@ -111,25 +165,33 @@ def load(folder, rollout_extra=False):
         np.where(_valid(ro_other, ds), ro_other, 0),
         np.clip(np.where(_valid(ds.label("rollout_steps"), ds), ds.label("rollout_steps"), 0), 0, 32767),
     ], axis=1).astype(np.int64)
-    if rollout_extra:
-        g = np.concatenate([g, rollout_inputs(roll)], axis=1)
     split = ds.meta[:, ds.meta_names.index("split")].astype(np.int8)
     install = np.asarray(ds.meta[:, ds.meta_names.index("install")])
     set_ = np.asarray(ds.meta[:, ds.meta_names.index("set")]).astype(np.int16)
     battle = np.asarray(ds.meta[:, ds.meta_names.index("battle")])
-    _, cluster = np.unique(np.stack([install, set_.astype(np.int64), battle], axis=1), axis=0, return_inverse=True)
+    _, cluster = np.unique(
+        np.stack([install[rows], set_[rows].astype(np.int64), battle[rows]], axis=1), axis=0, return_inverse=True)
+    if rollout_extra:
+        g = np.concatenate([g, rollout_inputs(roll[rows])], axis=1)
+    # The shifts: the population's 200k sample of split 0 (the same draw whatever `rows` is).
     train_rows = np.flatnonzero(split == 0)
     if len(train_rows) > SAMPLE:
         train_rows = np.random.default_rng(0).choice(train_rows, SAMPLE, replace=False)
-    shift_g = shifts_for(g[train_rows])
-    shift_u = shifts_for(u[train_rows].reshape(len(train_rows), -1)).reshape(u.shape[1:])
+    train_rows = np.sort(train_rows)
+    sample_g, sample_u = _gather(ds, train_rows, glob, cell_cols)
+    if rollout_extra:
+        sample_g = np.concatenate([sample_g, rollout_inputs(roll[train_rows])], axis=1)
+    shift_g = shifts_for(sample_g)
+    shift_u = shifts_for(sample_u.reshape(len(train_rows), -1)).reshape(u.shape[1:])
+    del sample_g, sample_u
     return {
         "G": g, "U": u, "occ": occ, "shift_G": shift_g, "shift_U": shift_u,
-        "sp": sp, "ro": ro, "se": se,
-        "margin": margin.astype(np.float32), "m_ok": m_ok,
-        "ro_margin": ro_margin.astype(np.float32), "ro_ok": ro_ok & (ro != 0),
-        "split": split, "set": set_, "cluster": cluster.reshape(-1).astype(np.int64),
-        "set_names": ds.sets, "records": n, "fields": fields, "roll": roll,
+        "sp": sp[rows], "ro": ro[rows], "se": se[rows],
+        "margin": margin[rows].astype(np.float32), "m_ok": m_ok[rows],
+        "ro_margin": ro_margin[rows].astype(np.float32), "ro_ok": (ro_ok & (ro != 0))[rows],
+        "split": split[rows], "set": set_[rows], "cluster": cluster.reshape(-1).astype(np.int64),
+        "set_names": ds.sets, "records": len(rows), "records_total": total,
+        "fields": fields, "roll": roll[rows],
     }
 
 

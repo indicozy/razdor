@@ -143,7 +143,7 @@ def main():
     args = ap.parse_args()
     torch.set_num_threads(4)
     dev = torch.device("cpu")
-    D = data.load(args.data, rollout_extra=True)
+    D = data.load(args.data, rollout_extra=True, rows=data.select_rows(args.data, 1))
     rand = D["set_names"].index(RANDOM_SET)
     held = (D["split"] == 1) & (D["sp"] != 0)
     subsets = {"full": held, "random": held & (D["set"] == rand)}
