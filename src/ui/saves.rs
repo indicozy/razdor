@@ -518,7 +518,7 @@ fn draw_cloud_mark(r: Rect, state: razdor::cloud::SaveState) {
 /// Razdor's pin of a save: a small painted sprite (`data/ui/pin-22.png`, gold when pinned;
 /// `pin-22-off.png`, grey, brighter on hover). Scaled with nearest filtering so the pixels stay crisp.
 fn draw_pin(r: Rect, on: bool, hover: bool) {
-    thread_local! {
+    local! {
         static PIN_ON: std::cell::OnceCell<Texture2D> = const { std::cell::OnceCell::new() };
         static PIN_OFF: std::cell::OnceCell<Texture2D> = const { std::cell::OnceCell::new() };
     }
