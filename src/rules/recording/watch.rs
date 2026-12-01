@@ -724,7 +724,7 @@ impl ReplayPlayer {
         // A restore is not a player's action, and it is not recorded either (the seeks and the marks restore
         // outside any playback call).
         let _read_only = hook::read_only();
-        let install = self.install.as_deref().map(|dir| Install { dir, content: self.content.clone() });
+        let install = self.install.as_deref().map(|dir| Install { dir, content: self.content.clone(), pack: None });
         Snapshot::from_bytes(bytes.to_vec()).restore(self.content.clone(), install.as_ref(), self.map.as_deref())
     }
 

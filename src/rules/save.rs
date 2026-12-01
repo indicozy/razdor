@@ -88,6 +88,11 @@ pub enum ScenarioRef {
     Demo,
     /// A map of the install: its file name without the extension and a hash of its bytes.
     Map { file: String, hash: u64 },
+    /// A map of a content package (`razdor --pack`, `pack::open`): the package's id and version,
+    /// its content hash, the path it was read from (a hint: a load finds the package among the
+    /// packages the player opened, by the hash, see `pack::trust`) and the map's id. The story is
+    /// attached again from the package.
+    Pack { id: String, version: String, hash: u64, path: String, map: String },
 }
 
 impl ScenarioRef {
@@ -169,6 +174,8 @@ pub enum SaveError {
     NoScenario,
     /// A map save, but `RAZDOR_DT_DIR` is not set or has no maps folder.
     NoInstall,
+    /// The content package the save was made from is not open (`Install::pack`).
+    PackageMissing(String),
     /// The map file is gone from the install.
     MapMissing(String),
     /// The map file's bytes differ from the saved game's.
@@ -193,6 +200,7 @@ impl std::fmt::Display for SaveError {
             SaveError::Version(v) => f.write_str(&trf!("the save is from another version (format {v}, this one reads {current})", v, current = FORMAT_VERSION)),
             SaveError::NoScenario => f.write_str(tr("this game's scenario is unknown, it cannot be saved")),
             SaveError::NoInstall => f.write_str(tr("this save needs your Discord Times install: set RAZDOR_DT_DIR")),
+            SaveError::PackageMissing(name) => f.write_str(&trf!("this save needs the package {name}: open it and load the save again", name)),
             // The scenario's map file (its name without the extension) is gone from Maps_Rus.
             SaveError::MapMissing(m) => f.write_str(&trf!("the scenario's map file \"{m}.DTm\" is missing from the game folder (Maps_Rus)", m)),
             SaveError::MapChanged(m) => f.write_str(&trf!("the map \"{m}\" has changed since the game was saved", m)),
@@ -360,6 +368,7 @@ fn plays(maps: &[(String, u64)], scenario: &ScenarioRef) -> bool {
     match scenario {
         ScenarioRef::Demo => true,
         ScenarioRef::Map { file, hash } => maps.iter().any(|(f, h)| f == file && h == hash),
+        ScenarioRef::Pack { .. } => false,
     }
 }
 
@@ -1349,6 +1358,8 @@ fn replay_referenced(games: &Path, file: &str) -> bool {
 pub struct Install<'a> {
     pub dir: &'a Path,
     pub content: Arc<Content>,
+    /// The package's map opened by the player, for a package game (see [`ScenarioRef::Pack`]).
+    pub pack: Option<&'a crate::pack::open::Opened>,
 }
 
 /// Reads and restores a save file (see [`restore`]).
@@ -1368,6 +1379,7 @@ pub fn restore(meta: &SaveMeta, mut game: Game, demo: Arc<Content>, install: Opt
     let _engine = crate::rules::recording::hook::engine_scope();
     game.replay_resume = meta.replay.clone();
     let embedded = game.map_bytes.take();
+    let mut story = None;
     // What the load sequence draws from (`rng::Rng::save_load`): the plant layer and the
     // number of armies of the map file.
     let (content, fresh, engine, plants, armies) = match &meta.scenario {
@@ -1395,6 +1407,20 @@ pub fn restore(meta: &SaveMeta, mut game: Game, demo: Arc<Content>, install: Opt
             let plants = rng::plant_layer(w, h, scenario.objects.iter().map(|o| (o.x as i32, o.y as i32, o.class, o.sprite)));
             (install.content.clone(), world, Some(EventEngine::new(&scenario)), plants, scenario.armies.len())
         }
+        ScenarioRef::Pack { id, version, .. } => {
+            let install = install.ok_or(SaveError::NoInstall)?;
+            let opened = install.pack.filter(|p| p.same_package(&meta.scenario)).ok_or_else(|| SaveError::PackageMissing(format!("{id} {version}")))?;
+            let scenario = &opened.scenario;
+            let lacking = map_refs::unknown(scenario, &install.content);
+            if !lacking.is_empty() {
+                return Err(SaveError::Lacking { name: meta.name.clone(), unknown: lacking, played_mod: meta.played_mod.clone() });
+            }
+            let world = World::from_scenario(scenario, &install.content);
+            let (w, h) = (scenario.header.width as i32, scenario.header.height as i32);
+            let plants = rng::plant_layer(w, h, scenario.objects.iter().map(|o| (o.x as i32, o.y as i32, o.class, o.sprite)));
+            story = Some(opened.story.clone());
+            (install.content.clone(), world, Some(EventEngine::new(scenario)), plants, scenario.armies.len())
+        }
     };
     // Razdor's crash guard (not the original's): the save's own state names units or items the
     // content lacks (a save made with another mod). Refused before anything reads them by id.
@@ -1410,6 +1436,9 @@ pub fn restore(meta: &SaveMeta, mut game: Game, demo: Arc<Content>, install: Opt
         (Some(e), Some(fresh)) => e.restore_statics(fresh).map_err(SaveError::Mismatch)?,
         (None, _) => {}
         (Some(_), None) => return Err(SaveError::Mismatch(tr("events saved for the demo").into())),
+    }
+    if let Some(story) = story {
+        game.attach_story(story);
     }
     let (rng, idle_offsets, music) = Rng::save_load_draws(game.world.map.w, &plants, armies);
     game.rng = rng;
@@ -2342,7 +2371,7 @@ pub(crate) mod tests {
         let dir = temp_dir("maps");
         let (g, path, content) = map_game(&dir);
         let original = std::fs::read(&path).unwrap();
-        let install = Install { dir: &dir, content: content.clone() };
+        let install = Install { dir: &dir, content: content.clone(), pack: None };
         roundtrip(&g, demo(), Some(&install));
 
         // The install's copy changed: the save still loads with the map it was saved with.
@@ -2351,7 +2380,7 @@ pub(crate) mod tests {
         // The install has no copy at all (another player's install): the save carries it.
         std::fs::remove_file(&path).unwrap();
         let empty = temp_dir("no-maps");
-        let bare = Install { dir: &empty, content: content.clone() };
+        let bare = Install { dir: &empty, content: content.clone(), pack: None };
         let loaded = roundtrip(&g, demo(), Some(&bare));
         assert_eq!(loaded.map_bytes.as_deref(), Some(original.as_slice()), "the map the save carries");
         // Loaded, the game keeps its map: a restart and the next save need no install copy.
@@ -2383,11 +2412,11 @@ pub(crate) mod tests {
         });
         let again = || decode(&tampered).unwrap();
         let bare_dir = temp_dir("maps-tampered-bare");
-        let bare = Install { dir: &bare_dir, content: content.clone() };
+        let bare = Install { dir: &bare_dir, content: content.clone(), pack: None };
         // Nothing to load it from: the install lacks the map, and the save's copy is not the map's.
         assert!(matches!(restore(&again().0, again().1, demo(), Some(&bare)), Err(SaveError::MapMissing(m)) if m == "Test"));
         // The install's own copy has the hash, so that one loads, as before.
-        let install = Install { dir: &dir, content: content.clone() };
+        let install = Install { dir: &dir, content: content.clone(), pack: None };
         assert!(restore(&again().0, again().1, demo(), Some(&install)).is_ok());
         // A tampered save whose install copy is changed too is refused as changed.
         std::fs::write(&path, original.iter().map(|b| b ^ 1).collect::<Vec<u8>>()).unwrap();
@@ -2401,7 +2430,7 @@ pub(crate) mod tests {
         let dir = temp_dir("maps-old");
         let (mut g, path, content) = map_game(&dir);
         let original = std::fs::read(&path).unwrap();
-        let install = Install { dir: &dir, content: content.clone() };
+        let install = Install { dir: &dir, content: content.clone(), pack: None };
         // A save as Razdor wrote them before the map was carried: no bytes in it.
         let carried = g.map_bytes.take();
         let meta = meta_of(&g, SaveKind::Manual, "x").unwrap();
@@ -2456,11 +2485,11 @@ pub(crate) mod tests {
         let (origin, bytes) = ScenarioRef::of_map(&entry.path, &entry.name).unwrap();
         g.set_map(origin, bytes);
         g.drain_events();
-        let install = Install { dir: &dt.dir, content: content.clone() };
+        let install = Install { dir: &dt.dir, content: content.clone(), pack: None };
         roundtrip(&g, demo(), Some(&install));
         // The save carries its map: it loads with an install that lacks this map file.
         let without_maps = temp_dir("rk1-no-maps");
-        roundtrip(&g, demo(), Some(&Install { dir: &without_maps, content: content.clone() }));
+        roundtrip(&g, demo(), Some(&Install { dir: &without_maps, content: content.clone(), pack: None }));
         let _ = std::fs::remove_dir_all(&without_maps);
         // Walk towards the nearest building, then fight the nearest army.
         let here = g.tile();
@@ -2714,7 +2743,7 @@ pub(crate) mod tests {
         g.set_map(ScenarioRef::Map { file: "Other".into(), hash: fnv1a(&bytes) }, bytes.into());
         let meta = meta_of(&g, SaveKind::Manual, "Other mod save").unwrap();
         let (m, loaded) = decode(&encode(&meta, &g).unwrap()).unwrap();
-        let install = Install { dir: &dir, content: content.clone() };
+        let install = Install { dir: &dir, content: content.clone(), pack: None };
         match restore(&m, loaded, content, Some(&install)) {
             Err(SaveError::Lacking { unknown, .. }) => assert_eq!(unknown.units, vec![200]),
             other => panic!("the map must be refused with its unit, got {:?}", other.map(|_| ())),
@@ -2784,5 +2813,64 @@ pub(crate) mod tests {
         let (m, again) = decode(&encode(&meta, &loaded).unwrap()).unwrap();
         let again = restore(&m, again, c, None).unwrap();
         assert_eq!(again.chronicle, loaded.chronicle);
+    }
+
+    #[test]
+    fn a_package_game_saved_mid_story_loads_with_its_story() {
+        use crate::pack::open::test_support::{opened, story_package};
+        use crate::rules::triggers::{Ending, When};
+        let opened = opened(&story_package());
+        let demo = demo();
+        let content = Arc::new(demo.with_package(opened.units.clone(), opened.items.clone()));
+        let mut g = Game::from_scenario(content.clone(), &opened.scenario, HeroClass::Knight);
+        opened.start(&mut g);
+        assert_eq!(pending_dialogs(&g.drain_events()), ["intro"], "the arrival dialog opens");
+        g.answer_story_dialog("intro", Some("take"));
+        assert_eq!(g.story_var("dread"), Some(crate::pack::triggers::VarValue::Int(2)));
+        let mut out = Vec::new();
+        g.pass_time(14.0 * 24.0 * 60.0, &mut out);
+        assert!(g.triggers.spawned.contains(&200), "the host came on the map at a week's start");
+
+        let meta = meta_of(&g, SaveKind::Manual, "mid story").unwrap();
+        assert_eq!(meta.scenario, opened.origin(), "the save names the package and its map");
+        let bytes = encode(&meta, &g).unwrap();
+        let install = Install { dir: Path::new("."), content: content.clone(), pack: Some(&opened) };
+        let (m, back) = decode(&bytes).unwrap();
+        let mut loaded = restore(&m, back, demo.clone(), Some(&install)).unwrap();
+        assert!(loaded.story().is_some(), "the story is attached again");
+        assert_eq!(loaded.triggers, g.triggers, "the same state");
+        assert_eq!(loaded.story_var("dread"), Some(crate::pack::triggers::VarValue::Int(2)));
+        let ended = loaded.story_events(When::ArmyDefeated(200));
+        assert!(ended.is_empty());
+        assert_eq!(loaded.story_end(), Some(Ending::Victory), "the loaded story goes on");
+    }
+
+    /// A package game whose package is not open (or changed) does not load: the error names the
+    /// package, and nothing panics.
+    #[test]
+    fn a_package_game_without_its_package_says_which_one() {
+        use crate::pack::open::test_support::{opened, story_package};
+        let opened = opened(&story_package());
+        let content = Arc::new(demo().with_package(opened.units.clone(), opened.items.clone()));
+        let mut g = Game::from_scenario(content.clone(), &opened.scenario, HeroClass::Knight);
+        opened.start(&mut g);
+        let meta = meta_of(&g, SaveKind::Manual, "x").unwrap();
+        let bytes = encode(&meta, &g).unwrap();
+        let bare = Install { dir: Path::new("."), content: content.clone(), pack: None };
+        let (m, back) = decode(&bytes).unwrap();
+        let Err(err) = restore(&m, back, demo(), Some(&bare)) else { panic!("a package game loads without its package") };
+        assert!(matches!(&err, SaveError::PackageMissing(name) if name == "story-test 0.1.0"), "{err}");
+        assert!(err.to_string().contains("story-test 0.1.0"), "{err}");
+        // Another package's hash is no match either.
+        let mut other = opened.clone();
+        other.hash ^= 1;
+        let changed = Install { dir: Path::new("."), content: content.clone(), pack: Some(&other) };
+        let (m, back) = decode(&bytes).unwrap();
+        assert!(matches!(restore(&m, back, demo(), Some(&changed)), Err(SaveError::PackageMissing(_))));
+    }
+
+    /// The ids of the dialogs among `events`.
+    fn pending_dialogs(events: &[crate::rules::game::Event]) -> Vec<String> {
+        events.iter().filter_map(|e| if let crate::rules::game::Event::Package(d) = e { Some(d.id.clone()) } else { None }).collect()
     }
 }

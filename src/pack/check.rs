@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustybuzz::Face;
 
 use super::aliases;
-use super::compile::{ITEM_LIMIT, UNIT_LIMIT};
+use super::compile::{compile_map, Base, ITEM_LIMIT, UNIT_LIMIT};
+use super::open::{story_seed, RUN_SEED};
 use super::map_check;
 use super::content::{ItemSpec, UnitSpec};
 use super::diag::Report;
@@ -45,6 +46,7 @@ pub fn check(pkg: &Package) -> Report {
     check_bases(pkg, &units, &items, &mut r);
     check_cycles(&units, &mut r);
     super::triggers::check(pkg, &mut r);
+    check_stories(pkg, &mut r);
     // Not ported yet (rzpack-import step 1): the campaign graph's checks (`campaign.toml`).
     // Not ported yet (rzpack-import step 1): the playtest tests' checks (`tests/<name>.toml`).
     check_limits(pkg, &mut r);
@@ -52,6 +54,42 @@ pub fn check(pkg: &Package) -> Report {
     check_ext(pkg, &mut r);
     check_scripts(pkg, &mut r);
     r
+}
+
+/// The story of each map (`triggers::compile`), its T-code errors included. `check` has no install,
+/// so each map compiles on the built-in base game content, as the tests do; a map that does not
+/// compile there is skipped (its own errors are the compile's). A trigger's error names its file and
+/// line in `at` (`file:line`). Maps share the triggers, so the same error is reported once.
+fn check_stories(pkg: &Package, r: &mut Report) {
+    let Some(manifest) = pkg.manifest.as_ref() else { return };
+    let content = crate::rules::content::Content::builtin();
+    let picture = |id: u32| Some(id as usize * 10);
+    let base = Base { units: &content.units, items: &content.items, picture: &picture };
+    let mut seen = BTreeSet::new();
+    for map in pkg.maps.keys() {
+        let Ok(compiled) = compile_map(pkg, &base, "en", map) else { continue };
+        let seed = story_seed(&manifest.id, map, RUN_SEED);
+        let Err(errors) = crate::rules::triggers::compile(pkg, "en", map, &compiled.names, seed) else { continue };
+        for e in errors {
+            // The package check reports T005 itself, with its field and no map compile needed.
+            if e.code == "T005" {
+                continue;
+            }
+            if !seen.insert((e.code, e.at.clone(), e.message.clone())) {
+                continue;
+            }
+            let (file, line) = match e.at.rsplit_once(':') {
+                Some((file, line)) if line.parse::<u32>().is_ok() => (file, line.parse::<u32>().ok()),
+                _ => ("triggers/", None),
+            };
+            if e.code.is_empty() {
+                r.error(file, line, e.message);
+            } else {
+                let hint = crate::pack::codes::find(e.code).and_then(|c| c.explain.lines().next()).map(str::to_string);
+                r.error_at(e.code, file, line, None, e.message, hint);
+            }
+        }
+    }
 }
 
 /// The package's scripts (`scripts/*.lua`), by their package-relative path. The Lua runtime is
@@ -853,5 +891,53 @@ mod tests {
         let from_zip = Files::from_zip(&bytes).unwrap();
         assert_eq!(from_zip, folder);
         assert_eq!(check(&Package::parse(from_zip).0), check(&Package::parse(folder).0));
+    }
+
+    #[test]
+    fn a_cut_action_is_reported_with_its_code() {
+        use crate::pack::terrain::{encode_rgb, DEFAULT_PALETTE};
+        let map = "title = \"t.x\"\nstart_date = \"1300-04-01\"\nrelations = [[3,3,0,-3],[3,3,0,-3],[0,0,3,-2],[-3,-3,-2,3]]\n\n[hero]\ncell = [5, 5]\nclasses = [\"knight\"]\ngold = 100\n\n[victory]\nkind = \"reach\"\ncell = [20, 20]\n";
+        let mut f = Files::default();
+        f.insert("package.toml", MANIFEST.as_bytes());
+        f.insert("texts/en.toml", "[story]\ntitle = \"Story\"\n\n[t]\nx = \"X\"\n".as_bytes());
+        f.insert("maps/m1/map.toml", map.as_bytes());
+        f.insert("maps/m1/terrain.png", encode_rgb(50, 50, |_, _| DEFAULT_PALETTE[6].1));
+        f.insert("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"lua:siege\" } ]\n".as_bytes());
+        let r = check(&Package::parse(f).0);
+        assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("T005")), "{}", r.to_text());
+        assert!(r.to_json().contains("\"code\": \"T005\""), "{}", r.to_json());
+    }
+
+    #[test]
+    fn a_cut_action_is_reported_without_a_map() {
+        let mut f = Files::default();
+        f.insert("package.toml", MANIFEST.as_bytes());
+        f.insert("texts/en.toml", "[story]\ntitle = \"Story\"\n\n[t]\nx = \"X\"\n".as_bytes());
+        f.insert("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"lua:siege\" } ]\n".as_bytes());
+        let r = check(&Package::parse(f).0);
+        let t005: Vec<_> = r.diagnostics.iter().filter(|d| d.code.as_deref() == Some("T005")).collect();
+        assert_eq!(t005.len(), 1, "{}", r.to_text());
+        assert!(t005[0].field.is_some(), "{}", r.to_text());
+    }
+
+    #[test]
+    fn a_start_battle_with_dt_rules_is_not_a_cut_action() {
+        let mut f = Files::default();
+        f.insert("package.toml", MANIFEST.as_bytes());
+        f.insert("texts/en.toml", "[story]\ntitle = \"Story\"\n\n[t]\nx = \"X\"\n".as_bytes());
+        f.insert("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"dt\" } ]\n".as_bytes());
+        let r = check(&Package::parse(f).0);
+        assert!(!r.diagnostics.iter().any(|d| d.code.as_deref() == Some("T005")), "{}", r.to_text());
+    }
+
+    #[test]
+    fn trigger_check_errors_carry_codes_and_fields() {
+        let unknown_cond = "[[trigger]]\nid = \"a\"\nwhen = { event = \"game_start\" }\nif = [ { no_such_condition = 1 } ]\nthen = [ { give_gold = 1 } ]\n";
+        let r = check_pairs(&with(&[("triggers/main.toml", unknown_cond)]));
+        assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("T002")), "{}", r.to_text());
+        let undeclared = "[[trigger]]\nid = \"b\"\nwhen = { event = \"game_start\" }\nthen = [ { set = \"nobody\", value = 1 } ]\n";
+        let r = check_pairs(&with(&[("triggers/main.toml", undeclared)]));
+        let d = r.diagnostics.iter().find(|d| d.code.as_deref() == Some("V001")).unwrap_or_else(|| panic!("{}", r.to_text()));
+        assert_eq!(d.field.as_deref(), Some("vars.nobody"), "{}", r.to_text());
     }
 }

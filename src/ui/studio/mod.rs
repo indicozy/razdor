@@ -24,6 +24,16 @@ mod commands;
 mod settings;
 mod theme;
 mod workspaces;
+mod thumbs;
+mod grid;
+mod inspector_kit;
+mod inspector;
+mod story_ws;
+mod story_vars;
+mod forms;
+mod story_forms;
+mod story_dialogs;
+mod vocab_labels;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -43,6 +53,7 @@ use razdor::i18n::{n_, tr};
 use razdor::pack::diag::{Diagnostic, Severity};
 use razdor::pack::load::{line_of, Package};
 use razdor::studio::build::{Job, MapSpans};
+use razdor::studio::brush::BRUSH_SIZES;
 use razdor::studio::map::{choose_map, map_of_file, marks, selection_of, targets, MapView, Selection};
 use razdor::studio::worker::{Done, Gate, Worker};
 use razdor::studio::{is_text, unified, Installed, Reconcile, Workspace};
@@ -75,6 +86,8 @@ pub enum Action {
     None,
     /// Back to the main menu.
     Exit,
+    /// Play the package's saved files from `folder`, starting on `map`; the game returns to the studio.
+    Play { folder: PathBuf, map: String },
 }
 
 /// One dock tab. Godot 4's docks, after the studio's design. Saved layouts name a tab by its variant
@@ -103,6 +116,21 @@ pub enum Tab {
     /// The Map layers: eyes, locks and the overlay switches (`map_tab::Viewer::layers_dock`).
     #[serde(rename = "layers")]
     Layers,
+    /// The selected army, building, point or object's fields (`inspector::Viewer::inspector`).
+    #[serde(rename = "inspector")]
+    Inspector,
+    /// The Story's triggers: the list at the left (`story_ws::Viewer::story_triggers`).
+    #[serde(rename = "triggers")]
+    Triggers,
+    /// The selected trigger's form: when, if, then (`story_ws::Viewer::story_trigger_form`).
+    #[serde(rename = "trigger-form")]
+    TriggerForm,
+    /// The Story's dialogs (`story_ws::Viewer::story_dialogs`).
+    #[serde(rename = "dialogs")]
+    Dialogs,
+    /// The Story's variables (`story_vars::Viewer::story_variables`).
+    #[serde(rename = "variables")]
+    Variables,
 }
 
 impl Tab {
@@ -118,6 +146,11 @@ impl Tab {
             Tab::Stamps => "stamps",
             Tab::Palette => "palette",
             Tab::Layers => "layers",
+            Tab::Inspector => "inspector",
+            Tab::Triggers => "triggers",
+            Tab::TriggerForm => "trigger-form",
+            Tab::Dialogs => "dialogs",
+            Tab::Variables => "variables",
         }
     }
 
@@ -132,6 +165,11 @@ impl Tab {
             Tab::Stamps => tr("Stamps"),
             Tab::Palette => tr("Palette"),
             Tab::Layers => tr("Layers"),
+            Tab::Inspector => tr("Inspector"),
+            Tab::Triggers => tr("Triggers"),
+            Tab::TriggerForm => tr("Trigger"),
+            Tab::Dialogs => tr("Dialogs"),
+            Tab::Variables => tr("Variables"),
         }
     }
 }
@@ -155,13 +193,13 @@ struct Conflict {
 pub struct StudioScreen {
     ws: Workspace,
     /// The one workspace's docks (`WsKind::ALL` order) and the shown one (`ws_kind`).
-    docks: [DockState<Tab>; 1],
+    docks: [DockState<Tab>; 2],
     ws_kind: WsKind,
     /// The layouts are made (the first frame, at the window's width): before that the docks are nominal.
     laid_out: bool,
     width: f32,
     /// The workspace's default layout as JSON (the layout is saved only when it differs from it).
-    layout_default: [String; 1],
+    layout_default: [String; 2],
     /// The snapshot options: `side` (the Script beside the map), and that a snapshot runs (its layouts
     /// are the defaults and are not saved).
     side: bool,
@@ -176,6 +214,11 @@ pub struct StudioScreen {
     settings: settings::Window,
     /// Index into `ws.docs` of the document the Script tab shows and Ctrl+S saves.
     selected: Option<usize>,
+    /// The Story's selected trigger (its id, `t:<name>`), shown by the Story's tabs.
+    selected_trigger: Option<String>,
+    /// A map pick armed by a trigger form's button; the next map click (or area drag) fills it.
+    pick: Option<story_forms::PickRequest>,
+    selected_dialog: Option<String>,
     /// The output log: one line per action and its result.
     log: Vec<String>,
     /// The package's name: its folder's name.
@@ -267,6 +310,9 @@ impl StudioScreen {
             scale_override: None,
             settings: settings::Window::default(),
             selected: None,
+            selected_trigger: None,
+            pick: None,
+            selected_dialog: None,
             log,
             name,
             maps: MapView::default(),
@@ -300,7 +346,54 @@ impl StudioScreen {
         })
     }
 
-    // Not ported yet (rzpack slice 2): the snapshot's preselect / stale / conflict / mine
+    /// Shows map `map` and selects `army` on it, for the snapshot's `studio:<folder>:<map>:<army>`.
+    /// `opts`: `drawer` (the bottom drawer open), `scale=<pct>` (the interface scale), `tool=<name>`
+    /// (the Map tab's tool, lowercase: `select`, `army`, `terrain`, ...) and `brush=<n>` (a
+    /// `BRUSH_SIZES` value). Any other option is an error.
+    pub fn preselect(&mut self, map: Option<&str>, army: Option<&str>, opts: &[&str]) -> Result<(), String> {
+        self.snapshot = true;
+        if let Some(id) = map {
+            // The package is built in the background, so the map is looked for in the folder.
+            if !self.ws.root.join("maps").join(id).join("map.toml").is_file() {
+                return Err(format!("no map {id} in the package"));
+            }
+            switch_map(&mut self.maps, &mut self.canvas, &mut self.selection, id);
+        }
+        if let Some(id) = army {
+            self.selection = Some(Selection::Army(id.to_string()));
+        }
+        // The first frames wait for the build of what is shown (the snapshot's picture is of it).
+        self.wait_build = true;
+        for opt in opts {
+            match opt.split_once('=') {
+                None if *opt == "drawer" => self.drawer_open = true,
+                Some(("scale", v)) => self.scale_override = Some(v.parse().map_err(|_| format!("bad scale {v}"))?),
+                Some(("brush", v)) => {
+                    let size: u32 = v.parse().map_err(|_| format!("bad brush {v}"))?;
+                    if !BRUSH_SIZES.contains(&size) {
+                        return Err(format!("bad brush {v}"));
+                    }
+                    self.canvas.brush = size;
+                }
+                Some(("tool", v)) => {
+                    let tool = tool_named(v).ok_or_else(|| format!("unknown tool {v}"))?;
+                    self.set_tool(tool);
+                }
+                Some(("ws", v)) => {
+                    self.snap_ws = Some(match v {
+                        "map" => WsKind::Map,
+                        "story" => WsKind::Story,
+                        _ => return Err(format!("unknown workspace {v}")),
+                    });
+                }
+                Some(("trigger", v)) => self.selected_trigger = Some(razdor::studio::story_graph::trigger_id(v)),
+                Some(("dialog", v)) => self.selected_dialog = Some(v.to_string()),
+                _ => return Err(format!("unknown studio option {opt}")),
+            }
+        }
+        Ok(())
+    }
+
 
     /// One frame: the timers and the outside changes, the finished rebuilds (or, for a snapshot, the
     /// one it waits for), the egui interface, then the map drawn into the Map tab's rectangle, then
@@ -325,7 +418,7 @@ impl StudioScreen {
         self.canvas.mini = None;
         self.canvas.rect = None;
         // The palette's object thumbnails are read from the install's sprites before egui draws the frame.
-        self.canvas.prepare_thumbs(art);
+        self.canvas.thumbs.prepare(art, thumbs::PER_FRAME);
         // egui may run the frame's UI twice (a relayout pass): a pass's request is kept, a pass
         // without one does not clear it.
         egui_macroquad::ui(|ctx| {
@@ -620,13 +713,25 @@ impl StudioScreen {
         let problems = self.all_problems();
         let errors = problems.iter().filter(|d| matches!(d.severity, Severity::Error)).count();
         if errors > self.errors_seen {
-            // A new error opens the drawer on Problems by itself.
-            self.drawer_open = true;
+            // A new error opens the drawer on Problems by itself (not on a short phone-landscape window,
+            // where the drawer stays collapsed until the player taps it).
+            if ctx.screen_rect().height() >= 600.0 {
+                self.drawer_open = true;
+            }
             self.drawer = Drawer::Problems;
         }
         self.errors_seen = errors;
-        if self.top_bar(ctx, prefs) {
+        let (exit, play) = self.top_bar(ctx, prefs);
+        if exit {
             action = self.leave();
+        }
+        if play {
+            action = self.play();
+        }
+        // An armed map pick of the «Сюжет» form (S7): Esc drops it.
+        if self.pick.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.pick = None;
+            self.canvas.pick_anchor = None;
         }
         self.status_bar(ctx);
         let style = Style::from_egui(ctx.style().as_ref());
@@ -657,6 +762,9 @@ impl StudioScreen {
             ws: &mut self.ws,
             pkg: pkg.clone(),
             selected: &mut self.selected,
+            selected_trigger: &mut self.selected_trigger,
+            pick: &mut self.pick,
+            selected_dialog: &mut self.selected_dialog,
             log: &mut self.log,
             map_problems: &problems,
             maps: &mut self.maps,
@@ -673,7 +781,11 @@ impl StudioScreen {
         };
         let mut drawer_open = self.drawer_open;
         let mut drawer = self.drawer;
-        let drawer_h = if drawer_open { theme::DRAWER_OPEN_H } else { theme::DRAWER_CLOSED_H };
+        // Open height: 22% of the window, at most 200 px. The drawer starts collapsed (`drawer_open: false`),
+        // so a short phone-landscape window shows only the tab row until the player taps it.
+        let screen_h = ctx.screen_rect().height();
+        let open_h = (screen_h * 0.22).min(theme::DRAWER_OPEN_H);
+        let drawer_h = if drawer_open { open_h } else { theme::DRAWER_CLOSED_H };
         egui::TopBottomPanel::bottom("studio_drawer")
             .exact_height(drawer_h)
             .resizable(false)
@@ -751,9 +863,11 @@ impl StudioScreen {
 
     /// The top bar: the workspace switcher, Save, Undo, Redo, Проверка, Играть, and on the right Exit,
     /// Settings, the Package menu and the command field. Returns whether Exit was clicked.
-    fn top_bar(&mut self, ctx: &egui::Context, prefs: &StudioPrefs) -> bool {
+    /// The top bar's buttons: (Exit clicked, Play clicked).
+    fn top_bar(&mut self, ctx: &egui::Context, prefs: &StudioPrefs) -> (bool, bool) {
         let keys = &prefs.keys;
         let mut exit = false;
+        let mut play = false;
         egui::TopBottomPanel::top("studio_top").exact_height(theme::TOP_H).frame(chrome_frame(8, 4)).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(RichText::new(self.name.as_str()).strong());
@@ -781,6 +895,9 @@ impl StudioScreen {
                 if cmd_button(ui, "check", keys, true, false, "").clicked() {
                     self.check();
                 }
+                if cmd_button(ui, "play", keys, self.maps.map.is_some(), false, "").clicked() {
+                    play = true;
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if cmd_button(ui, "exit", keys, true, false, "").clicked() {
                         exit = true;
@@ -805,13 +922,33 @@ impl StudioScreen {
                 });
             });
         });
-        exit
+        (exit, play)
+    }
+
+    /// Starts the shown map as a game (the App opens it and comes back here after it).
+    fn play(&mut self) -> Action {
+        let Some(map) = self.maps.map.clone() else {
+            self.log.push(tr("Pick a map to play first").to_string());
+            return Action::None;
+        };
+        if self.ws.any_dirty() {
+            self.log.push(tr("Playing the saved files; unsaved edits are not in the game.").to_string());
+        }
+        Action::Play { folder: self.ws.root.clone(), map }
     }
 
     /// The status bar: the cell under the pointer and the Map tool's hint, and the save state.
     fn status_bar(&self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("studio_status").exact_height(theme::STATUS_H).frame(chrome_frame(8, 2)).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
+                if let Some(p) = &self.pick {
+                    let hint = match p.ask.kind {
+                        story_forms::PickKind::Cell => tr("Click a cell on the map · Esc cancels"),
+                        story_forms::PickKind::Area => tr("Drag an area on the map · Esc cancels"),
+                    };
+                    ui.label(RichText::new(hint).color(theme::ACCENT).text_style(egui::TextStyle::Small));
+                    ui.label(RichText::new("·").color(theme::FAINT));
+                }
                 if self.ws_kind == WsKind::Map {
                     if let Some((x, y)) = self.canvas.hover {
                         ui.label(RichText::new(format!("{}: {x}, {y}", tr("Cell"))).text_style(egui::TextStyle::Small));
@@ -877,6 +1014,7 @@ impl StudioScreen {
             "undo" => self.undo(),
             "redo" => self.redo(),
             "check" => self.check(),
+            "play" => return Some(self.play()),
             "drawer" => self.drawer_open = !self.drawer_open,
             "cancel" => {
                 self.canvas.drop_gesture();
@@ -1382,6 +1520,9 @@ struct Viewer<'a> {
     /// The package as last rebuilt (the map tab reads it).
     pkg: Option<Arc<Package>>,
     selected: &'a mut Option<usize>,
+    selected_trigger: &'a mut Option<String>,
+    pick: &'a mut Option<story_forms::PickRequest>,
+    selected_dialog: &'a mut Option<String>,
     log: &'a mut Vec<String>,
     /// The diagnostics of the failed compile (the Problems tab lists them after the checks').
     map_problems: &'a [Diagnostic],
@@ -1426,6 +1567,11 @@ impl TabViewer for Viewer<'_> {
             Tab::Stamps => self.stamps_dock(ui),
             Tab::Palette => self.palette_dock(ui),
             Tab::Layers => self.layers_dock(ui),
+            Tab::Inspector => self.inspector(ui),
+            Tab::Triggers => self.story_triggers(ui),
+            Tab::TriggerForm => self.story_trigger_form(ui),
+            Tab::Dialogs => self.story_dialogs(ui),
+            Tab::Variables => self.story_variables(ui),
         }
     }
 
@@ -1591,16 +1737,36 @@ fn problem_row(ui: &mut Ui, i: usize, d: &Diagnostic) -> bool {
         Severity::Error => (ERROR_RED, tr("Error")),
         Severity::Warning => (WARNING_AMBER, tr("Warning")),
     };
-    let location = match (d.file.is_empty(), d.line) {
+    let mut location = match (d.file.is_empty(), d.line) {
         (true, _) => String::new(),
         (false, Some(line)) => format!("{}:{line}", d.file),
         (false, None) => d.file.clone(),
     };
-    // The severity and the location on the first line; the message wraps under them (the
-    // Problems tab is narrow), then the hint.
+    if let Some(field) = &d.field {
+        if !location.is_empty() {
+            location.push(' ');
+        }
+        location.push_str(&format!("[{field}]"));
+    }
+    // The code's title and explanation are the hover text, so an agent reading the list
+    // (or a player who hovers) sees what the code means.
+    let code = d.code.as_deref().map(|id| (id, razdor::pack::codes::find(id)));
+    // The severity, the code and the location on the first line; the message wraps under them
+    // (the Problems tab is narrow), then the hint.
     let row = ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.colored_label(color, word);
+            if let Some((id, known)) = code {
+                let label = ui.monospace(id);
+                match known {
+                    Some(known) => {
+                        label.on_hover_text(format!("{}: {}\n\n{}", known.id, known.title, known.explain));
+                    }
+                    None => {
+                        label.on_hover_text(id);
+                    }
+                }
+            }
             if !location.is_empty() {
                 ui.monospace(location);
             }
@@ -1681,6 +1847,14 @@ fn lang() -> &'static str {
     }
 }
 
+impl StudioScreen {
+    /// A line for the studio's log (the Output tab), opening the drawer: the App's «Играть» uses it.
+    pub fn report(&mut self, line: String) {
+        self.log.push(line);
+        self.drawer_open = true;
+    }
+}
+
 pub fn requested() -> Option<Result<PathBuf, String>> {
     let args: Vec<String> = std::env::args().collect();
     let at = args.iter().position(|a| a == "--studio")?;
@@ -1689,5 +1863,28 @@ pub fn requested() -> Option<Result<PathBuf, String>> {
         Some(f) => Ok(PathBuf::from(f)),
         None if Path::new(DEFAULT_PACKAGE).is_dir() => Ok(PathBuf::from(DEFAULT_PACKAGE)),
         None => Err(format!("--studio: name a package folder ({DEFAULT_PACKAGE} is not here)")),
+    })
+}
+
+/// The Map tab's tool called `name` (the snapshot's `tool=` option, lowercase).
+fn tool_named(name: &str) -> Option<Tool> {
+    Some(match name {
+        "select" => Tool::Select,
+        "army" => Tool::Army,
+        "point" => Tool::Point,
+        "object" => Tool::Object,
+        "building" => Tool::Building,
+        "terrain" => Tool::Terrain,
+        "hills" => Tool::Hills,
+        "forests" => Tool::Forests,
+        "fill" => Tool::Fill,
+        "marquee" => Tool::Marquee,
+        "lasso" => Tool::Lasso,
+        "wand" => Tool::Wand,
+        "eraser" => Tool::Eraser,
+        "eyedrop" => Tool::Eyedrop,
+        "stamp" => Tool::Stamp,
+        "hand" => Tool::Hand,
+        _ => return None,
     })
 }

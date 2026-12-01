@@ -30,6 +30,12 @@ pub struct Diagnostic {
     pub message: String,
     /// What to do about it.
     pub hint: Option<String>,
+    /// A stable code such as `T012`, explained by `razdor-pack explain`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The field the problem sits in, e.g. `armies[raiders].troops[2]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
 }
 
 /// The diagnostics of one check, in the order they were found.
@@ -40,7 +46,38 @@ pub struct Report {
 
 impl Report {
     pub fn push(&mut self, severity: Severity, file: &str, line: Option<u32>, message: impl Into<String>, hint: Option<String>) {
-        self.diagnostics.push(Diagnostic { severity, file: file.to_string(), line, message: message.into(), hint });
+        self.diagnostics.push(Diagnostic {
+            severity,
+            file: file.to_string(),
+            line,
+            message: message.into(),
+            hint,
+            code: None,
+            field: None,
+        });
+    }
+
+    /// Adds a diagnostic with a stable code and a field path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_at(
+        &mut self,
+        severity: Severity,
+        code: &str,
+        file: &str,
+        line: Option<u32>,
+        field: Option<&str>,
+        message: impl Into<String>,
+        hint: Option<String>,
+    ) {
+        self.diagnostics.push(Diagnostic {
+            severity,
+            file: file.to_string(),
+            line,
+            message: message.into(),
+            hint,
+            code: Some(code.to_string()),
+            field: field.map(str::to_string),
+        });
     }
 
     pub fn error(&mut self, file: &str, line: Option<u32>, message: impl Into<String>) {
@@ -59,6 +96,34 @@ impl Report {
         self.push(Severity::Warning, file, line, message, Some(hint.into()));
     }
 
+    /// An error with a code and a field path: `error_at("T012", "triggers/a.toml", Some(3), Some("triggers[a].then[1]"), msg, hint)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn error_at(
+        &mut self,
+        code: &str,
+        file: &str,
+        line: Option<u32>,
+        field: Option<&str>,
+        message: impl Into<String>,
+        hint: Option<String>,
+    ) {
+        self.push_at(Severity::Error, code, file, line, field, message, hint);
+    }
+
+    /// A warning with a code and a field path; see [`Report::error_at`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn warning_at(
+        &mut self,
+        code: &str,
+        file: &str,
+        line: Option<u32>,
+        field: Option<&str>,
+        message: impl Into<String>,
+        hint: Option<String>,
+    ) {
+        self.push_at(Severity::Warning, code, file, line, field, message, hint);
+    }
+
     pub fn errors(&self) -> usize {
         self.diagnostics.iter().filter(|d| d.severity == Severity::Error).count()
     }
@@ -72,17 +137,27 @@ impl Report {
     }
 
     /// One line per diagnostic (`error: units/a.toml:12: message (hint: …)`), then a summary.
+    /// With a code the word gets it (`error[T012]: …`); with a field the location gets it
+    /// (`units/a.toml:12 [armies[raiders].troops[2]]: …`).
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         for d in &self.diagnostics {
             out.push_str(d.severity.word());
+            if let Some(code) = &d.code {
+                out.push_str(&format!("[{code}]"));
+            }
             out.push_str(": ");
             if !d.file.is_empty() {
                 out.push_str(&d.file);
                 if let Some(line) = d.line {
                     out.push_str(&format!(":{line}"));
                 }
+                if let Some(field) = &d.field {
+                    out.push_str(&format!(" [{field}]"));
+                }
                 out.push_str(": ");
+            } else if let Some(field) = &d.field {
+                out.push_str(&format!("[{field}]: "));
             }
             out.push_str(&d.message);
             if let Some(hint) = &d.hint {
@@ -95,7 +170,8 @@ impl Report {
         out
     }
 
-    /// The report as JSON: `{"ok": …, "diagnostics": [{"severity", "file", "line", "message", "hint"}]}`.
+    /// The report as JSON: `{"ok": …, "diagnostics": [{"severity", "file", "line", "message", "hint"}]}`,
+    /// with `"code"` and `"field"` added to each diagnostic that has them.
     pub fn to_json(&self) -> String {
         #[derive(Serialize)]
         struct Json<'a> {
@@ -121,6 +197,27 @@ mod tests {
         assert!(text.contains("warning: odd entry\n"));
         assert!(text.ends_with("1 error, 1 warning\n"));
         assert!(r.has_errors());
+    }
+
+    #[test]
+    fn coded_lines_carry_code_and_field() {
+        let mut r = Report::default();
+        r.error_at("T012", "triggers/a.toml", Some(3), Some("triggers[a].then[1]"), "unknown unit", Some("dt:knight".into()));
+        r.warning_at("M002", "", None, Some("buildings[2]"), "overlap", None);
+        let text = r.to_text();
+        assert!(text.starts_with("error[T012]: triggers/a.toml:3 [triggers[a].then[1]]: unknown unit (hint: dt:knight)\n"));
+        assert!(text.contains("warning[M002]: [buildings[2]]: overlap\n"));
+        let json = r.to_json();
+        assert!(json.contains("\"code\": \"T012\""));
+        assert!(json.contains("\"field\": \"buildings[2]\""));
+    }
+
+    #[test]
+    fn json_omits_code_and_field_when_absent() {
+        let mut r = Report::default();
+        r.error("a.toml", None, "bad");
+        assert!(!r.to_json().contains("\"code\""));
+        assert!(!r.to_json().contains("\"field\""));
     }
 
     #[test]

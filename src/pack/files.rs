@@ -137,6 +137,8 @@ impl Files {
                     line: None,
                     message: "unsafe path in the archive: absolute paths, `..` and backslashes are not allowed".into(),
                     hint: Some("pack the package's folder as it is, without a parent folder entry".into()),
+                    code: None,
+                    field: None,
                 });
                 continue;
             };
@@ -269,6 +271,8 @@ fn collect(root: &Path, dir: &Path, prefix: &str, depth: usize, files: &mut File
                 line: None,
                 message: "file name is not UTF-8".into(),
                 hint: Some("rename it with ASCII or UTF-8 characters".into()),
+                code: None,
+                field: None,
             });
             continue;
         };
@@ -316,7 +320,7 @@ fn collect(root: &Path, dir: &Path, prefix: &str, depth: usize, files: &mut File
 
 /// Records a file of a folder that is left out.
 fn refuse(files: &mut Files, rel: &str, message: &str) {
-    files.problems.push(Diagnostic { severity: Severity::Error, file: rel.to_string(), line: None, message: message.into(), hint: None });
+    files.problems.push(Diagnostic { severity: Severity::Error, file: rel.to_string(), line: None, message: message.into(), hint: None, code: None, field: None });
 }
 
 /// The package-relative path of a zip entry name, or `None` when it would leave the package.

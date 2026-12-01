@@ -44,6 +44,8 @@ Listed at the top of `src/ui/snapshot.rs` (the source of truth). Common ones: `t
 `building:<map>:<n>[:barracks|garrison|market|sanctuary]`, `army:<map>[:<n>…]`,
 `journal:<map>`, `spells:<map>`, `spells-pages:<map>`, `menu:<map>`, `settings:<map>[:advanced]`,
 `battle:<map>:<n>`, `custom-battle[:watch]`, `replay:<step>` with `RAZDOR_REPLAY`.
+Studio (cfg `studio`): `studio-start` (its start screen), `studio[:<folder>[:<map>[:<army>]]][:opts]` with opts
+`tool=<name>`, `brush=<n>`, `scale=<pct>`, `drawer`; e.g. `studio::first-light:tool=army`.
 `<map>` is the install's map file name without `.DTm`. Helpers: `RAZDOR_MOUSE=x,y`,
 `RAZDOR_SCENE_QUIET=1`, `RAZDOR_SCENE_SHOW`, `RAZDOR_SCENE_CONSOLE`, `RAZDOR_SCENE_FILTER`,
 `RAZDOR_SCENE_SPELLS`, `RAZDOR_SCENE_POTION`, `RAZDOR_SCENE_DEBUG`, `RAZDOR_SCENE_SELECT=<n>` (squad member n selected in a `building:` window: its card), `RAZDOR_SCENE_LANGUAGE=1` (the language list open). A later campaign map started

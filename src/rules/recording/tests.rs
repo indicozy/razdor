@@ -335,7 +335,7 @@ const MAPS: &[&str] = &["РК1", "ДС2"];
 fn a_snapshot_continues_exactly_like_the_live_game() {
     let Some(dt) = base() else { return };
     let c = Arc::new(Content::from_dt(&dt));
-    let install = crate::rules::save::Install { dir: &dt.dir, content: c.clone() };
+    let install = crate::rules::save::Install { dir: &dt.dir, content: c.clone(), pack: None };
     for prefix in MAPS {
         let map = map_named(&dt, prefix);
         let mut live = Driver::new(start(&c, &map, Some(0x1234_5678)), true);
@@ -611,7 +611,7 @@ fn a_recorded_game_plays_back_to_the_same_states_each_day() {
     let Some(dt) = base() else { return };
     let c = Arc::new(Content::from_dt(&dt));
     let map = map_named(&dt, "РК1");
-    let install = Install { dir: &dt.dir, content: c.clone() };
+    let install = Install { dir: &dt.dir, content: c.clone(), pack: None };
     let mut live = Driver::new(start(&c, &map, Some(31)), true);
     live.max = true;
     live.checks = true;
@@ -687,7 +687,7 @@ fn a_load_truncates_the_replay_and_the_file_plays_back_across_it() {
     let Some(dt) = base() else { return };
     let c = Arc::new(Content::from_dt(&dt));
     let map = map_named(&dt, "РК1");
-    let install = Install { dir: &dt.dir, content: c.clone() };
+    let install = Install { dir: &dt.dir, content: c.clone(), pack: None };
     let dir = scratch("load");
 
     let mut live = Driver::new(start(&c, &map, Some(53)), true);
@@ -1004,7 +1004,7 @@ fn a_default_off_switch_leaves_the_snapshot_and_an_on_one_survives_it() {
     use crate::rules::content::ExperimentalRules;
     let Some(dt) = base() else { return };
     let c = Arc::new(Content::from_dt(&dt));
-    let install = Install { dir: &dt.dir, content: c.clone() };
+    let install = Install { dir: &dt.dir, content: c.clone(), pack: None };
     let map = map_named(&dt, "РК1");
     let g = start(&c, &map, Some(7));
     let (json, hash) = super::snapshot::capture(&g).unwrap();
@@ -1593,7 +1593,7 @@ fn the_state_hash_leaves_out_the_screens_fields_and_a_snapshot_keeps_them() {
     let Some(dt) = base() else { return };
     let c = Arc::new(Content::from_dt(&dt));
     let map = map_named(&dt, "РК1");
-    let install = crate::rules::save::Install { dir: &dt.dir, content: c.clone() };
+    let install = crate::rules::save::Install { dir: &dt.dir, content: c.clone(), pack: None };
     let mut g = start(&c, &map, Some(5));
     let before = state_hash(&g);
     g.run_mark = Some(RunMark { level: Level::Red, reason: Reason::Cheat("god".into()), settings: Vec::new() });
@@ -1619,7 +1619,7 @@ fn a_record_checked_with_the_definition_before_the_screens_fields_plays_back() {
     let (path, _) = recorded_session(&dt, &c, "РК1", 25, "old-definition");
     let mut file = super::file::read(&path).unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    let install = crate::rules::save::Install { dir: &dt.dir, content: c.clone() };
+    let install = crate::rules::save::Install { dir: &dt.dir, content: c.clone(), pack: None };
     for seg in file.segments.iter_mut() {
         let start = Snapshot::from_bytes(seg.snapshot.clone()).restore(c.clone(), Some(&install), None).unwrap();
         seg.start_hash = recorded_state_hash(&start);

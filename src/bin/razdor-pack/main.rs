@@ -28,6 +28,12 @@ const HELP: &str = "razdor-pack: content packages (.rzpack) for Razdor 2.0
   razdor-pack schema --json-schema [triggers|dialogs]
                              the JSON Schema of triggers/*.toml (default) or dialogs/*.toml,
                              generated from the same vocabulary, for editors
+  razdor-pack explain <CODE> [--json]
+                             the title and explanation of a diagnostic code (T005, M002, ...),
+                             as the Problems tab and check --json show them; --json gives the
+                             entry as data; exit status 0 known, 2 unknown code
+  razdor-pack explain --list [--json]
+                             every code with its title
   razdor-pack gen-aliases [--out <path>]
                              write the dt: alias table of the install (RAZDOR_DT_DIR, or
                              the one Razdor finds) with Razdor's English names
@@ -66,6 +72,7 @@ fn run(args: &[String]) -> Result<u8, String> {
         Some("pack") => pack_cmd(&args[1..]),
         Some("info") => info_cmd(&args[1..]),
         Some("schema") => schema_cmd(&args[1..]),
+        Some("explain") => explain_cmd(&args[1..]),
         Some(other) => Err(format!("unknown command `{other}`")),
     }
 }
@@ -91,6 +98,42 @@ fn check(args: &[String]) -> Result<u8, String> {
         print!("{}", report.to_text());
     }
     Ok(if report.has_errors() { 1 } else { 0 })
+}
+
+/// `explain <CODE> [--json]` or `explain --list [--json]`: the entries of `pack::codes`.
+fn explain_cmd(args: &[String]) -> Result<u8, String> {
+    let json = args.iter().any(|a| a == "--json");
+    let rest: Vec<&String> = args.iter().filter(|a| a.as_str() != "--json").collect();
+    if let Some(flag) = rest.iter().find(|a| a.starts_with('-') && a.as_str() != "--list") {
+        return Err(format!("unknown option `{flag}` for explain"));
+    }
+    if rest.iter().any(|a| a.as_str() == "--list") {
+        if json {
+            println!("{}", serde_json::to_string_pretty(pack::codes::CODES).expect("codes serialise"));
+        } else {
+            for code in pack::codes::CODES {
+                println!("{}  {}", code.id, code.title);
+            }
+        }
+        return Ok(0);
+    }
+    let [id] = rest.as_slice() else {
+        return Err("explain takes one code (e.g. T005) or --list".into());
+    };
+    match pack::codes::find(id) {
+        Some(code) if json => {
+            println!("{}", serde_json::to_string_pretty(code).expect("a code serialises"));
+            Ok(0)
+        }
+        Some(code) => {
+            println!("{}: {}\n{}", code.id, code.title, code.explain);
+            Ok(0)
+        }
+        None => {
+            eprintln!("unknown code {id} (razdor-pack explain --list lists them)");
+            Ok(2)
+        }
+    }
 }
 
 /// `import-dtm <file.DTm> <out-dir> [--id <map-id>]`: a `.DTm` scenario → a package folder.

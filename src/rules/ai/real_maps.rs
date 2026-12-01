@@ -132,6 +132,9 @@ pub(crate) fn fingerprint(g: &Game) -> u64 {
     for a in &g.world.armies {
         let _ = writeln!(text, "{:?} {:?} {a:?}", a.tile(&g.world.map), a.path);
     }
+    // A Razdor package's goal and pace (`ai::goals`, 2026-12-01) are left out while unset, so the
+    // hash of a game without a package stays the one recorded before they existed.
+    let mut text = text.replace(", goal: None, pace: 0", "");
     let _ = writeln!(text, "rng {} clock {} day {} plans {}", g.rng.state(), g.clock.total_minutes().to_bits(), g.clock.day_index(), g.ai_stats.paths);
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }

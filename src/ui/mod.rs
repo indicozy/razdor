@@ -333,6 +333,7 @@ fn finished<T>(job: &std::sync::mpsc::Receiver<T>) -> Option<Result<T, ()>> {
 pub(super) fn play_game_line(game: &Game, how: &str) -> String {
     let map = match &game.origin {
         Some(save::ScenarioRef::Map { file, .. }) => file.clone(),
+        Some(save::ScenarioRef::Pack { id, map, .. }) => format!("{id}/{map}"),
         Some(save::ScenarioRef::Demo) | None => "demo".into(),
     };
     format!(
@@ -433,6 +434,10 @@ pub struct App {
     studio_start: Option<Box<studio::start::StartPage>>,
     /// The game is a test play of the editor's map: leaving it returns to the editor.
     test_play: bool,
+    /// The package folder the game was started from with the studio's «Играть»: leaving the
+    /// game returns to the studio on it (Studio round S9).
+    #[cfg(feature = "studio")]
+    studio_return: Option<std::path::PathBuf>,
     /// The F1 key list is open over the screen.
     help: bool,
     /// The key list was opened this frame by a button (`ExitChoice::Keys`): the press that
@@ -561,6 +566,8 @@ impl App {
             #[cfg(feature = "studio")]
             studio_start: None,
             test_play: false,
+            #[cfg(feature = "studio")]
+            studio_return: None,
             help: false,
             help_fresh: false,
             custom: None,
@@ -777,6 +784,15 @@ impl App {
         self.screen = Screen::Studio;
     }
 
+    /// Shows map `map` and selects `army` in the open studio, for the snapshot (`ui::snapshot`).
+    #[cfg(feature = "studio")]
+    pub fn studio_preselect(&mut self, map: Option<&str>, army: Option<&str>, opts: &[&str]) -> Result<(), String> {
+        match self.studio.as_mut() {
+            Some(studio) => studio.preselect(map, army, opts),
+            None => Err("the studio is not open".into()),
+        }
+    }
+
     /// A frame of the studio: the start page while no package folder is open, else the studio.
     /// Leaving it goes back to the main menu.
     #[cfg(feature = "studio")]
@@ -812,7 +828,50 @@ impl App {
                 self.studio = None;
                 self.screen = Screen::MainMenu;
             }
+            studio::Action::Play { folder, map } => self.play_package(&folder, &map),
         }
+    }
+
+    /// The studio's «Играть»: the package's map `map` opened as a game with its story, on the
+    /// install's content plus the package's units and items. What stops it (no install, a package
+    /// that does not check or compile, units or items the content lacks) goes to the studio's log.
+    #[cfg(feature = "studio")]
+    fn play_package(&mut self, folder: &std::path::Path, map: &str) {
+        let report = |app: &mut App, line: String| {
+            if let Some(s) = app.studio.as_mut() {
+                s.report(line);
+            }
+        };
+        let Some(dt) = self.assets.dt.as_ref() else {
+            report(self, tr("Playing needs the game's install (RAZDOR_DT_DIR).").to_string());
+            return;
+        };
+        let opened = match razdor::pack::open::open(folder, Some(map), razdor::pack::open::lang(), &dt.install) {
+            Ok(o) => o,
+            Err(e) => {
+                report(self, e);
+                return;
+            }
+        };
+        let base = self.dt_content.clone().unwrap_or_else(|| self.demo.clone());
+        let content = Arc::new(base.with_package(opened.units.clone(), opened.items.clone()));
+        // Razdor's crash guard, as a save's restore has it: units or items the content lacks.
+        let lacking = razdor::rules::map_refs::unknown(&opened.scenario, &content);
+        if !lacking.is_empty() {
+            report(self, razdor::trf!("The map uses units or items the game lacks: {ids}", ids = lacking.text()));
+            return;
+        }
+        let mut game = Game::from_scenario(content, &opened.scenario, razdor::rules::content::HeroClass::Knight);
+        opened.start(&mut game);
+        self.dialogs.clear();
+        self.message = Some(tr("Playing from Razdor Studio: Esc > Main menu returns to the studio.").to_string());
+        self.map_view.reset();
+        self.map_view.forget_map();
+        self.map_view.open_around_hero(&game);
+        razdor::diag::play(&game.clock.label(), &play_game_line(&game, "studio play"));
+        self.game = Some(game);
+        self.studio_return = Some(folder.to_path_buf());
+        self.screen = Screen::WorldMap;
     }
 
     /// The content custom battles are fought with: the install's, else the demo's.
@@ -958,7 +1017,7 @@ impl App {
     /// same map file only). A pending battle starts again; a pending question is asked again.
     /// The battle under way played again from the game as it began (`BattleView::restart_state`).
     fn restart_battle(&mut self, meta: &save::SaveMeta, bytes: &[u8]) {
-        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content });
+        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: None });
         let restored = save::decode(bytes).and_then(|(_, game)| save::restore(meta, game, self.demo.clone(), install.as_ref()));
         match restored {
             Ok(mut game) => {
@@ -977,7 +1036,7 @@ impl App {
     }
 
     fn load(&mut self, path: &std::path::Path) {
-        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content });
+        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: None });
         match save::load(path, self.demo.clone(), install.as_ref()) {
             Ok(mut game) => {
                 // Loading a save made earlier in the same run does not clear what the run has used (1532).
@@ -2348,6 +2407,16 @@ impl App {
         }
         if let Some(path) = self.pending_load.take() {
             self.load(&path);
+            return;
+        }
+        // Leaving a game started from the studio's «Играть» returns to the studio (Studio round S9).
+        #[cfg(feature = "studio")]
+        if self.studio_return.is_some() && matches!(next, Some(Screen::MainMenu | Screen::ScenarioSelect)) {
+            self.studio_return = None;
+            self.game = None;
+            self.dialogs.clear();
+            self.message = None;
+            self.screen = if self.studio.is_some() { Screen::Studio } else { Screen::MainMenu };
             return;
         }
         // Leaving a test play (main menu, or "new game" on an end screen) returns to the editor.

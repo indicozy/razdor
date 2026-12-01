@@ -9,7 +9,7 @@
 //! `title`, `fonts` (sample lines in many scripts), `update` (a made-up release on offer), `authors[:<seconds>]`, `options[:<group>]`, `scenarios[:<map>]`, `import-notice` (the scenario list with «Добавить карту…»'s notice), `tutorial`, `holiday-welcome` (the main menu with the holiday look's welcome window up), `load[:manual|auto[:<row>]]`, `editor[:<map>[:<text to find>]]`, `classes:<map>`, `map:<map>[:x,y]`, `minimap:<map>`, `clash:<map>` (the first two armies fight on the explored map), `walk:<map>:dx,dy` (the
 //! hero sets off that many cells away), `building:<map>:<n>`
 //! (the hero in the n-th building; `:barracks`, `:garrison`, `:market`, `:sanctuary` open that tab; `:store` makes it his with loot and opens its store (the store tab shows only with `RAZDOR_SCENE_EXPERIMENTAL=store`, the switch «Склад в своих зданиях»); `:market-pack` the market's pack list), `army:<map>[:<n>[:<unit id>[:<level>]]]` (squad member n selected, made that unit at that level), `journal:<map>` / `hero:<map>[:<tab>]`, `spells:<map>` (`spells-pages:<map>`: 20 spells, page 2 open),
-//! `menu:<map>`, `defeat:<map>` (the lost battle's report), `event:<map>:<n>` (the map's event n's window; `RAZDOR_SCENE_LOST=<id>,…` adds its lost-items row; `RAZDOR_SCENE_JOINED=<id>,…` and `RAZDOR_SCENE_LEFT=<id>,…` its units rows),`learnt:<map>[:<id>,…]` (the event window with new spells, the hero with no mana), `report:<map>[:<gold>]` (the noon report), `settings:<map>[:<group>|keys]` (`<group>`: map, battle, screen, controls, other; `keys`: Razdor's keys window over the controls group), `battle:<map>:<n>` (against the n-th army), `hub[:<tab>[:<id>[:<search>]]]` ("Maps and mods"), `custom` (the custom battle
+//! `menu:<map>`, `defeat:<map>` (the lost battle's report), `event:<map>:<n>` (the map's event n's window; `RAZDOR_SCENE_LOST=<id>,…` adds its lost-items row; `RAZDOR_SCENE_JOINED=<id>,…` and `RAZDOR_SCENE_LEFT=<id>,…` its units rows),`learnt:<map>[:<id>,…]` (the event window with new spells, the hero with no mana), `report:<map>[:<gold>]` (the noon report), `settings:<map>[:<group>|keys]` (`<group>`: map, battle, screen, controls, other; `keys`: Razdor's keys window over the controls group), `battle:<map>:<n>` (against the n-th army), `hub[:<tab>[:<id>[:<search>]]]` ("Maps and mods"), `studio-start` (Razdor Studio's start page), `studio[:<folder>][:<map>][:<army>][:<option>…]` (Razdor Studio on a package folder, the hello-story sample by default: that map shown, that army selected; options `drawer`, `scale=<pct>`, `tool=<name>`, `brush=<n>`), `custom` (the custom battle
 //! setup), `custom-battle` (its first round; `custom-battle:watch` watches the AI play it). `RAZDOR_SCENE_DEBUG=1` turns the map's debug overlay (F3) on; `RAZDOR_SCENE_SHOW=x,y,r` shows
 //! a place as a lantern event does; `RAZDOR_SCENE_CONSOLE=help;gold 100` opens the cheat
 //! console after those commands, `RAZDOR_SCENE_CONSOLE_LINE=go` opens it with that line typed (the
@@ -654,7 +654,7 @@ fn sample_record(game: &mut Game, title: &str) {
 
 fn game_from_save(app: &mut App) -> Result<Option<Game>, String> {
     let Some(path) = std::env::var("RAZDOR_SCENE_SAVE").ok().filter(|p| !p.is_empty()) else { return Ok(None) };
-    let install = app.assets.dt.as_ref().zip(app.dt_content.clone()).map(|(d, content)| razdor::rules::save::Install { dir: &d.install.dir, content });
+    let install = app.assets.dt.as_ref().zip(app.dt_content.clone()).map(|(d, content)| razdor::rules::save::Install { dir: &d.install.dir, content, pack: None });
     let mut game = razdor::rules::save::load(std::path::Path::new(&path), app.demo.clone(), install.as_ref())
         .map_err(|e| format!("cannot load the save {path}: {e}"))?;
     super::main_menu::follow_settings(&app.audio.settings, &mut game);
@@ -793,6 +793,31 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
                 view.search_for_snapshot(q);
             }
             app.screen = Screen::Hub(Box::new(view));
+            return Ok(());
+        }
+        // `studio-start`: Razdor Studio's start page (no package open).
+        #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+        "studio-start" => {
+            app.open_studio_start();
+            return Ok(());
+        }
+        // `studio[:<folder>][:<map>][:<army id>][:<option>…]`: Razdor Studio on a package folder (the
+        // hello-story sample by default), that map shown and that army selected. The options are
+        // `StudioScreen::preselect`'s (`drawer`, `scale=`, `tool=`, `brush=`). An empty folder means the default.
+        #[cfg(all(feature = "studio", not(any(target_os = "android", target_os = "ios"))))]
+        "studio" => {
+            let folder = parts.next().filter(|f| !f.is_empty()).map_or_else(|| std::path::PathBuf::from(super::studio::DEFAULT_PACKAGE), std::path::PathBuf::from);
+            let rest: Vec<&str> = parts.filter(|p| !p.is_empty()).collect();
+            let (map, rest) = match rest.split_first() {
+                Some((m, after)) if !m.contains('=') => (Some(*m), after),
+                _ => (None, &rest[..]),
+            };
+            let (army, opts) = match rest.split_first() {
+                Some((a, after)) if !a.contains('=') => (Some(*a), after),
+                _ => (None, rest),
+            };
+            app.open_studio(&folder)?;
+            app.studio_preselect(map, army, opts)?;
             return Ok(());
         }
         "custom" => {

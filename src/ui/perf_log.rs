@@ -201,6 +201,7 @@ pub fn display_text() -> String {
 pub fn map_line(game: &Game) -> String {
     let file = match &game.origin {
         Some(ScenarioRef::Map { file, .. }) => file.clone(),
+        Some(ScenarioRef::Pack { id, map, .. }) => format!("{id}/{map}"),
         Some(ScenarioRef::Demo) | None => "demo".into(),
     };
     let played = save::played_mod().map_or("none".to_string(), |m| format!("{}@{}", m.id, m.version));

@@ -38,16 +38,23 @@ pub mod place;
 pub mod reconcile;
 pub mod geometry;
 pub mod guarded;
+pub mod inspect;
 pub mod newpkg;
 pub mod objects;
 pub mod region;
 pub mod select;
+pub mod story;
+pub mod templates;
+pub mod story_graph;
 pub mod texts;
+pub mod vars;
 pub mod worker;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod feature_tests;
+#[cfg(test)]
+mod edit_paths_tests;
 
 pub use edit::{Edit, Kind, Locator};
 pub use history::{Change, Step};
@@ -148,6 +155,8 @@ impl Stale {
             line: Some(self.line),
             message: self.message.clone(),
             hint: Some("the file does not parse: the screens show its last good state until it does".into()),
+            code: Some("P001".into()),
+            field: None,
         }
     }
 }

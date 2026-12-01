@@ -81,6 +81,8 @@ pub const ARGUMENTS: [&str; 37] = [
 /// A problem with one table: what is wrong, and what to do about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
+    /// A stable diagnostic code (`T001`...) when the problem has one; `None` otherwise.
+    pub code: Option<&'static str>,
     pub message: String,
     pub hint: String,
 }
@@ -88,7 +90,7 @@ pub struct Problem {
 type Res<T> = Result<T, Problem>;
 
 fn bad<T>(message: impl Into<String>, hint: impl Into<String>) -> Res<T> {
-    Err(Problem { message: message.into(), hint: hint.into() })
+    Err(Problem { code: None, message: message.into(), hint: hint.into() })
 }
 
 /// The name of a variable, an army, a building, a dialog or a trigger: `[a-z0-9_]+`.
@@ -126,6 +128,11 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// The kind of a table: its one key that names a kind of `kinds`.
+/// `r` with its problem carrying `code`.
+fn coded<T>(r: Res<T>, code: &'static str) -> Res<T> {
+    r.map_err(|p| Problem { code: Some(code), ..p })
+}
+
 fn kind_of(t: &Table, kinds: &[&'static str], what: &str) -> Res<&'static str> {
     let found: Vec<&str> = t.keys().map(String::as_str).filter(|k| kinds.contains(k)).collect();
     match found.as_slice() {
@@ -213,7 +220,7 @@ fn at_of(t: &Table, kind: &str) -> Res<Place> {
 
 /// A reference to a unit (`dt:` alias, or a local or package id).
 fn unit_ref(v: &Value) -> Res<Ref> {
-    let r = Ref::parse(str_of(v, "a unit")?).map_err(|m| Problem { message: m, hint: "a unit is dt:<alias> or a package's unit id".into() })?;
+    let r = Ref::parse(str_of(v, "a unit")?).map_err(|m| Problem { code: None, message: m, hint: "a unit is dt:<alias> or a package's unit id".into() })?;
     match &r {
         Ref::Dt { kind: DtKind::Item | DtKind::Spell, .. } => bad(format!("`{r}` is not a unit"), "use dt:<alias> for a unit"),
         _ => Ok(r),
@@ -221,7 +228,7 @@ fn unit_ref(v: &Value) -> Res<Ref> {
 }
 
 fn item_ref(v: &Value) -> Res<Ref> {
-    let r = Ref::parse(str_of(v, "an item")?).map_err(|m| Problem { message: m, hint: "an item is dt:item/<alias> or a package's item id".into() })?;
+    let r = Ref::parse(str_of(v, "an item")?).map_err(|m| Problem { code: None, message: m, hint: "an item is dt:item/<alias> or a package's item id".into() })?;
     match &r {
         Ref::Dt { kind: DtKind::Unit | DtKind::Spell, .. } => bad(format!("`{r}` is not an item"), "use dt:item/<alias> for an item"),
         _ => Ok(r),
@@ -229,7 +236,7 @@ fn item_ref(v: &Value) -> Res<Ref> {
 }
 
 fn spell_ref(v: &Value) -> Res<Ref> {
-    let r = Ref::parse(str_of(v, "a spell")?).map_err(|m| Problem { message: m, hint: "a spell is dt:spell/<alias>".into() })?;
+    let r = Ref::parse(str_of(v, "a spell")?).map_err(|m| Problem { code: None, message: m, hint: "a spell is dt:spell/<alias>".into() })?;
     match &r {
         Ref::Dt { kind: DtKind::Spell, .. } => Ok(r),
         _ => bad(format!("`{r}` is not a base spell"), "spells of a package are not in format 1: use dt:spell/<alias>"),
@@ -698,13 +705,13 @@ pub fn parse_event(t: &Table) -> Res<Event> {
             rest(&["army"])?;
             Ok(Event::HeroMeetsArmy(name_of(need(t, "hero_meets_army", "army")?, "army")?))
         }
-        other => bad(format!("unknown event `{other}`"), super::vocab::nearest(other, &EVENTS).map_or_else(|| format!("events are: {}", EVENTS.join(", ")), |n| format!("did you mean `{n}`?"))),
+        other => coded(bad(format!("unknown event `{other}`"), super::vocab::nearest(other, &EVENTS).map_or_else(|| format!("events are: {}", EVENTS.join(", ")), |n| format!("did you mean `{n}`?"))), "T001"),
     }
 }
 
 /// Reads one condition (an `if` entry).
 pub fn parse_cond(t: &Table) -> Res<Cond> {
-    let kind = kind_of(t, &CONDITIONS, "condition")?;
+    let kind = coded(kind_of(t, &CONDITIONS, "condition"), "T002")?;
     let v = &t[kind];
     match kind {
         "var" => {
@@ -767,7 +774,7 @@ pub fn parse_cond(t: &Table) -> Res<Cond> {
             check_args(t, kind, &["in", "all", "garrison"])?;
             let holder = holder_key(t, kind, "in", Holder::Player)?;
             let all = match arg(t, "all") {
-                Some(a) => a.as_bool().ok_or_else(|| Problem { message: "`all` is true or false".into(), hint: "e.g. `all = true`".into() })?,
+                Some(a) => a.as_bool().ok_or_else(|| Problem { code: None, message: "`all` is true or false".into(), hint: "e.g. `all = true`".into() })?,
                 None => false,
             };
             Ok(Cond::HasSpell { spell: spell_ref(v)?, holder, all })
@@ -786,7 +793,7 @@ fn value2_of(v: &Value) -> Res<VarValue> {
 
 /// Reads one action (a `then` entry).
 pub fn parse_action(t: &Table) -> Res<Action> {
-    let kind = kind_of(t, &ACTIONS, "action")?;
+    let kind = coded(kind_of(t, &ACTIONS, "action"), "T003")?;
     let v = &t[kind];
     match kind {
         "set" => {
@@ -920,7 +927,7 @@ pub fn parse_action(t: &Table) -> Res<Action> {
             check_args(t, kind, &["in", "minutes", "permanent", "garrison"])?;
             let holder = holder_key(t, kind, "in", Holder::Player)?;
             let permanent = match arg(t, "permanent") {
-                Some(p) => p.as_bool().ok_or_else(|| Problem { message: "`permanent` is true or false".into(), hint: "e.g. `permanent = true`".into() })?,
+                Some(p) => p.as_bool().ok_or_else(|| Problem { code: None, message: "`permanent` is true or false".into(), hint: "e.g. `permanent = true`".into() })?,
                 None => false,
             };
             let until = match (arg(t, "minutes"), permanent) {
@@ -1135,7 +1142,7 @@ pub fn parse_dialog(raw: &RawDialog) -> Res<Dialog> {
         return bad(format!("dialog id `{}` is not valid", raw.id), "use lowercase letters, digits and _");
     }
     let speaker = match &raw.speaker {
-        Some(s) => Some(Ref::parse(s).map_err(|m| Problem { message: m, hint: "a speaker is a unit: dt:<alias>".into() })?),
+        Some(s) => Some(Ref::parse(s).map_err(|m| Problem { code: None, message: m, hint: "a speaker is a unit: dt:<alias>".into() })?),
         None => None,
     };
     let choices = raw
@@ -1187,20 +1194,19 @@ pub fn check(pkg: &Package, r: &mut Report) {
     let ctx = Ctx { vars: &vars, dialogs: &dialogs, pkg };
     let mut seen = BTreeSet::new();
     for t in &pkg.triggers {
+        let at = format!("trigger[{}]", t.value.id);
         if !seen.insert(t.value.id.as_str()) {
             r.error_hint(&t.file, Some(t.line), format!("duplicate trigger id `{}`", t.value.id), "trigger ids are unique in the package");
         }
         if let Some(m) = &t.value.map {
             if !pkg.maps.contains_key(m) {
-                r.error_hint(&t.file, Some(t.line), format!("no map `{m}` in the package"), format!("its maps are: {}", pkg.maps.keys().cloned().collect::<Vec<_>>().join(", ")));
+                coded_at(r, "T004", &t.file, t.line, &at, format!("no map `{m}` in the package"), format!("its maps are: {}", pkg.maps.keys().cloned().collect::<Vec<_>>().join(", ")));
             }
         }
         if let Event::DialogChoice { dialog, choice } = &t.value.when {
             match dialogs.get(dialog.as_str()) {
-                None => r.error_hint(&t.file, Some(t.line), format!("no dialog `{dialog}`"), dialog_hint(dialog, dialogs.keys().copied())),
-                Some(d) if !d.value.choices.iter().any(|c| &c.id == choice) => r.error_hint(
-                    &t.file,
-                    Some(t.line),
+                None => coded_at(r, "T004", &t.file, t.line, &at, format!("no dialog `{dialog}`"), dialog_hint(dialog, dialogs.keys().copied())),
+                Some(d) if !d.value.choices.iter().any(|c| &c.id == choice) => coded_at(r, "T004", &t.file, t.line, &at,
                     format!("dialog `{dialog}` has no choice `{choice}`"),
                     format!("its choices are: {}", d.value.choices.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(", ")),
                 ),
@@ -1210,11 +1216,14 @@ pub fn check(pkg: &Package, r: &mut Report) {
         if let Event::VarChanged(name) = &t.value.when {
             ctx.var(r, &t.file, t.line, name);
         }
-        for c in &t.value.cond {
-            ctx.cond(r, &t.file, t.line, c);
+        if t.value.when == Event::SimVictory {
+            unsupported(r, &t.file, t.line, &format!("{at}.when"), "sim_victory");
         }
-        for a in &t.value.then {
-            ctx.action(r, &t.file, t.line, a, &mut opened);
+        for (n, c) in t.value.cond.iter().enumerate() {
+            ctx.cond(r, &t.file, t.line, &format!("{at}.cond[{n}]"), c);
+        }
+        for (n, a) in t.value.then.iter().enumerate() {
+            ctx.action(r, &t.file, t.line, &format!("{at}.then[{n}]"), a, &mut opened);
         }
     }
     lint(pkg, r);
@@ -1224,22 +1233,22 @@ pub fn check(pkg: &Package, r: &mut Report) {
             r.error_hint(&d.file, Some(d.line), format!("duplicate dialog id `{}`", d.value.id), "dialog ids are unique in the package");
         }
         if d.value.choices.len() > MAX_CHOICES {
-            r.error_hint(&d.file, Some(d.line), format!("dialog `{}` has {} choices", d.value.id, d.value.choices.len()), format!("a window shows at most {MAX_CHOICES}: split the dialog"));
+            coded_at(r, "D002", &d.file, d.line, &format!("dialog[{}]", d.value.id), format!("dialog `{}` has {} choices", d.value.id, d.value.choices.len()), format!("a window shows at most {MAX_CHOICES}: split the dialog"));
         }
         let mut ids = BTreeSet::new();
         for c in &d.value.choices {
             if !ids.insert(c.id.as_str()) {
                 r.error_hint(&d.file, Some(d.line), format!("duplicate choice `{}` in dialog `{}`", c.id, d.value.id), "choice ids are unique within a dialog");
             }
-            for cond in &c.cond {
-                ctx.cond(r, &d.file, d.line, cond);
+            for (n, cond) in c.cond.iter().enumerate() {
+                ctx.cond(r, &d.file, d.line, &format!("dialog[{}].choice[{}].cond[{n}]", d.value.id, c.id), cond);
             }
-            for a in &c.then {
-                ctx.action(r, &d.file, d.line, a, &mut opened);
+            for (n, a) in c.then.iter().enumerate() {
+                ctx.action(r, &d.file, d.line, &format!("dialog[{}].choice[{}].then[{n}]", d.value.id, c.id), a, &mut opened);
             }
         }
         if let Some(s) = &d.value.speaker {
-            ctx.unit(r, &d.file, d.line, s);
+            ctx.unit(r, &d.file, d.line, &format!("dialog[{}].speaker", d.value.id), s);
         }
     }
     // A `complete_quest` names a quest some `quest` action adds (a typo is an error).
@@ -1586,6 +1595,17 @@ impl Scope<'_, '_> {
     }
 }
 
+/// An action or event the Razdor packages cannot use yet (T005): checked on the package alone,
+/// so a story is reported even when its maps do not compile.
+fn unsupported(r: &mut Report, file: &str, line: u32, field: &str, name: &str) {
+    coded_at(r, "T005", file, line, field, format!("{name} is not supported yet in Razdor packages (Studio round 2026-12-01)"), "remove it, or use one that is supported (see `razdor-pack schema`)");
+}
+
+/// A diagnostic with its stable code and the field path it is about.
+fn coded_at(r: &mut Report, code: &'static str, file: &str, line: u32, field: &str, message: impl Into<String>, hint: impl Into<String>) {
+    r.error_at(code, file, Some(line), Some(field), message, Some(hint.into()));
+}
+
 struct Ctx<'a> {
     vars: &'a BTreeMap<&'a str, VarKind>,
     dialogs: &'a BTreeMap<&'a str, &'a Located<Dialog>>,
@@ -1600,44 +1620,44 @@ impl Ctx<'_> {
                 || "declare it under [vars] in a triggers/*.toml file, e.g. `dread = 0`".to_string(),
                 |near| format!("did you mean `{near}`?"),
             );
-            r.error_hint(file, Some(line), format!("variable `{name}` is not declared"), hint);
+            coded_at(r, "V001", file, line, &format!("vars.{name}"), format!("variable `{name}` is not declared"), hint);
         }
         kind
     }
 
-    fn cond(&self, r: &mut Report, file: &str, line: u32, c: &Cond) {
+    fn cond(&self, r: &mut Report, file: &str, line: u32, field: &str, c: &Cond) {
         match c {
             Cond::Var { name, cmp, value } => {
                 if let Some(kind) = self.var(r, file, line, name) {
                     let ok = matches!((kind, value), (VarKind::Int, VarValue::Int(_)) | (VarKind::Bool, VarValue::Bool(_)));
                     if !ok {
-                        r.error_hint(file, Some(line), format!("`{name}` is {}, not {}", kind_word(kind), value_word(value)), "compare with a value of the variable's type");
+                        coded_at(r, "V002", file, line, &format!("vars.{name}"), format!("`{name}` is {}, not {}", kind_word(kind), value_word(value)), "compare with a value of the variable's type");
                     } else if kind == VarKind::Bool && !matches!(cmp, Cmp::Eq | Cmp::Ne) {
-                        r.error_hint(file, Some(line), format!("`{name}` is true or false: only == and != compare it"), "use == or !=");
+                        coded_at(r, "V002", file, line, &format!("vars.{name}"), format!("`{name}` is true or false: only == and != compare it"), "use == or !=");
                     }
                 }
             }
-            Cond::HasNamed { unit, .. } => self.unit(r, file, line, unit),
-            Cond::HasItem { item, .. } => self.item(r, file, line, item),
-            Cond::HasSpell { spell, .. } => self.spell(r, file, line, spell),
+            Cond::HasNamed { unit, .. } => self.unit(r, file, line, field, unit),
+            Cond::HasItem { item, .. } => self.item(r, file, line, field, item),
+            Cond::HasSpell { spell, .. } => self.spell(r, file, line, field, spell),
             _ => {}
         }
     }
 
-    fn action(&self, r: &mut Report, file: &str, line: u32, a: &Action, opened: &mut BTreeSet<String>) {
+    fn action(&self, r: &mut Report, file: &str, line: u32, field: &str, a: &Action, opened: &mut BTreeSet<String>) {
         match a {
             Action::Set { name, value } => {
                 if let Some(kind) = self.var(r, file, line, name) {
                     let ok = matches!((kind, value), (VarKind::Int, VarValue::Int(_)) | (VarKind::Bool, VarValue::Bool(_)));
                     if !ok {
-                        r.error_hint(file, Some(line), format!("`{name}` is {}, not {}", kind_word(kind), value_word(value)), "set it to a value of its type");
+                        coded_at(r, "V002", file, line, &format!("vars.{name}"), format!("`{name}` is {}, not {}", kind_word(kind), value_word(value)), "set it to a value of its type");
                     }
                 }
             }
             Action::Add { name, min, max, .. } => {
                 if let Some(kind) = self.var(r, file, line, name) {
                     if kind == VarKind::Bool {
-                        r.error_hint(file, Some(line), format!("`{name}` is true or false: it cannot be added to or randomised"), "use set = … with true or false");
+                        coded_at(r, "V002", file, line, &format!("vars.{name}"), format!("`{name}` is true or false: it cannot be added to or randomised"), "use set = … with true or false");
                     }
                 }
                 if let (Some(lo), Some(hi)) = (min, max) {
@@ -1649,7 +1669,7 @@ impl Ctx<'_> {
             Action::RandomVar { name, .. } => {
                 if let Some(kind) = self.var(r, file, line, name) {
                     if kind == VarKind::Bool {
-                        r.error_hint(file, Some(line), format!("`{name}` is true or false: it cannot be added to or randomised"), "use set = … with true or false");
+                        coded_at(r, "V002", file, line, &format!("vars.{name}"), format!("`{name}` is true or false: it cannot be added to or randomised"), "use set = … with true or false");
                     }
                 }
             }
@@ -1657,59 +1677,68 @@ impl Ctx<'_> {
                 if self.dialogs.contains_key(d.as_str()) {
                     opened.insert(d.clone());
                 } else {
-                    r.error_hint(file, Some(line), format!("no dialog `{d}`"), dialog_hint(d, self.dialogs.keys().copied()));
+                    coded_at(r, "T004", file, line, field, format!("no dialog `{d}`"), dialog_hint(d, self.dialogs.keys().copied()));
                 }
             }
-            Action::GiveItem { item, .. } => self.item(r, file, line, item),
-            Action::GiveUnit { unit, .. } => self.unit(r, file, line, unit),
-            Action::HeroFigure(Some(Figure::Unit(unit))) | Action::ArmyFigure { figure: Figure::Unit(unit), .. } => self.unit(r, file, line, unit),
+            Action::GiveItem { item, .. } => self.item(r, file, line, field, item),
+            Action::GiveUnit { unit, .. } => self.unit(r, file, line, field, unit),
+            Action::HeroFigure(Some(Figure::Unit(unit))) | Action::ArmyFigure { figure: Figure::Unit(unit), .. } => self.unit(r, file, line, field, unit),
             Action::SpawnArmy { troops, .. } | Action::AddUnits { troops, .. } => {
                 for t in troops {
-                    self.unit(r, file, line, t);
+                    self.unit(r, file, line, field, t);
                 }
             }
-            Action::Cast { spell, .. } | Action::ForgetSpell(spell) => self.spell(r, file, line, spell),
+            Action::Cast { spell, .. } | Action::ForgetSpell(spell) => self.spell(r, file, line, field, spell),
+            Action::StartBattle { rules, .. } => {
+                if rules != "dt" {
+                    unsupported(r, file, line, field, &format!("start_battle with rules = \"{rules}\""));
+                }
+            }
+            Action::VictoryTo(_) => unsupported(r, file, line, field, "victory_to"),
+            Action::Travel { .. } => unsupported(r, file, line, field, "travel"),
+            Action::HeroFigure(_) => unsupported(r, file, line, field, "hero_figure"),
+            Action::ArmyFigure { .. } => unsupported(r, file, line, field, "army_figure"),
             _ => {}
         }
     }
 
     /// A unit reference: `dt:` resolves in the alias table, a local id is a unit of the package.
-    fn unit(&self, r: &mut Report, file: &str, line: u32, u: &Ref) {
+    fn unit(&self, r: &mut Report, file: &str, line: u32, field: &str, u: &Ref) {
         match u {
             Ref::Dt { kind, alias } => {
                 if aliases::resolve(*kind, alias).is_none() {
-                    r.error_hint(file, Some(line), format!("unknown unit `{u}`"), suggest_alias(*kind, alias));
+                    coded_at(r, "T004", file, line, field, format!("unknown unit `{u}`"), suggest_alias(*kind, alias));
                 }
             }
             Ref::Local { id } => {
                 if !self.pkg.units.iter().any(|x| &x.value.id == id) {
-                    r.error_hint(file, Some(line), format!("no unit `{id}` in the package"), "define it in units/*.toml, or use a dt: unit");
+                    coded_at(r, "T004", file, line, field, format!("no unit `{id}` in the package"), "define it in units/*.toml, or use a dt: unit");
                 }
             }
             Ref::Package { package, .. } => self.foreign(r, file, line, package),
         }
     }
 
-    fn item(&self, r: &mut Report, file: &str, line: u32, i: &Ref) {
+    fn item(&self, r: &mut Report, file: &str, line: u32, field: &str, i: &Ref) {
         match i {
             Ref::Dt { kind, alias } => {
                 if aliases::resolve(*kind, alias).is_none() {
-                    r.error_hint(file, Some(line), format!("unknown item `{i}`"), suggest_alias(*kind, alias));
+                    coded_at(r, "T004", file, line, field, format!("unknown item `{i}`"), suggest_alias(*kind, alias));
                 }
             }
             Ref::Local { id } => {
                 if !self.pkg.items.iter().any(|x| &x.value.id == id) {
-                    r.error_hint(file, Some(line), format!("no item `{id}` in the package"), "define it in items/*.toml, or use a dt: item");
+                    coded_at(r, "T004", file, line, field, format!("no item `{id}` in the package"), "define it in items/*.toml, or use a dt: item");
                 }
             }
             Ref::Package { package, .. } => self.foreign(r, file, line, package),
         }
     }
 
-    fn spell(&self, r: &mut Report, file: &str, line: u32, s: &Ref) {
+    fn spell(&self, r: &mut Report, file: &str, line: u32, field: &str, s: &Ref) {
         if let Ref::Dt { kind, alias } = s {
             if aliases::resolve(*kind, alias).is_none() {
-                r.error_hint(file, Some(line), format!("unknown spell `{s}`"), suggest_alias(*kind, alias));
+                coded_at(r, "T004", file, line, field, format!("unknown spell `{s}`"), suggest_alias(*kind, alias));
             }
         }
     }
@@ -2315,7 +2344,7 @@ mod map_refs_tests {
 
     #[test]
     fn army_goals_figures_speed_and_arrivals_on_the_map_check_clean() {
-        let story = "[[trigger]]\nid = \"walk\"\nwhen = { event = \"game_start\" }\nthen = [ { army_goal = \"e\", go_to = [12, 12] }, { army_speed = \"e\", percent = 150 }, { hero_figure = \"dt:bandit\" }, { army_figure = \"e\", unit = \"dt:bandit\" } ]\n\n[[trigger]]\nid = \"in\"\nwhen = { event = \"army_arrives\", army = \"e\", building = \"t\" }\nthen = [ { army_goal = \"e\", patrol = [[10, 10], [20, 20]] }, { add_units = \"garrison\", garrison = \"t\", troops = [\"dt:swordsman\"] } ]\n\n[[trigger]]\nid = \"stop\"\nwhen = { event = \"army_arrives\", army = \"e\", at = [12, 12] }\nthen = [ { army_goal = \"e\", clear = true }, { give_item = \"dt:item/viking_sword\", garrison = \"t\" } ]\n\n[[trigger]]\nid = \"chase\"\nwhen = { event = \"day_start\" }\nif = [ { has_spell = \"dt:spell/healing\", garrison = \"t\" } ]\nthen = [ { army_goal = \"e\", follow = \"hero\" }, { army_goal = \"e\", go_to_building = \"t\" }, { army_goal = \"e\", attack = \"e\" } ]\n";
+        let story = "[[trigger]]\nid = \"walk\"\nwhen = { event = \"game_start\" }\nthen = [ { army_goal = \"e\", go_to = [12, 12] }, { army_speed = \"e\", percent = 150 } ]\n\n[[trigger]]\nid = \"in\"\nwhen = { event = \"army_arrives\", army = \"e\", building = \"t\" }\nthen = [ { army_goal = \"e\", patrol = [[10, 10], [20, 20]] }, { add_units = \"garrison\", garrison = \"t\", troops = [\"dt:swordsman\"] } ]\n\n[[trigger]]\nid = \"stop\"\nwhen = { event = \"army_arrives\", army = \"e\", at = [12, 12] }\nthen = [ { army_goal = \"e\", clear = true }, { give_item = \"dt:item/viking_sword\", garrison = \"t\" } ]\n\n[[trigger]]\nid = \"chase\"\nwhen = { event = \"day_start\" }\nif = [ { has_spell = \"dt:spell/healing\", garrison = \"t\" } ]\nthen = [ { army_goal = \"e\", follow = \"hero\" }, { army_goal = \"e\", go_to_building = \"t\" }, { army_goal = \"e\", attack = \"e\" } ]\n";
         assert_eq!(errors(story, ""), "", "every goal, arrival, figure and garrison name is on the map");
     }
 
@@ -2441,7 +2470,7 @@ mod map_refs_tests {
     #[test]
     fn a_choice_that_moves_the_greeting_army_through_a_dialog_it_opens_counts() {
         let story = "[[trigger]]\nid = \"a\"\nwhen = { event = \"hero_meets_army\", army = \"e\" }\nonce = false\nthen = [ { dialog = \"d\" } ]\n";
-        let dialogs = "[[dialog]]\nid = \"d\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"c\"\ntext = \"t.x\"\nthen = [ { ending = \"e2\" } ]\n\n[[dialog]]\nid = \"e2\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"go\"\ntext = \"t.x\"\nthen = [ { remove_army = \"e\" } ]\n";
+        let dialogs = "[[dialog]]\nid = \"d\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"c\"\ntext = \"t.x\"\nthen = [ { dialog = \"e2\" } ]\n\n[[dialog]]\nid = \"e2\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"go\"\ntext = \"t.x\"\nthen = [ { remove_army = \"e\" } ]\n";
         assert!(greeter_warnings(&package_with_army_at("19, 19", story, dialogs)).is_empty());
     }
 }

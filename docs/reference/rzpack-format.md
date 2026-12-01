@@ -163,6 +163,24 @@ Output: one line per diagnostic, `error: units/a.toml:12: message (hint: …)`, 
 line. With `--json`: `{"ok": …, "diagnostics": [{"severity", "file", "line", "message", "hint"}]}`.
 Exit status: `0` no errors, `1` errors, `2` a usage or read problem.
 
+## Diagnostic codes
+
+Each diagnostic that has a known problem kind carries a stable code (`T005`, `M002`, ...). A code
+never changes meaning once shipped, so scripts and agents can match on it. The text line gets it
+after the severity, and a field path (the place inside the file) after the location:
+
+    error[T005]: triggers/intro.toml:12 [triggers[intro].then[1]]: start_battle is not supported yet (hint: …)
+
+With `--json`, each diagnostic gets `"code"` and `"field"` when it has them; older diagnostics
+without a code keep the shape above:
+
+    {"ok": false, "diagnostics": [{"severity": "error", "file": "triggers/intro.toml", "line": 12,
+      "message": "…", "hint": "…", "code": "T005", "field": "triggers[intro].then[1]"}]}
+
+`razdor-pack explain <CODE>` prints a code's title and what to do; `razdor-pack explain --list`
+lists every code; `--json` gives the entry as data. The codes live in `src/pack/codes.rs`. The
+Studio's Problems tab shows the code too, with the explanation on hover.
+
 ## Triggers and dialogs
 
 Story logic in TOML: `triggers/*.toml` (variables and `[[trigger]]`) and `dialogs/*.toml`

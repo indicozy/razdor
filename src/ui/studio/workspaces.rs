@@ -12,17 +12,24 @@ use super::Tab;
 /// The width the layouts are first made at, before the window's width is known (points).
 pub const NOMINAL_W: f32 = 1280.0;
 /// The layout's version: a change of the Map layout resets the layouts an earlier version saved.
-const MAP_LAYOUT: &str = "rzpack-map-1";
+const MAP_LAYOUT: &str = "rzpack-map-3";
+/// The layout's version: a change of the Story layout resets the layouts an earlier version saved.
+const STORY_LAYOUT: &str = "rzpack-story-1";
+/// The width of the Story's trigger list at the left (points).
+const STORY_LIST_W: f32 = 200.0;
+/// The width of the Story's right column (points).
+const STORY_RIGHT_W: f32 = 300.0;
 
-/// The one workspace.
+/// The workspaces of the studio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WsKind {
     Map,
+    Story,
 }
 
 impl WsKind {
     /// The workspaces in the switcher's order.
-    pub const ALL: [WsKind; 1] = [WsKind::Map];
+    pub const ALL: [WsKind; 2] = [WsKind::Map, WsKind::Story];
 
     /// The index into the screen's array of docks.
     pub fn index(self) -> usize {
@@ -33,6 +40,7 @@ impl WsKind {
     pub fn key(self) -> &'static str {
         match self {
             WsKind::Map => MAP_LAYOUT,
+            WsKind::Story => STORY_LAYOUT,
         }
     }
 
@@ -40,6 +48,7 @@ impl WsKind {
     pub fn command(self) -> &'static str {
         match self {
             WsKind::Map => "ws-map",
+            WsKind::Story => "ws-story",
         }
     }
 
@@ -52,6 +61,7 @@ impl WsKind {
     pub fn name(self) -> &'static str {
         match self {
             WsKind::Map => n_("Map workspace"),
+            WsKind::Story => n_("Story workspace"),
         }
     }
 
@@ -59,6 +69,7 @@ impl WsKind {
     pub fn icon(self) -> &'static str {
         match self {
             WsKind::Map => ic::MAP_TRIFOLD,
+            WsKind::Story => ic::BOOK_OPEN,
         }
     }
 }
@@ -100,12 +111,22 @@ pub fn default_dock(kind: WsKind, width: f32, side: bool) -> DockState<Tab> {
             let dock_w = (w - theme::TOOL_W).max(1.0);
             let mut dock = DockState::new(vec![Tab::Map]);
             let tree = dock.main_surface_mut();
-            let [centre, tray] = tree.split_right(NodeIndex::root(), share(dock_w - theme::RIGHT_W, dock_w), vec![Tab::Layers, Tab::Minimap]);
+            let [centre, tray] = tree.split_right(NodeIndex::root(), share(dock_w - theme::RIGHT_W, dock_w), vec![Tab::Inspector, Tab::Layers, Tab::Minimap]);
             let _ = tree.split_above(tray, 0.45, vec![Tab::FileSystem]);
             let [centre, _palette] = tree.split_left(centre, share(theme::PALETTE_W, dock_w - theme::RIGHT_W), vec![Tab::Palette, Tab::Stamps]);
             if side {
                 let _ = tree.split_right(centre, 0.5, vec![Tab::Script]);
             }
+            dock
+        }
+        WsKind::Story => {
+            // The trigger list at the left; the trigger form in the centre, the variables under it; the
+            // dialogs and the inspector in the right column.
+            let mut dock = DockState::new(vec![Tab::TriggerForm]);
+            let tree = dock.main_surface_mut();
+            let [centre, _list] = tree.split_left(NodeIndex::root(), share(STORY_LIST_W, w), vec![Tab::Triggers]);
+            let [centre, _right] = tree.split_right(centre, share(w - STORY_LIST_W - STORY_RIGHT_W, w - STORY_LIST_W), vec![Tab::Dialogs, Tab::Map, Tab::Inspector]);
+            let _ = tree.split_below(centre, 0.72, vec![Tab::Variables]);
             dock
         }
     }
@@ -150,7 +171,7 @@ mod tests {
     fn the_map_workspace_has_the_canvas_and_its_own_tabs() {
         for width in [1280.0, 1920.0] {
             let t = tabs(&default_dock(WsKind::Map, width, false));
-            for tab in [Tab::Map, Tab::Palette, Tab::Stamps, Tab::Minimap, Tab::Layers, Tab::FileSystem] {
+            for tab in [Tab::Map, Tab::Palette, Tab::Stamps, Tab::Minimap, Tab::Layers, Tab::Inspector, Tab::FileSystem] {
                 assert!(t.contains(&tab), "{tab:?} at {width}");
             }
         }
@@ -174,7 +195,7 @@ mod tests {
 
     #[test]
     fn the_map_layout_is_keyed_by_its_version() {
-        assert_eq!(WsKind::Map.key(), "rzpack-map-1", "a change of the Map layout bumps the key, so saved layouts reset");
+        assert_eq!(WsKind::Map.key(), "rzpack-map-3", "a change of the Map layout bumps the key, so saved layouts reset");
     }
 
     #[test]

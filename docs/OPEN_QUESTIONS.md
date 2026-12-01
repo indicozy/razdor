@@ -8,6 +8,43 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
 
 ## Open
 
+- **Package triggers: loose ends of the Studio round's runtime port (2026-12-01, branch studio-ui-2026-12-01).**
+  - A package's `end` action records the ending (`TriggerState.ended`), but nothing ends the game on it yet; the
+    game's package dialog window and the ending belong to S3-K and S9.
+  - With a story, a dialog raised by a hero's step or a capture joins the walk's events (`it`) and may stop the walk;
+    v2 did not stop the walk there. Decide which is right for packages.
+  - Goal routes (`army_goal`) use this branch's `army_path`, which has no building bars; v2's route avoided barred
+    buildings. Port the bars or accept the difference.
+  - `recording::snapshot::state_hash` gave two different values for two fresh demo games in one process (probably
+    HashMap order in `rules_of`). Not yet checked on `main`; the determinism tests use `ai::real_maps::fingerprint`.
+  - Cut this round (the package check refuses them with T005): `start_battle` with Lua rules (field battles; DT
+    rules work), `victory_to`, `travel`, `end_campaign`, `hero_figure`, `army_figure` (backlog, the owner
+    2026-12-01), `sim_victory`; Lua scripts. Backlog in docs/specs/studio-editor-2026-12-01.md.
+  To settle: the owner's call on the walk stop and the route bars; the rest is planned work.
+
+- **Package triggers vs the original's events (2026-12-01, Studio round S10).** Q12 of
+  `docs/specs/studio-editor-2026-12-01.md`: what the original's map events express and the typed triggers
+  (`src/pack/triggers.rs`, vocabulary `src/pack/vocab.rs`) do not. Paths below are under `docs/reference/original-mechanics/`
+  for `events.md`. "verified" = both sides read in the files on 2026-12-01; a gap needs the owner's yes before a field is added
+  (a gameplay field is an experiment-track change only for the original's own maps; a new package field is Studio's own).
+  A trigger today has `when` (one event), `if`, `then`, `once` (default true) and `chance` (`triggers.rs:538-546`).
+
+  | Original capability | Typed equivalent | Gap | What a .DTm import needs | Status |
+  |---|---|---|---|---|
+  | Start, duration, repeat in whole days: window "days X-Y" (`events.md:129-157` §3 step 4) | none: only `day_start` / `week_start` / `new_moon` events (`vocab.rs:222-247`) and a counter variable | missing | `if` entry on the date, e.g. `date = {from, to, every}` (`Cond` has no date: `triggers.rs:418-431`) | verified |
+  | Once / many times (byte 141, §3 step 5) | `once` bool (`triggers.rs:544`) | none | map the byte | verified |
+  | Firing guard, "relative only" start, subordinate (done) events (§3 steps 1-3, §8) | none; a chain target is an ordinary trigger | partial | a trigger that fires only from a chain; a start that is a delay | verified (original side), typed side by absence |
+  | Hero class check (byte 10, §3 step 6) | none (`hero.classes` is the map's offered list, `map.rs:50`, not a condition) | missing | `if` entry `hero_class = "knight"` | verified |
+  | Flags, `+X` / `-X`, substring test, digit counters `^` (§5, `events.md:213-261`) | typed variables, bool and number (`triggers.rs:377-395`); `set`, `add` with min/max, `random_var`, cond `var` (`vocab.rs:340,431-457`) | partial (names and counters are covered; the substring-test quirk is not) | import maps each flag name to a bool var; a `^` counter to a number var (no shipped map uses `^`, `events.md:248-252`); a prefix test used as "any of these" (3 maps) needs a rewrite by hand | verified |
+  | Yes/No question plus message (ask byte 76, §6.1-6.2) | a dialog with choices (`triggers.rs:560-566`) and `dialog_choice` event (`vocab.rs:300-309`) | partial: original "No" counts as fired and uses up a once-event, a Yes flips once (§6.2); dialog-time results with an empty message are skipped. Typed dialogs have none of these quirks | import builds a two-choice dialog, results in the Yes choice's `then`; the quirks are dropped unless an experiment keeps them | verified |
+  | Dialog result slots: artifacts, units added/removed, spells (§7.1) | `give_item`, `give_unit`, `add_units`, `remove_unit`, `cast`, `forget_spell` (`triggers.rs:434-486`) | none for the slots; partial for the "weakest unit leaves a full army" rule | per-slot actions | verified (rule of a full army: typed side not read) |
+  | Finish-time results: XP, gold, mana, patrol delta, show army, lanterns, spell, move army to hero, hero class change (§7.2) | `give_xp`, `give_gold`, `army_goal`, `cast`, `hero_figure` ... | partial: no mana action, no show-army or lantern (camera reveal), no move-army-to-hero, no new hero class | one action each | partly verified: absence in `Action` enum read, `vocab.rs` list read |
+  | Chains and delays (§8, `events.md:441-472`) | a trigger on `var_changed` or `dialog_choice` after a `set` (`vocab.rs:312`) | partial for chains (no depth guard needed, conditions are checked); missing for a delay (hero waits N hours) | `delay` action, or a variable plus `day_start` | verified for chains by construction; delay verified absent |
+  | Community opcodes 1-22 (§15, `events.md:610-652`) | `teleport_hero`, `set_faction`, `set_relation`, `add_units`, `remove_spells`, `army_speed`, `army_figure` cover ops 7 (partly), 9, 10, 16, 17, 20 | partial | No shipped map uses opcodes; import skips them (listed in `gaps.md`); raw byte pokes (1-5, 8, 12) have no typed form and need none | verified (original side), typed side by vocab names |
+
+  Confirmed missing: the date window and repeat, the hero class condition, a delay, mana, show-army, lanterns, move-army-to-hero.
+  To settle: the owner picks which of these become fields; then the Studio's trigger editor and `rzpack-format.md` follow.
+
 - **Imported packages (`razdor-pack import-dtm`): calls made while the owner slept** (2026-11-30, branch
   `rzpack-import-2026-11-30`). Each needs the owner's yes or no:
   1. *License.* Format 1 accepts only `license = "MIT"`, so every imported package says MIT, although a converted map
@@ -21,6 +58,7 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
   5. *Pictures.* The scenario picture and events' custom pictures are dropped (listed in `gaps.md`) until the asset
      overlay (decision D5) can carry them.
   To settle: the owner's answers; then move this entry to Settled.
+
 - **Open-questions round of 2026-11-26: verdicts and the fixes still to code** (decompile reading plus
   live traces of the original under Wine on Проклятое озеро). Differences, not yet coded:
   1. Removing units by type or name can take the hero (0x4961d0 searches down to unit 1; 0x496310
@@ -948,6 +986,7 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
 - **Imported maps: object order** (2026-11-30). Settled by design: `pack::compile` keeps the `[[object]]` file order for a
   package with `imported_from` (the importer writes scenario order), so a converted map lists its objects exactly as the
   original; hand-written packages are still sorted by cell. The corpus test compares objects in order (65 of 65 maps).
+
 
 - **Game draw order of buildings, rocks and trees (G12)** (settled 2026-11-26, the parity round). The exe (0x4c8864)
   draws per cell in row order: massif of class 5 and up, plants, the building once at its first (visible) footprint

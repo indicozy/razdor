@@ -5,6 +5,7 @@
 pub mod aliases;
 pub mod archive;
 pub mod check;
+pub mod codes;
 pub mod compile;
 pub mod content;
 pub mod diag;
@@ -17,6 +18,7 @@ pub mod load;
 pub mod manifest;
 pub mod map;
 pub mod map_check;
+pub mod open;
 pub mod reach;
 pub mod refs;
 pub mod resolve;
