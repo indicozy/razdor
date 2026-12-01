@@ -71,6 +71,8 @@ the same numbers.
 
 ## The labels: `src/rules/battle/max_ai/value/gen.rs`
 
+The run has two phases (A5): phase 1 plays the start games and queues each kept position with its meta; phase 2 labels the queue from one shared list that every thread pulls from, so no thread waits for another's long self-play label. The progress line of phase 2 counts labelled positions.
+
 A **start** is a battle as a game would begin it:
 
 - the demo's: the bench's 24 (`synthetic_battles`), then random ones of the demo's units;
@@ -140,7 +142,7 @@ alone), `RAZDOR_VALUE_DEPTH` and `RAZDOR_VALUE_NODES` (the budget: 4 and 600),
 
 The folder: `manifest.json` (the config, the schema, the labels' and the meta's names, the
 installs, the parts, the counters), `starts.tsv` (the kept starts, see above), `part-NN.features.i16` and `part-NN.labels.i64` (each
-thread's positions, little-endian, in the order it met them), `meta.i64` (every position's,
+thread's positions, little-endian, in the order it labelled them), `meta.i64` (every position's,
 by part then index: the key, the install, the set, the battle, the kinds it was met in, the
 occurrences, the step, the round, whose side is to move, the units, the split, `mm_eval`).
 About 9.8 KB a position. The datasets stay in the lab folder, never in git.

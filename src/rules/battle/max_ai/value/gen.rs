@@ -35,7 +35,7 @@
 //!
 //! The files (`manifest.json` lists them, with the schema, the labels' names and the
 //! counters): `part-NN.features.i16` and `part-NN.labels.i64` (the positions each thread
-//! kept, in the order it met them), `meta.i64` (every position's, by part and index; it
+//! labelled, in the order it labelled them), `meta.i64` (every position's, by part and index; it
 //! holds `mm_eval` too, which only the games' ends give). The set of positions and every
 //! number in it are the same in any run with the same config; only their order in the files
 //! depends on the threads' timing.
@@ -350,7 +350,9 @@ impl Store {
                 Claim::Seen
             }
             None => {
-                s.insert(key, Entry { part: usize::MAX, idx: 0, occ: 1, kinds: kind, meta: [0; META.len()] });
+                let mut meta = [0; META.len()];
+                meta[M_MM_EVAL] = NO_LABEL;
+                s.insert(key, Entry { part: usize::MAX, idx: 0, occ: 1, kinds: kind, meta });
                 Claim::New
             }
         }
@@ -359,9 +361,10 @@ impl Store {
     fn fill(&self, key: u128, part: usize, idx: usize, mut meta: [i64; META.len()]) {
         meta[M_KEY_LO] = key as u64 as i64;
         meta[M_KEY_HI] = (key >> 64) as u64 as i64;
-        meta[M_MM_EVAL] = NO_LABEL;
         let mut s = self.shard(key);
         if let Some(e) = s.get_mut(&key) {
+            // The games of phase 1 gave the mm label already.
+            meta[M_MM_EVAL] = e.meta[M_MM_EVAL];
             (e.part, e.idx, e.meta) = (part, idx, meta);
         }
     }
@@ -610,20 +613,34 @@ fn selfplay_from(b: &Battle, budget: MaxBudget, roll: &mut Option<Battle>) -> Op
     Some(out)
 }
 
+/// A kept position, waiting for its labels (phase 2): its battle as its game left it, the
+/// patch's globals then, the side to move, and the meta it has already.
+struct Pending {
+    key: u128,
+    side: Team,
+    battle: Battle,
+    globals: PatchGlobals,
+    meta: [i64; META.len()],
+}
+
 /// The run's shared state.
 struct Run<'a> {
     cfg: &'a Config,
     store: Store,
-    /// The starts not taken yet.
+    /// The starts not taken yet (phase 1).
     queue: Mutex<Vec<Start>>,
+    /// The kept positions not labelled yet (phase 2): every thread takes the next one.
+    pending: Mutex<Vec<Pending>>,
     /// For the progress lines.
     met: AtomicU64,
     taken: AtomicU64,
+    labelled: AtomicU64,
 }
 
 impl Run<'_> {
-    /// The position before the action of `b`'s active unit: kept once, labelled. Its key.
-    fn position(&self, b: &Battle, kind: u8, start: &Start, step: u64, part: &mut Part, c: &mut Counts) -> u128 {
+    /// Phase 1: the position before the action of `b`'s active unit. Kept once (its key is
+    /// claimed by the first copy); a new one is queued in `out` with its meta. Its key.
+    fn keep(&self, b: &Battle, kind: u8, start: &Start, step: u64, out: &mut Vec<Pending>, c: &mut Counts) -> u128 {
         let id = b.active().expect("a position has a unit to act");
         let side = b.fighters[id].team;
         let key = b.max_key(side);
@@ -633,6 +650,28 @@ impl Run<'_> {
             return key;
         }
         c.unique += 1;
+        let listed = |t: Team| b.fighters.iter().filter(|f| f.team == t && f.listed()).count() as i64;
+        let mut meta = [0; META.len()];
+        meta[M_INSTALL] = start.install as i64;
+        meta[M_SET] = start.set as i64;
+        meta[M_BATTLE] = start.index as i64;
+        meta[M_STEP] = step as i64;
+        meta[M_ROUND] = b.round as i64;
+        meta[M_OWN_PLAYER] = i64::from(side == Team::Player);
+        meta[M_UNITS_OWN] = listed(side);
+        meta[M_UNITS_OTHER] = listed(side.other());
+        meta[M_SPLIT] = i64::from(start.split == 1);
+        meta[M_MM_EVAL] = NO_LABEL;
+        out.push(Pending { key, side, battle: b.clone(), globals: patch_globals(), meta });
+        key
+    }
+
+    /// Phase 2: the features and the labels of a kept position, into the thread's part, and
+    /// its meta with the record's place. The patch's globals are the position's own.
+    fn label(&self, p: Pending, part: &mut Part, c: &mut Counts) {
+        let Pending { key, side, battle: b, globals, meta } = p;
+        let saved = patch_globals();
+        set_patch_globals(globals);
         let mut labels = [NO_LABEL; LABELS.len()];
         let mut features = vec![0i16; features::features()];
         let t = Instant::now();
@@ -640,7 +679,7 @@ impl Run<'_> {
         c.features_ns += t.elapsed().as_nanos() as u64;
 
         let t = Instant::now();
-        let (eval, own, other, steps) = rollout_from(b, side, &mut part.roll);
+        let (eval, own, other, steps) = rollout_from(&b, side, &mut part.roll);
         c.rollout_ns += t.elapsed().as_nanos() as u64;
         c.rollouts += 1;
         c.rollout_steps += steps;
@@ -649,7 +688,7 @@ impl Run<'_> {
 
         if key.is_multiple_of(self.cfg.selfplay_mod as u128) {
             let t = Instant::now();
-            if let Some(sp) = selfplay_from(b, self.cfg.budget(), &mut part.roll) {
+            if let Some(sp) = selfplay_from(&b, self.cfg.budget(), &mut part.roll) {
                 c.selfplay_ns += t.elapsed().as_nanos() as u64;
                 c.selfplay_games += 1;
                 c.selfplay_decisions += sp.decisions;
@@ -664,29 +703,18 @@ impl Run<'_> {
             }
         }
         [labels[L_NOW_OWN], labels[L_NOW_OTHER]] = [b.max_worth(side), b.max_worth(side.other())];
+        set_patch_globals(saved);
 
         let idx = part.push(Record { features, labels }).expect("the dataset's files");
-        let listed = |t: Team| b.fighters.iter().filter(|f| f.team == t && f.listed()).count() as i64;
-        let mut meta = [0; META.len()];
-        meta[M_INSTALL] = start.install as i64;
-        meta[M_SET] = start.set as i64;
-        meta[M_BATTLE] = start.index as i64;
-        meta[M_STEP] = step as i64;
-        meta[M_ROUND] = b.round as i64;
-        meta[M_OWN_PLAYER] = i64::from(side == Team::Player);
-        meta[M_UNITS_OWN] = listed(side);
-        meta[M_UNITS_OTHER] = listed(side.other());
-        meta[M_SPLIT] = i64::from(start.split == 1);
-        meta[M_MM_EVAL] = NO_LABEL;
         self.store.fill(key, part.index, idx, meta);
-        key
+        self.labelled.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 /// One game from a begun battle `b`: `kind` says who plays («Максимум» at the run's budget
 /// on the sides of its bits `mo`/`om`, on both for `mm`), every position before an action is
 /// kept, and an `mm` game's end is the `mm` label of each position it passed through.
-fn play(run: &Run, b: &mut Battle, kind: u8, start: &Start, part: &mut Part, c: &mut Counts) {
+fn play(run: &Run, b: &mut Battle, kind: u8, start: &Start, out: &mut Vec<Pending>, c: &mut Counts) {
     let budget = run.cfg.budget();
     let max_plays = |team: Team| match kind {
         MM => true,
@@ -700,7 +728,7 @@ fn play(run: &Run, b: &mut Battle, kind: u8, start: &Start, part: &mut Part, c: 
     for _ in 0..AUTO_PLAY_STEPS {
         let Some(id) = b.active() else { break };
         let team = b.fighters[id].team;
-        let key = run.position(b, kind, start, steps, part, c);
+        let key = run.keep(b, kind, start, steps, out, c);
         if kind == MM {
             path.push((key, team));
         }
@@ -734,7 +762,7 @@ fn play(run: &Run, b: &mut Battle, kind: u8, start: &Start, part: &mut Part, c: 
 }
 
 /// A worker: takes starts until none are left (or the cap is reached), each from the
-/// thread's own patch globals, into its own part.
+/// thread's own patch globals, its kept positions into `out`.
 /// The key of a start: its first position's [`Battle::max_key`], begun as the worker begins it
 /// (the patch's START globals, no log). `None`: no unit to act, so it is no start at all.
 fn start_key(start: &Start) -> Option<u128> {
@@ -782,7 +810,7 @@ fn write_starts(dir: &Path, starts: &[(u128, Start)]) -> std::io::Result<()> {
     w.flush()
 }
 
-fn worker(run: &Run, part: &mut Part, c: &mut Counts) {
+fn worker(run: &Run, out: &mut Vec<Pending>, c: &mut Counts) {
     loop {
         let start = {
             let mut q = run.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -804,10 +832,43 @@ fn worker(run: &Run, part: &mut Part, c: &mut Counts) {
         for kind in [OO, MM, MO, OM] {
             set_patch_globals(begun);
             let mut g = b.clone();
-            play(run, &mut g, kind, &start, part, c);
+            play(run, &mut g, kind, &start, out, c);
         }
         set_patch_globals(saved);
     }
+}
+
+/// Runs `work` (given its thread's index) on `threads` threads, and waits for all of them;
+/// their results in index order. `progress` is printed every 15 s while they run.
+fn phase_threads<T: Send>(threads: usize, progress: impl Fn(f64) -> String + Sync, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let t = Instant::now();
+    let active = &AtomicU64::new(threads as u64);
+    let work = &work;
+    let progress = &progress;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|index| {
+                scope.spawn(move || {
+                    crate::i18n::set_silent(true);
+                    let r = work(index);
+                    active.fetch_sub(1, Ordering::Relaxed);
+                    r
+                })
+            })
+            .collect();
+        // Polled every 200 ms, so the phase ends promptly; a line every 15 s.
+        scope.spawn(move || {
+            let mut ticks = 0u32;
+            while active.load(Ordering::Relaxed) > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                ticks += 1;
+                if ticks.is_multiple_of(75) {
+                    println!("{}", progress(t.elapsed().as_secs_f64()));
+                }
+            }
+        });
+        handles.into_iter().map(|h| h.join().expect("a worker panicked")).collect()
+    })
 }
 
 /// Prints what a run did, in one line.
@@ -860,44 +921,62 @@ pub(crate) fn run(cfg: &Config) -> Counts {
     write_starts(&cfg.out, &kept).expect("the starts' file");
     let mut total = Counts { load_ns: t0.elapsed().as_nanos() as u64, duplicate_starts: dropped, ..Default::default() };
     let starts: Vec<Start> = kept.into_iter().map(|(_, s)| s).collect();
-    let run = &Run { cfg, store: Store::new(), queue: Mutex::new(starts), met: AtomicU64::new(0), taken: AtomicU64::new(0) };
+    let run = &Run { cfg, store: Store::new(), queue: Mutex::new(starts), pending: Mutex::new(Vec::new()), met: AtomicU64::new(0), taken: AtomicU64::new(0), labelled: AtomicU64::new(0) };
     let n = run.queue.lock().unwrap_or_else(|e| e.into_inner()).len();
     println!("{} installs, {n} starts, {} threads; «Максимум» at {} actions and {} positions; one position in {} gets a self-play label", installs.len(), cfg.threads, cfg.depth, cfg.nodes, cfg.selfplay_mod);
     println!("  {dropped} duplicate starts dropped (each kept once, held out if any copy was)");
+    // Phase 1: the start games. Every kept position is queued with its meta, not yet labelled.
     let t1 = Instant::now();
-    // The threads still working; the progress line waits for all of them to finish.
-    let active = &AtomicU64::new(cfg.threads as u64);
-    std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for index in 0..cfg.threads {
+    let found = phase_threads(
+        cfg.threads,
+        |secs| {
+            format!(
+                "  {secs:6.0} s: phase 1: {} of {n} starts taken, {} positions met, {} kept ({:.0} kept per wall-second)",
+                run.taken.load(Ordering::Relaxed),
+                run.met.load(Ordering::Relaxed),
+                run.store.len(),
+                run.store.len() as f64 / secs.max(1.0)
+            )
+        },
+        |_| {
+            let mut out = Vec::new();
+            let mut c = Counts::default();
+            worker(run, &mut out, &mut c);
+            (out, c)
+        },
+    );
+    for (out, c) in found {
+        total.add(&c);
+        run.pending.lock().unwrap_or_else(|e| e.into_inner()).extend(out);
+    }
+    let queued = run.pending.lock().unwrap_or_else(|e| e.into_inner()).len();
+    println!("phase 1 done in {:.1} s: {} positions kept, all queued for their labels", t1.elapsed().as_secs_f64(), queued);
+    // Phase 2: the labels. Every thread takes the next queued position when it is free, so
+    // none waits while another still labels a long one.
+    let t2 = Instant::now();
+    let labelled = &run.labelled;
+    let found = phase_threads(
+        cfg.threads,
+        |secs| {
+            let done = labelled.load(Ordering::Relaxed);
+            format!("  {secs:6.0} s: phase 2: {done} of {queued} positions labelled ({:.1}%)", 100.0 * done as f64 / queued.max(1) as f64)
+        },
+        |index| {
             let mut part = Part::new(&cfg.out, index).expect("a part's files");
-            handles.push(scope.spawn(move || {
-                crate::i18n::set_silent(true);
-                let mut c = Counts::default();
-                worker(run, &mut part, &mut c);
-                part.flush().expect("a part's files");
-                active.fetch_sub(1, Ordering::Relaxed);
-                c
-            }));
-        }
-        let monitor = scope.spawn(|| {
-            while active.load(Ordering::Relaxed) > 0 {
-                std::thread::sleep(std::time::Duration::from_secs(15));
-                let secs = t1.elapsed().as_secs_f64();
-                println!(
-                    "  {secs:6.0} s: {} of {n} starts taken, {} positions met, {} kept ({:.0} kept per wall-second)",
-                    run.taken.load(Ordering::Relaxed),
-                    run.met.load(Ordering::Relaxed),
-                    run.store.len(),
-                    run.store.len() as f64 / secs.max(1.0)
-                );
+            let mut c = Counts::default();
+            loop {
+                let next = run.pending.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                let Some(p) = next else { break };
+                run.label(p, &mut part, &mut c);
             }
-        });
-        for h in handles {
-            total.add(&h.join().expect("a worker panicked"));
-        }
-        monitor.join().expect("the monitor panicked");
-    });
+            part.flush().expect("a part's files");
+            c
+        },
+    );
+    for c in found {
+        total.add(&c);
+    }
+    println!("phase 2 done in {:.1} s", t2.elapsed().as_secs_f64());
     let (meta, per_part) = run.store.table(cfg.threads);
     assert_eq!(meta.len() / META.len(), total.unique as usize, "every kept position has its meta");
     assert_eq!(per_part.iter().sum::<usize>(), total.unique as usize, "every kept position is in a part");
