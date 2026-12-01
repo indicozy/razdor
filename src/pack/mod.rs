@@ -5,6 +5,7 @@
 pub mod aliases;
 pub mod archive;
 pub mod check;
+pub mod codes;
 pub mod compile;
 pub mod content;
 pub mod diag;

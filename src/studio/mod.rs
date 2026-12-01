@@ -149,6 +149,8 @@ impl Stale {
             line: Some(self.line),
             message: self.message.clone(),
             hint: Some("the file does not parse: the screens show its last good state until it does".into()),
+            code: Some("P001".into()),
+            field: None,
         }
     }
 }

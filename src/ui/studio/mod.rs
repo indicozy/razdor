@@ -1640,16 +1640,36 @@ fn problem_row(ui: &mut Ui, i: usize, d: &Diagnostic) -> bool {
         Severity::Error => (ERROR_RED, tr("Error")),
         Severity::Warning => (WARNING_AMBER, tr("Warning")),
     };
-    let location = match (d.file.is_empty(), d.line) {
+    let mut location = match (d.file.is_empty(), d.line) {
         (true, _) => String::new(),
         (false, Some(line)) => format!("{}:{line}", d.file),
         (false, None) => d.file.clone(),
     };
-    // The severity and the location on the first line; the message wraps under them (the
-    // Problems tab is narrow), then the hint.
+    if let Some(field) = &d.field {
+        if !location.is_empty() {
+            location.push(' ');
+        }
+        location.push_str(&format!("[{field}]"));
+    }
+    // The code's title and explanation are the hover text, so an agent reading the list
+    // (or a player who hovers) sees what the code means.
+    let code = d.code.as_deref().map(|id| (id, razdor::pack::codes::find(id)));
+    // The severity, the code and the location on the first line; the message wraps under them
+    // (the Problems tab is narrow), then the hint.
     let row = ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.colored_label(color, word);
+            if let Some((id, known)) = code {
+                let label = ui.monospace(id);
+                match known {
+                    Some(known) => {
+                        label.on_hover_text(format!("{}: {}\n\n{}", known.id, known.title, known.explain));
+                    }
+                    None => {
+                        label.on_hover_text(id);
+                    }
+                }
+            }
             if !location.is_empty() {
                 ui.monospace(location);
             }

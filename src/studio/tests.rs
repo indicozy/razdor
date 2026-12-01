@@ -1321,7 +1321,7 @@ fn marks_of_a_big_map_come_at_once() {
     let mut want = Vec::new();
     for n in (0..3000).step_by(5) {
         let line = lines.iter().position(|l| *l == format!("id = \"b{n}\"")).unwrap() as u32 + 1;
-        diags.push(crate::pack::diag::Diagnostic { severity: Sev::Warning, file: file.into(), line: Some(line), message: format!("building b{n} is odd"), hint: None });
+        diags.push(crate::pack::diag::Diagnostic { severity: Sev::Warning, file: file.into(), line: Some(line), message: format!("building b{n} is odd"), hint: None, code: None, field: None });
         want.push(map::Selection::Building(format!("b{n}")));
     }
     let marks = map::marks(file, &text, &spans, &diags);

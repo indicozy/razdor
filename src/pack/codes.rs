@@ -1,0 +1,135 @@
+//! Stable codes of package diagnostics. A code never changes meaning once shipped: an agent or a
+//! script may match on it. `razdor-pack explain <CODE>` prints the entry from here.
+
+/// One diagnostic code: its id, a short title and a plain explanation of the problem and its fix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Code {
+    /// `T` triggers, `D` dialogs, `V` variables, `M` maps, `P` package files; then three digits.
+    pub id: &'static str,
+    pub title: &'static str,
+    pub explain: &'static str,
+}
+
+/// Every code, in id order.
+pub const CODES: &[Code] = &[
+    Code {
+        id: "D001",
+        title: "dialog choice jumps to an unknown node",
+        explain: "A choice in a dialog names a node that the dialog does not have, so the\n\
+                  player would be sent nowhere.\n\
+                  Fix: spell the node id as it is written in the dialog, or add that node.\n\
+                  Example: choice = { text = \"Leave\", goto = \"bye\" } needs a node named bye.",
+    },
+    Code {
+        id: "D002",
+        title: "more than 5 dialog choices",
+        explain: "A dialog node offers more than 5 choices. The original game's window has room for 5,\n\
+                  and the rest would not be shown.\n\
+                  Fix: move some choices to a follow-up node, or merge similar ones.",
+    },
+    Code {
+        id: "M001",
+        title: "map entry is outside the map",
+        explain: "A map entry (a unit, a building or a start point) has coordinates outside the map's\n\
+                  width and height.\n\
+                  Fix: move the entry inside the map. Coordinates start at 0 in the top left corner.",
+    },
+    Code {
+        id: "M002",
+        title: "buildings overlap",
+        explain: "Two buildings cover the same tiles, so one of them cannot be placed.\n\
+                  Fix: move one of the buildings, or shrink its footprint.",
+    },
+    Code {
+        id: "P001",
+        title: "TOML syntax error",
+        explain: "A file is not valid TOML, so Razdor cannot read it. The line in the message is where\n\
+                  the parser stopped; the real mistake is often just before it.\n\
+                  Common causes: a missing quote, a missing \"]\" in a table name, or two keys\n\
+                  with the same name in one table.",
+    },
+    Code {
+        id: "T001",
+        title: "unknown trigger event",
+        explain: "A trigger's `when` names an event that Razdor does not have.\n\
+                  Fix: use an event from `razdor-pack schema`, or check the spelling.\n\
+                  Example: when = \"on_turn_start\" (not \"turn_start\").",
+    },
+    Code {
+        id: "T002",
+        title: "unknown trigger condition",
+        explain: "A condition in a trigger's `if` list is not one of the known conditions.\n\
+                  Fix: use a condition from `razdor-pack schema`, or check the spelling.",
+    },
+    Code {
+        id: "T003",
+        title: "unknown trigger action",
+        explain: "An action in a trigger's `then` list is not one of the known actions.\n\
+                  Fix: use an action from `razdor-pack schema`, or check the spelling.",
+    },
+    Code {
+        id: "T004",
+        title: "unknown name in a trigger",
+        explain: "A trigger refers to a unit, item, army, building or text key that the package or the\n\
+                  install does not define.\n\
+                  Fix: use the id of an existing entry. Install names are written as dt:<name>,\n\
+                  for example unit = \"dt:knight\".",
+    },
+    Code {
+        id: "T005",
+        title: "action not supported yet",
+        explain: "This action (start_battle, victory_to, travel, end_campaign, hero_figure or\n\
+                  army_figure) is not supported yet in Razdor packages. The package cannot use it.\n\
+                  Fix: remove the action, or replace it with one that is supported (see\n\
+                  `razdor-pack schema`).",
+    },
+    Code {
+        id: "V001",
+        title: "unknown variable",
+        explain: "A trigger or dialog reads or sets a variable that no file declares.\n\
+                  Fix: declare the variable in the package's variables file, or fix its name.\n\
+                  Example: [variables] gold = 0 declares gold.",
+    },
+    Code {
+        id: "V002",
+        title: "variable used with the wrong kind",
+        explain: "A variable is used as the wrong kind of value, for example a number is compared\n\
+                  with a text, or a flag is increased.\n\
+                  Fix: use the variable as its declared kind, or change its declaration.",
+    },
+];
+
+/// The code with this id, if there is one.
+pub fn find(id: &str) -> Option<&'static Code> {
+    CODES.iter().find(|code| code.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_well_formed() {
+        let mut seen = std::collections::HashSet::new();
+        for code in CODES {
+            assert!(seen.insert(code.id), "duplicate code {}", code.id);
+            let b = code.id.as_bytes();
+            assert_eq!(b.len(), 4, "{} is not 4 characters", code.id);
+            assert!(b[0].is_ascii_uppercase(), "{} does not start with a letter", code.id);
+            assert!(b[1..].iter().all(u8::is_ascii_digit), "{} does not end in three digits", code.id);
+        }
+    }
+
+    #[test]
+    fn every_code_has_a_title_and_an_explanation() {
+        for code in CODES {
+            assert!(!code.title.is_empty() && !code.explain.is_empty(), "{} is empty", code.id);
+        }
+    }
+
+    #[test]
+    fn find_returns_the_code() {
+        assert_eq!(find("T005").map(|c| c.id), Some("T005"));
+        assert!(find("X999").is_none());
+    }
+}
