@@ -64,9 +64,15 @@ inference in pure Rust (bit-identical to the Python reference on 200/200 positio
   (15 flips), S64 -0.52 pp. The net does not beat the rollout as a judge of strong play.
 - Headroom: the rollout is wrong on 4.6% of held-out positions (12,218), and they sit in only 72 battles (the top 10 hold
   66%, the top one 22%). The game is decided early in most battles; few positions are contested.
-- Bug found for the search (not fixed yet): training features are always from the side to move, but the search leaf asked the net from
+- Bug found and fixed (8f7b71f2) in the search: training features are always from the side to move, but the search leaf asked the net from
   the searching side also where the opponent moves (out of distribution at about half the leaves; the pilot M2 ran so).
 - `search_value` scoring 7.6% in eval.py is an artifact (unlabelled searches count as misses), not an inverted label.
+- M2 on v1 (leaf perspective fixed, 8f7b71f2): `max:600:lost` vs `max:600:lost:net=<v1 net>` on all 2,458 playable
+  recorded player starts (never in training; 269 files with unknown units skipped), both sides, paired by start
+  (lost wins both games = lost better, none = net better), exact sign test, and on the two SHA-256 halves of the starts:
+  S32 43 vs 4 (p 3e-9; halves 23:1, 20:3), S64 45 vs 10 (p 2e-6; halves 25:5, 20:5): the static nets are clearly
+  weaker. R 13 vs 14 (p 1; halves 6:8, 7:6): a tie. The value net does not beat the algorithmic Max: DoD not met by
+  this route. Data: lab `data/m2-v1/` (run.sh, summary.py, summary.md).
 
 ## 5. Simulator profile (value-net/SIMSPEED.md)
 
