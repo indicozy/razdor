@@ -50,6 +50,7 @@ impl Game {
             Act::GiveXp(n, who) => self.give_package_xp(*n, *who),
             Act::Spawn { army, at, faction, model, troops } => self.spawn_package_army(*army, *at, *faction, *model, troops),
             Act::RemoveArmy(id) => self.deactivate_army(*id),
+            Act::StartBattle(id) => self.start_story_battle(*id),
             Act::TeleportHero(t) => self.teleport_player(t.0, t.1),
             Act::TeleportArmy(id, dest) => self.teleport_package_army(*id, *dest),
             Act::SetFaction(of, faction) => {
@@ -586,6 +587,20 @@ mod tests {
         assert!(g.story_meet(7).1, "its meeting fires the trigger");
         assert_eq!(g.story_var("greeted"), Some(VarValue::Int(1)));
         assert!(!g.story_meet(7).1, "a once trigger is spent by its first meeting");
+    }
+
+    #[test]
+    fn start_battle_opens_a_meeting_with_the_placed_army() {
+        let mut g = game();
+        g.attach_story(story(&[], vec![], vec![dialog("d", vec![])]));
+        let s = g.story.clone().unwrap();
+        let mut q = VecDeque::new();
+        g.act(&Act::Spawn { army: 201, at: (3, 3), faction: 4, model: 5, troops: vec![unit("knight")] }, &s, &mut q);
+        g.drain_events();
+        g.act(&Act::StartBattle(201), &s, &mut q);
+        let i = g.world.armies.iter().position(|a| a.id == 201).expect("the placed army");
+        assert_eq!(g.foe, Some(crate::rules::game::Foe::Army(i)));
+        assert!(g.effect_events.contains(&Event::Encounter(i)), "the battle is raised as a meeting");
     }
 
     // Razdor package triggers (S3-H); nothing without a story.

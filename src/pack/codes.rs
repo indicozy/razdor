@@ -78,8 +78,10 @@ pub const CODES: &[Code] = &[
     Code {
         id: "T005",
         title: "action not supported yet",
-        explain: "This action (start_battle, victory_to, travel, end_campaign, hero_figure or\n\
-                  army_figure) is not supported yet in Razdor packages. The package cannot use it.\n\
+        explain: "This action (victory_to, travel, end_campaign, hero_figure or army_figure) is not\n\
+                  supported yet in Razdor packages, and neither is start_battle with `rules = \"lua:…\"`\n\
+                  (a field battle). start_battle with `rules = \"dt\"` is supported: a DT battle with\n\
+                  that army. The package cannot use the rest.\n\
                   Fix: remove the action, or replace it with one that is supported (see\n\
                   `razdor-pack schema`).",
     },

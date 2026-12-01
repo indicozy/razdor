@@ -369,6 +369,16 @@ impl Game {
 
     /// Brings a waiting army onto the map. Returns its index. A ship comes onto the water
     /// (`rules::ships`); a land army with no land near its post stays out.
+    /// Razdor package feature, not DT: a DT battle with the army, opened as a meeting
+    /// (`Event::Encounter`). A package's `start_battle` with `lua:` rules is refused at compile time.
+    pub(crate) fn start_story_battle(&mut self, army: ArmyId) {
+        if let Some(i) = self.activate(army) {
+            self.path.clear();
+            self.foe = Some(Foe::Army(i));
+            self.effect_events.push(Event::Encounter(i));
+        }
+    }
+
     fn activate(&mut self, id: ArmyId) -> Option<usize> {
         if let Some(i) = self.army_index(id) {
             return Some(i);

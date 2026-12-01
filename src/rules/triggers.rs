@@ -164,6 +164,9 @@ pub enum Act {
     GiveXp(i64, Who),
     Spawn { army: ArmyId, at: Tile, faction: u8, model: u8, troops: Vec<UnitId> },
     RemoveArmy(ArmyId),
+    /// Razdor package feature: a DT battle with that army, opened as a meeting; field battles
+    /// (`lua:`) are not supported.
+    StartBattle(ArmyId),
     TeleportHero(Tile),
     TeleportArmy(ArmyId, Dest),
     SetFaction(Entity, u8),

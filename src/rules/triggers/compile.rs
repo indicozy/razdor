@@ -402,7 +402,12 @@ impl Builder<'_> {
                 Act::Spawn { army: self.army(army)?, at: *at, faction: *faction, model: *model, troops: self.units(troops)? }
             }
             pt::Action::RemoveArmy(a) => Act::RemoveArmy(self.army(a)?),
-            pt::Action::StartBattle { .. } => return self.cut("start_battle"),
+            pt::Action::StartBattle { army, rules } => {
+                if !(rules.is_empty() || rules == "dt") {
+                    return self.cut(&format!("start_battle with rules = \"{rules}\" (a field battle)"));
+                }
+                Act::StartBattle(self.army(army)?)
+            }
             pt::Action::TeleportHero(t) => Act::TeleportHero(*t),
             pt::Action::TeleportArmy { army, to } => {
                 let id = self.army(army)?;
@@ -692,14 +697,25 @@ mod tests {
     }
 
     #[test]
-    fn a_start_battle_action_is_refused_by_name() {
+    fn a_start_battle_with_lua_rules_is_refused_by_name() {
         let manifest = "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"story.title\"\nauthor = \"Razdor\"\nlicense = \"MIT\"\n";
         let pkg = package(&[
             ("package.toml", manifest),
             ("texts/en.toml", "[story]\ntitle = \"Story\"\n"),
-            ("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"dt\" } ]\n"),
+            ("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"lua:siege\" } ]\n"),
         ]);
         let errs = compile(&pkg, "en", "demo", &NoScenario, 1).unwrap_err();
-        assert!(errs.iter().any(|e| e.text().contains("start_battle is not supported yet")), "{errs:?}");
+        assert!(errs.iter().any(|e| e.code == "T005" && e.text().contains("start_battle with rules = \"lua:siege\"")), "{errs:?}");
+    }
+
+    #[test]
+    fn a_start_battle_with_dt_rules_compiles() {
+        let manifest = "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"story.title\"\nauthor = \"Razdor\"\nlicense = \"MIT\"\n";
+        let pkg = package(&[
+            ("package.toml", manifest),
+            ("texts/en.toml", "[story]\ntitle = \"Story\"\n"),
+            ("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { spawn_army = \"guard\", at = [10, 10], faction = \"enemy\", model = 11, troops = [\"dt:militiaman\"] }, { start_battle = \"guard\", rules = \"dt\" } ]\n"),
+        ]);
+        let _ = compile(&pkg, "en", "demo", &NoScenario, 1).unwrap_or_else(|e| panic!("{e:?}"));
     }
 }

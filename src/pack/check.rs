@@ -902,7 +902,7 @@ mod tests {
         f.insert("texts/en.toml", "[story]\ntitle = \"Story\"\n\n[t]\nx = \"X\"\n".as_bytes());
         f.insert("maps/m1/map.toml", map.as_bytes());
         f.insert("maps/m1/terrain.png", encode_rgb(50, 50, |_, _| DEFAULT_PALETTE[6].1));
-        f.insert("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"dt\" } ]\n".as_bytes());
+        f.insert("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"lua:siege\" } ]\n".as_bytes());
         let r = check(&Package::parse(f).0);
         assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("T005")), "{}", r.to_text());
         assert!(r.to_json().contains("\"code\": \"T005\""), "{}", r.to_json());
@@ -913,11 +913,21 @@ mod tests {
         let mut f = Files::default();
         f.insert("package.toml", MANIFEST.as_bytes());
         f.insert("texts/en.toml", "[story]\ntitle = \"Story\"\n\n[t]\nx = \"X\"\n".as_bytes());
-        f.insert("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"dt\" } ]\n".as_bytes());
+        f.insert("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"lua:siege\" } ]\n".as_bytes());
         let r = check(&Package::parse(f).0);
         let t005: Vec<_> = r.diagnostics.iter().filter(|d| d.code.as_deref() == Some("T005")).collect();
         assert_eq!(t005.len(), 1, "{}", r.to_text());
         assert!(t005[0].field.is_some(), "{}", r.to_text());
+    }
+
+    #[test]
+    fn a_start_battle_with_dt_rules_is_not_a_cut_action() {
+        let mut f = Files::default();
+        f.insert("package.toml", MANIFEST.as_bytes());
+        f.insert("texts/en.toml", "[story]\ntitle = \"Story\"\n\n[t]\nx = \"X\"\n".as_bytes());
+        f.insert("triggers/main.toml", "[[trigger]]\nid = \"fight\"\nwhen = { event = \"game_start\" }\nthen = [ { start_battle = \"guard\", rules = \"dt\" } ]\n".as_bytes());
+        let r = check(&Package::parse(f).0);
+        assert!(!r.diagnostics.iter().any(|d| d.code.as_deref() == Some("T005")), "{}", r.to_text());
     }
 
     #[test]

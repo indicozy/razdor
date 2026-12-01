@@ -1689,7 +1689,11 @@ impl Ctx<'_> {
                 }
             }
             Action::Cast { spell, .. } | Action::ForgetSpell(spell) => self.spell(r, file, line, field, spell),
-            Action::StartBattle { .. } => unsupported(r, file, line, field, "start_battle"),
+            Action::StartBattle { rules, .. } => {
+                if rules != "dt" {
+                    unsupported(r, file, line, field, &format!("start_battle with rules = \"{rules}\""));
+                }
+            }
             Action::VictoryTo(_) => unsupported(r, file, line, field, "victory_to"),
             Action::Travel { .. } => unsupported(r, file, line, field, "travel"),
             Action::HeroFigure(_) => unsupported(r, file, line, field, "hero_figure"),
