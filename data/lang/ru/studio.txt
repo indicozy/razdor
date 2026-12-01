@@ -323,3 +323,12 @@ AI = ИИ
 Everywhere = Везде
 Nothing found = Ничего не найдено
 Type a command or an object's name = Введите команду или имя объекта
+
+# Inspector tab (S2.3)
+Inspector = Инспектор
+Nothing selected = Ничего не выбрано
+Fields = Поля
+Object = Объект
+Edit in the Script tab = Правьте во вкладке «Скрипт»
+The map has no build yet: wait for it = Карта ещё не собрана: дождитесь сборки
+The map changed since its last build: wait for the build = Карта изменилась после сборки: дождитесь сборки

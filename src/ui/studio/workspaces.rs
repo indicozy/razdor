@@ -12,7 +12,7 @@ use super::Tab;
 /// The width the layouts are first made at, before the window's width is known (points).
 pub const NOMINAL_W: f32 = 1280.0;
 /// The layout's version: a change of the Map layout resets the layouts an earlier version saved.
-const MAP_LAYOUT: &str = "rzpack-map-2";
+const MAP_LAYOUT: &str = "rzpack-map-3";
 
 /// The one workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +100,7 @@ pub fn default_dock(kind: WsKind, width: f32, side: bool) -> DockState<Tab> {
             let dock_w = (w - theme::TOOL_W).max(1.0);
             let mut dock = DockState::new(vec![Tab::Map]);
             let tree = dock.main_surface_mut();
-            let [centre, tray] = tree.split_right(NodeIndex::root(), share(dock_w - theme::RIGHT_W, dock_w), vec![Tab::Layers, Tab::Minimap]);
+            let [centre, tray] = tree.split_right(NodeIndex::root(), share(dock_w - theme::RIGHT_W, dock_w), vec![Tab::Inspector, Tab::Layers, Tab::Minimap]);
             let _ = tree.split_above(tray, 0.45, vec![Tab::FileSystem]);
             let [centre, _palette] = tree.split_left(centre, share(theme::PALETTE_W, dock_w - theme::RIGHT_W), vec![Tab::Palette, Tab::Stamps]);
             if side {
@@ -150,7 +150,7 @@ mod tests {
     fn the_map_workspace_has_the_canvas_and_its_own_tabs() {
         for width in [1280.0, 1920.0] {
             let t = tabs(&default_dock(WsKind::Map, width, false));
-            for tab in [Tab::Map, Tab::Palette, Tab::Stamps, Tab::Minimap, Tab::Layers, Tab::FileSystem] {
+            for tab in [Tab::Map, Tab::Palette, Tab::Stamps, Tab::Minimap, Tab::Layers, Tab::Inspector, Tab::FileSystem] {
                 assert!(t.contains(&tab), "{tab:?} at {width}");
             }
         }
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn the_map_layout_is_keyed_by_its_version() {
-        assert_eq!(WsKind::Map.key(), "rzpack-map-2", "a change of the Map layout bumps the key, so saved layouts reset");
+        assert_eq!(WsKind::Map.key(), "rzpack-map-3", "a change of the Map layout bumps the key, so saved layouts reset");
     }
 
     #[test]

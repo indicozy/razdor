@@ -27,6 +27,7 @@ mod workspaces;
 mod thumbs;
 mod grid;
 mod inspector_kit;
+mod inspector;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -107,6 +108,9 @@ pub enum Tab {
     /// The Map layers: eyes, locks and the overlay switches (`map_tab::Viewer::layers_dock`).
     #[serde(rename = "layers")]
     Layers,
+    /// The selected army, building, point or object's fields (`inspector::Viewer::inspector`).
+    #[serde(rename = "inspector")]
+    Inspector,
 }
 
 impl Tab {
@@ -122,6 +126,7 @@ impl Tab {
             Tab::Stamps => "stamps",
             Tab::Palette => "palette",
             Tab::Layers => "layers",
+            Tab::Inspector => "inspector",
         }
     }
 
@@ -136,6 +141,7 @@ impl Tab {
             Tab::Stamps => tr("Stamps"),
             Tab::Palette => tr("Palette"),
             Tab::Layers => tr("Layers"),
+            Tab::Inspector => tr("Inspector"),
         }
     }
 }
@@ -1468,6 +1474,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Stamps => self.stamps_dock(ui),
             Tab::Palette => self.palette_dock(ui),
             Tab::Layers => self.layers_dock(ui),
+            Tab::Inspector => self.inspector(ui),
         }
     }
 
