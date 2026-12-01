@@ -575,7 +575,7 @@ fn rollout_from(b: &Battle, side: Team, roll: &mut Option<Battle>) -> (i64, i64,
         if r.outcome() != Outcome::Ongoing {
             break;
         }
-        r.rollout_step(side, false);
+        r.rollout_step(side, false, false);
         steps += 1;
     }
     let out = (r.max_eval(side), r.max_worth(side), r.max_worth(side.other()), steps);

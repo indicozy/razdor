@@ -419,3 +419,32 @@ fn the_encoder_keeps_its_output() {
     }
     assert_eq!(fingerprint(&all), REFERENCE_FINGERPRINT, "the encoder's numbers changed");
 }
+
+/// The net's leaf score: a verdict only when the win logit is past the confidence line, the
+/// margin (clipped to ±1) as worth between them.
+#[test]
+fn the_net_score_is_a_verdict_only_when_sure_and_worth_otherwise() {
+    use crate::rules::battle::max_ai::{net_score, NET_CONFIDENT, NET_ONE, WIN};
+    assert_eq!(net_score(NET_CONFIDENT, 0, 1000), WIN);
+    assert_eq!(net_score(NET_CONFIDENT - 1, 0, 1000), 0);
+    assert_eq!(net_score(-NET_CONFIDENT, 0, 1000), -WIN);
+    assert_eq!(net_score(0, NET_ONE / 2, 1000), 500);
+    assert_eq!(net_score(0, 2 * NET_ONE, 1000), 1000, "the margin is clipped to ±1");
+    assert_eq!(net_score(NET_CONFIDENT, -NET_ONE, 1000), WIN - 1000);
+}
+
+/// A budget with a net is salted apart from every other budget and from another net's file;
+/// without one the salt is the original's (0). Needs `RAZDOR_VALUE_NET` (a `.vnet` file).
+#[test]
+#[ignore = "needs RAZDOR_VALUE_NET (a .vnet file)"]
+fn a_net_budget_has_its_own_key_salt() {
+    use crate::rules::battle::max_ai::MaxBudget;
+    let path = std::env::var("RAZDOR_VALUE_NET").expect("RAZDOR_VALUE_NET");
+    let net: &'static super::net::Net = Box::leak(Box::new(super::net::Net::load(std::path::Path::new(&path)).expect("a net")));
+    let plain = MaxBudget::fixed(4, 600);
+    assert_eq!(plain.value_net, None);
+    let s = MaxBudget { value_net: Some(net), ..plain };
+    let r = MaxBudget { value_correct: true, ..s };
+    assert_ne!(s.key_salt(), plain.key_salt());
+    assert_ne!(r.key_salt(), s.key_salt());
+}

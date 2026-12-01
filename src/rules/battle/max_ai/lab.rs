@@ -51,43 +51,74 @@ pub fn budget(nodes: u64) -> MaxBudget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Config {
     Original,
-    Max { nodes: u64, lost: bool, human: bool },
+    Max { nodes: u64, lost: bool, human: bool, net: Option<NetSpec> },
+}
+
+/// The value net of a `net=<path>:s|:r` spec: the file's path (for the label), the loaded net and
+/// whether its leaves also play the rollout (R; S replaces it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetSpec {
+    pub path: &'static str,
+    pub(crate) net: &'static super::value::net::Net,
+    pub correct: bool,
 }
 
 impl Config {
-    /// `orig`, or `max:<nodes>` (nodes above zero) with any of `:lost` and `:human` after it, each
-    /// once.
+    /// `orig`, or `max:<nodes>` (nodes above zero) with any of `:lost`, `:human` and
+    /// `:net=<path>:s` or `:net=<path>:r` after it, each once. The net's file is loaded here.
     pub fn parse(s: &str) -> Result<Config, String> {
-        let bad = || format!("a configuration is `orig` or `max:<nodes>[:lost][:human]`, not `{s}`");
+        let bad = || format!("a configuration is `orig` or `max:<nodes>[:lost][:human][:net=<path>:s|:r]`, not `{s}`");
         if s == "orig" {
             return Ok(Config::Original);
         }
         let mut parts = s.strip_prefix("max:").ok_or_else(bad)?.split(':');
         let nodes = parts.next().and_then(|n| n.parse::<u64>().ok()).filter(|&n| n > 0).ok_or_else(bad)?;
         let (mut lost, mut human) = (false, false);
+        let (mut path, mut correct) = (None::<&str>, None::<bool>);
         for flag in parts {
             let seen = match flag {
                 "lost" => std::mem::replace(&mut lost, true),
                 "human" => std::mem::replace(&mut human, true),
+                "s" | "r" if path.is_some() && correct.is_none() => {
+                    correct = Some(flag == "r");
+                    false
+                }
+                f if f.starts_with("net=") && path.is_none() => {
+                    path = Some(&f["net=".len()..]);
+                    false
+                }
                 _ => return Err(bad()),
             };
             if seen {
                 return Err(bad());
             }
         }
-        Ok(Config::Max { nodes, lost, human })
+        let net = match (path, correct) {
+            (None, None) => None,
+            (Some(p), Some(correct)) => {
+                let loaded = super::value::net::Net::load(std::path::Path::new(p)).map_err(|e| format!("{e}: {p}"))?;
+                let net = Box::leak(Box::new(loaded));
+                let path: &'static str = Box::leak(p.to_string().into_boxed_str());
+                Some(NetSpec { path, net, correct })
+            }
+            _ => return Err(bad()),
+        };
+        Ok(Config::Max { nodes, lost, human, net })
     }
 
     pub fn label(self) -> String {
         match self {
             Config::Original => "orig".into(),
-            Config::Max { nodes, lost, human } => {
+            Config::Max { nodes, lost, human, net } => {
                 let mut label = format!("max:{nodes}");
                 if lost {
                     label.push_str(":lost");
                 }
                 if human {
                     label.push_str(":human");
+                }
+                if let Some(n) = net {
+                    label.push_str(&format!(":net={}:{}", n.path, if n.correct { "r" } else { "s" }));
                 }
                 label
             }
@@ -98,9 +129,11 @@ impl Config {
     fn budget(self) -> Option<MaxBudget> {
         match self {
             Config::Original => None,
-            Config::Max { nodes, lost, human } => Some(MaxBudget {
+            Config::Max { nodes, lost, human, net } => Some(MaxBudget {
                 lost_play: if lost { LostPlay::BestRollout } else { LostPlay::Original },
                 rollout: if human { RolloutPolicy::Human } else { RolloutPolicy::Original },
+                value_net: net.map(|n| n.net),
+                value_correct: net.is_some_and(|n| n.correct),
                 ..budget(nodes)
             }),
         }
@@ -474,9 +507,9 @@ mod tests {
     #[test]
     fn configurations_parse_and_name_themselves() {
         assert_eq!(Config::parse("orig"), Ok(Config::Original));
-        assert_eq!(Config::parse("max:600"), Ok(Config::Max { nodes: 600, lost: false, human: false }));
+        assert_eq!(Config::parse("max:600"), Ok(Config::Max { nodes: 600, lost: false, human: false, net: None }));
         assert_eq!(Config::parse("max:600:human:lost").map(Config::label), Ok("max:600:lost:human".into()));
-        assert_eq!(Config::Max { nodes: 4800, lost: false, human: false }.label(), "max:4800");
+        assert_eq!(Config::Max { nodes: 4800, lost: false, human: false, net: None }.label(), "max:4800");
         assert!(Config::parse("max:0").is_err());
         assert!(Config::parse("max:").is_err());
         assert!(Config::parse("max:600:lost:lost").is_err());

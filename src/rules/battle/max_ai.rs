@@ -46,9 +46,8 @@ use crate::rules::recording::stream::{EngineInput, MaxCode};
 
 mod ponder;
 mod tables;
-/// The value network's laboratory (the input's encoding and the dataset's pipeline); tests
-/// only until the search reads it (`MaxBudget`).
-#[cfg(test)]
+/// The value network (`value/net.rs`, off in the game: `MaxBudget::value_net` is `None` there) and
+/// its laboratory (the input's encoding and the dataset's pipeline, tests only).
 mod value;
 
 pub use ponder::{MaxPoll, MaxThinker};
@@ -98,6 +97,15 @@ const SHORT_SALT: StateKey = 0x5348_4f52_5420_524f_4c4c_4f55_5420_2020;
 const MODEL_SALT: StateKey = 0x4d4f_4445_4c20_4f50_504f_4e45_4e54_2020;
 /// Tells the table entries of the human rollouts' searches apart ([`MaxBudget::key_salt`]).
 const HUMAN_SALT: StateKey = 0x4855_4d41_4e20_524f_4c4c_4f55_5453_0001;
+/// The value net's table salts: the net's own key space ([`MaxBudget::key_salt`]), the
+/// correcting mode's (R) on top of it, and the leaves' scores apart from the rollouts' keys.
+const NET_SALT: StateKey = 0x4e45_5420_5641_4c55_4520_4e45_5420_0001;
+const NET_CORRECT_SALT: StateKey = 0x4e45_5420_524f_4c4c_4f55_5420_5249_0002;
+const NET_LEAF_SALT: StateKey = 0x4e45_5420_4c45_4146_2053_434f_5245_0003;
+/// The net's win logit at which a leaf is a win or a loss (3 logits: a win probability of
+/// 0.95), and the unit of its fixed-point outputs (16 fraction bits, [`value::net::Net::eval`]).
+const NET_CONFIDENT: i64 = 3 << 16;
+const NET_ONE: i64 = 1 << 16;
 /// A quick fight's proof of a win ([`Search::forced_win`], [`MaxStakes::Quick`]): at most
 /// this many actions ahead and this many positions, or `FORCED_SHARE` times a node budget's
 /// (no rollouts: about 25 ms at most on a loaded E-core, 3 ms for the quick battle's
@@ -183,6 +191,13 @@ pub struct MaxBudget {
     pub lost_play: LostPlay,
     /// The rollouts' moves ([`RolloutPolicy`]); the table keys are salted apart from the original's.
     pub rollout: RolloutPolicy,
+    /// The value net in the search (lab only; `None` in the game and in every fixed budget): it
+    /// scores the leaves from ply 2 on, the root's children keep exact rollouts. With
+    /// `value_correct` the leaf's rollout is played too and its four numbers are the net's
+    /// extra input (R); otherwise the net replaces the rollout (S). Its table keys are salted
+    /// apart from every other budget's ([`MaxBudget::key_salt`]).
+    pub(crate) value_net: Option<&'static value::net::Net>,
+    pub(crate) value_correct: bool,
 }
 
 impl MaxBudget {
@@ -190,16 +205,20 @@ impl MaxBudget {
     fn key_salt(&self) -> StateKey {
         let model = if self.player_model { MODEL_SALT } else { 0 };
         let human = if self.rollout == RolloutPolicy::Human { HUMAN_SALT } else { 0 };
-        model ^ human
+        let net = match self.value_net {
+            Some(net) => NET_SALT ^ StateKey::from(net.fingerprint) ^ if self.value_correct { NET_CORRECT_SALT } else { 0 },
+            None => 0,
+        };
+        model ^ human ^ net
     }
 
     /// The battle on screen: [`MAX_AI_BUDGET`] per decision.
-    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original };
+    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original, value_net: None, value_correct: false };
 
     /// No clock: at most `max_depth` actions ahead and `max_nodes` positions, the same
     /// choice on any machine.
     pub const fn fixed(max_depth: u32, max_nodes: u64) -> MaxBudget {
-        MaxBudget { time: None, max_depth, max_nodes, short_rollouts: false, parallel: false, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original }
+        MaxBudget { time: None, max_depth, max_nodes, short_rollouts: false, parallel: false, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original, value_net: None, value_correct: false }
     }
 }
 
@@ -731,6 +750,8 @@ impl Battle {
             salt: budget.key_salt(),
             model: budget.player_model,
             human: budget.rollout == RolloutPolicy::Human,
+            net: budget.value_net,
+            correct: budget.value_correct,
         };
         let all_moves = root.max_order(id, false);
         let mut done = None;
@@ -887,6 +908,10 @@ struct Search<'a> {
     model: bool,
     /// The rollouts' moves are the human policy's ([`RolloutPolicy::Human`]).
     human: bool,
+    /// The value net scoring the leaves from ply 2 ([`MaxBudget::value_net`]) and whether its
+    /// leaves also play their rollout (R).
+    net: Option<&'static value::net::Net>,
+    correct: bool,
 }
 
 /// The rollouts of one node's leaves played ahead on other threads ([`MaxBudget::prefetch`],
@@ -1069,6 +1094,20 @@ impl<'t> Prefetch<'t> {
 /// under the key of its start and of its first positions, and cut short by a position found
 /// there. `None` when `stop` says so (asked every [`CLOCK_EVERY`] steps). `roll` is the buffer
 /// it plays in.
+/// The value net's leaf score on the search's scale: a win or a loss only when the net's win
+/// logit is past [`NET_CONFIDENT`]; the margin (the net's share of the worth left, clipped to
+/// ±1) is worth, times the worth both sides have left (the scale of [`Battle::max_eval`]).
+fn net_score(z: i64, m: i64, total: i64) -> i64 {
+    let verdict = if z >= NET_CONFIDENT {
+        WIN
+    } else if z <= -NET_CONFIDENT {
+        -WIN
+    } else {
+        0
+    };
+    verdict + m.clamp(-NET_ONE, NET_ONE) * total / NET_ONE
+}
+
 fn rollout(tables: Option<&MaxTables>, side: Team, b: &Battle, key: StateKey, roll: &mut Option<Battle>, model: (StateKey, bool, bool), stop: &mut dyn FnMut() -> bool) -> Option<i64> {
     // `model`: the table key salt, the player model's switch (`MaxBudget::player_model`) and the
     // human rollout policy's (`MaxBudget::rollout`).
@@ -1235,6 +1274,8 @@ impl<'a> Search<'a> {
             help: (None, None),
             open_strike: self.open_strike,
             salt: self.salt,
+            net: self.net,
+            correct: self.correct,
             model: self.model,
             human: self.human,
         }
@@ -1494,6 +1535,11 @@ impl<'a> Search<'a> {
         if b.outcome() != Outcome::Ongoing || ply > ROLLOUT_PLIES {
             return b.max_eval(self.side);
         }
+        // The value net scores the leaves from ply 2 on; the root's children keep their exact
+        // rollouts (the safety floor).
+        if let Some(net) = self.net.filter(|_| ply >= 2) {
+            return self.net_leaf(net, b);
+        }
         // The root's children keep full rollouts: the first iteration's safety rule weighs
         // each action by the original's own play to the end.
         let short = self.short && ply >= 2;
@@ -1539,6 +1585,61 @@ impl<'a> Search<'a> {
 
     /// Plays the rollout `r` to its end (`None` if the time ran out), looking up the cache
     /// for its first positions and noting their keys in `chain`.
+    /// A leaf scored by the value net ([`MaxBudget::value_net`]): its cached score, else the
+    /// net's logit and margin on the leaf's features ([`net_score`]). In R the rollout's four
+    /// numbers are the net's extra input, and the rollout is played.
+    fn net_leaf(&mut self, net: &value::net::Net, b: &Battle) -> i64 {
+        let key = self.tables.map(|_| b.max_key(self.side) ^ self.salt ^ NET_LEAF_SALT);
+        if let (Some(t), Some(k)) = (self.tables, key) {
+            if let Some(v) = t.rollout_get(k) {
+                self.rollout_hits += 1;
+                return v;
+            }
+        }
+        let rolled = if self.correct {
+            match self.roll_numbers(b) {
+                Some(r) => Some(r),
+                None => {
+                    self.aborted = true;
+                    return 0;
+                }
+            }
+        } else {
+            None
+        };
+        let (z, m) = net.eval(&b.max_feature_vec(self.side), rolled);
+        let total = b.max_worth(self.side) + b.max_worth(self.side.other());
+        let v = net_score(z, m, total);
+        if let (Some(t), Some(k)) = (self.tables, key) {
+            t.rollout_add(k, v);
+        }
+        v
+    }
+
+    /// The rollout's four numbers as the net reads them: the rollout's score to its end (the
+    /// training labels' `rollout_from`), the own and the other worth left, the steps played.
+    /// Plain moves and no table: the net's label is the plain rollout. `None` when the clock
+    /// stops it.
+    fn roll_numbers(&mut self, b: &Battle) -> Option<[i64; 4]> {
+        let mut r = copy_into(self.roll.take(), b);
+        let mut steps: i64 = 0;
+        let mut stopped = false;
+        for i in 0..AUTO_PLAY_STEPS {
+            if r.outcome() != Outcome::Ongoing {
+                break;
+            }
+            if i % CLOCK_EVERY == 0 && self.time_up() {
+                stopped = true;
+                break;
+            }
+            r.rollout_step(self.side, self.model, self.human);
+            steps += 1;
+        }
+        let out = [r.max_eval(self.side), r.max_worth(self.side), r.max_worth(self.side.other()), steps];
+        self.roll = Some(r);
+        (!stopped).then_some(out)
+    }
+
     fn roll_out(&mut self, r: &mut Battle, chain: &mut [StateKey; ROLLOUT_KEYS], keyed: &mut usize, short: bool) -> Option<i64> {
         let mut known = None;
         let r0 = r.round;

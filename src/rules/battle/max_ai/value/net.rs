@@ -28,7 +28,10 @@ const ROLL: usize = 4;
 const SIDE: usize = CELLS / 2;
 
 /// A trained net in integers. Built by [`Net::load`].
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Net {
+    /// A hash of the file's bytes: the search salts its table keys with it, so two nets never share entries.
+    pub(crate) fingerprint: u64,
     /// The residual net takes the rollout's four numbers as four more globals.
     residual: bool,
     /// Globals in the feature vector (the first `n_base` columns).
@@ -56,6 +59,11 @@ pub(crate) struct Net {
     /// `[2][mix]`.
     w_head: Vec<i16>,
     b_head: Vec<i64>,
+}
+
+/// FNV-1a over the file's bytes.
+fn fnv1a(buf: &[u8]) -> u64 {
+    buf.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 /// A right shift with rounding half up (a left shift for `s <= 0`): the same in
@@ -188,6 +196,7 @@ impl Net {
             return Err("the value net file has bytes after its last array".into());
         }
         Ok(Net {
+            fingerprint: fnv1a(buf),
             residual,
             n_base,
             n_glob,
