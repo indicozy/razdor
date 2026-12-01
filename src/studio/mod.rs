@@ -38,6 +38,7 @@ pub mod place;
 pub mod reconcile;
 pub mod geometry;
 pub mod guarded;
+pub mod inspect;
 pub mod newpkg;
 pub mod objects;
 pub mod region;

@@ -239,7 +239,7 @@ fn remove_key_lines(text: &str, at: &Locator, key: &str) -> Result<String, Strin
 }
 
 /// The table `at` of a parsed map file (the read-only twin of `table_mut`).
-fn table_ref<'d, S>(doc: &'d Document<S>, at: &Locator) -> Result<&'d Table, String> {
+pub fn table_ref<'d, S>(doc: &'d Document<S>, at: &Locator) -> Result<&'d Table, String> {
     let key = at.kind.key();
     if at.kind == Kind::Hero {
         return match doc.get(key) {
