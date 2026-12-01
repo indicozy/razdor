@@ -1,5 +1,7 @@
 //! Trigger templates for the «Сюжет» tab: ready `[[trigger]]` blocks with placeholder names
-//! (`my_dialog`, `my_army`, `my_var`) that the author then renames. Pure: no egui, no files.
+//! (`my_dialog`, `my_choice`, `my_army`, `my_var`). `story::template_steps` fills them with the
+//! package's own names (the first ones found), keeping a placeholder when there is none.
+//! Pure: no egui, no files.
 
 use toml_edit::{DocumentMut, Item, Value};
 
@@ -29,6 +31,28 @@ pub const TEMPLATES: [Template; 4] = [
     },
 ];
 
+/// The package's own names that replace a template's placeholders; `None` keeps the placeholder.
+#[derive(Default, Debug)]
+pub struct Names<'a> {
+    pub dialog: Option<&'a str>,
+    pub choice: Option<&'a str>,
+    pub army: Option<&'a str>,
+    pub var: Option<&'a str>,
+}
+
+/// The body with each placeholder (as a quoted string, the way the templates write it) replaced by
+/// its name from `names`.
+pub fn fill_placeholders(body: &str, names: &Names) -> String {
+    let pairs = [("my_dialog", names.dialog), ("my_choice", names.choice), ("my_army", names.army), ("my_var", names.var)];
+    let mut out = body.to_string();
+    for (from, to) in pairs {
+        if let Some(to) = to {
+            out = out.replace(&format!("\"{from}\""), &format!("\"{to}\""));
+        }
+    }
+    out
+}
+
 /// The fields of the template's trigger table, with `id` and `map` set to the new trigger's.
 pub fn trigger_fields(body: &str, id: &str, map: &str) -> Result<Vec<(String, Value)>, String> {
     let doc: DocumentMut = body.parse().map_err(|e| format!("the template does not parse: {e}"))?;
@@ -53,6 +77,18 @@ pub fn trigger_fields(body: &str, id: &str, map: &str) -> Result<Vec<(String, Va
 mod tests {
     use super::*;
     use crate::pack::{check, files::Files, load::Package};
+
+    #[test]
+    fn placeholders_take_the_given_names_and_keep_the_rest() {
+        let body = "when = { event = \"dialog_choice\", dialog = \"my_dialog\", choice = \"my_choice\" }\nthen = [{ set = \"my_var\", value = 1 }, { dialog = \"my_dialog_2\" }]\nid = \"my_trigger\"\n";
+        let names = Names { dialog: Some("camp_talk"), choice: Some("yes"), army: None, var: Some("met") };
+        let out = fill_placeholders(body, &names);
+        assert!(out.contains("dialog = \"camp_talk\", choice = \"yes\""), "{out}");
+        assert!(out.contains("set = \"met\""), "{out}");
+        assert!(out.contains("\"my_dialog_2\""), "a longer name is not the placeholder: {out}");
+        assert!(out.contains("id = \"my_trigger\""), "{out}");
+        assert_eq!(fill_placeholders(body, &Names::default()), body, "no names, no change");
+    }
 
     #[test]
     fn every_template_has_its_trigger_fields_with_the_new_id_and_map() {

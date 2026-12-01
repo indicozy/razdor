@@ -761,9 +761,44 @@ pub fn new_trigger_steps(pkg: &Package, map: &str) -> (String, Vec<Step>) {
 /// (returned). Its fields are the template's, with the new id and map.
 pub fn template_steps(pkg: &Package, map: &str, body: &str) -> Result<(String, Vec<Step>), String> {
     let id = free_trigger_id(pkg);
-    let fields = super::templates::trigger_fields(body, &id, map)?;
     let (file, create) = trigger_file(pkg, map);
     let mut steps: Vec<Step> = create.into_iter().collect();
+    let dialog_file = format!("dialogs/{map}.toml");
+
+    // The dialog (only for a template that names one): the map's first one, else any, else a new one
+    // (with one choice, added in this batch). A variable is declared only for a template that sets one.
+    let (dialog, choice) = if !body.contains("\"my_dialog\"") {
+        (None, None)
+    } else { match pkg.dialogs.iter().find(|d| d.file == dialog_file).or_else(|| pkg.dialogs.first()) {
+        Some(d) => match d.value.choices.first() {
+            Some(c) => (Some(d.value.id.clone()), Some(c.id.clone())),
+            None => {
+                let (cid, s) = add_choice_steps(pkg, &d.value.id)?;
+                steps.extend(s);
+                (Some(d.value.id.clone()), Some(cid))
+            }
+        },
+        None => {
+            let (did, s) = new_dialog_steps(pkg, map);
+            steps.extend(s);
+            let key = format!("{did}.choice");
+            for lang in pkg.texts.keys() {
+                let (f, e) = tx::set_cell(lang, &key, "choice");
+                steps.push(Step::Edit(f, vec![e]));
+            }
+            steps.push(Step::Edit(dialog_file.clone(), vec![add_choice(&did, "choice", &key)]));
+            (Some(did), Some("choice".to_string()))
+        }
+    } };
+    let army = pkg.maps.get(map).and_then(|m| m.spec.as_ref()).and_then(|s| s.army.first()).map(|a| a.get_ref().id.clone());
+    let var = pkg.vars.first().map(|v| v.value.name.clone());
+    if var.is_none() && body.contains("\"my_var\"") {
+        steps.push(Step::Edit(file.clone(), vec![super::vars::declare_edit("my_var")]));
+    }
+
+    let names = super::templates::Names { dialog: dialog.as_deref(), choice: choice.as_deref(), army: army.as_deref(), var: var.as_deref() };
+    let filled = super::templates::fill_placeholders(body, &names);
+    let fields = super::templates::trigger_fields(&filled, &id, map)?;
     steps.push(Step::Edit(file, vec![DocEdit::Push { path: vec![], key: "trigger".into(), fields }]));
     Ok((id, steps))
 }
