@@ -10,6 +10,7 @@ pub mod data;
 pub mod dtm;
 /// Line-by-line dump of a `.DTm` scenario and diff between two of them.
 pub mod dtm_dump;
+pub mod dtm_json;
 pub mod english;
 pub mod game_import;
 pub mod gfx;
