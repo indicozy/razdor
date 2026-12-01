@@ -235,9 +235,9 @@ pub type Row = InlineTable;
 /// The row's value as the format's parser reads it. An error is the parser's message and hint.
 pub fn validate(section: Section, row: &Row) -> Result<(), Problem> {
     let text = format!("x = {row}");
-    let table: toml::Table = toml::from_str(&text).map_err(|e| Problem { message: e.to_string(), hint: String::new() })?;
+    let table: toml::Table = toml::from_str(&text).map_err(|e| Problem { code: None, message: e.to_string(), hint: String::new() })?;
     let Some(t) = table.get("x").and_then(|v| v.as_table()) else {
-        return Err(Problem { message: "a row is a table".into(), hint: String::new() });
+        return Err(Problem { code: None, message: "a row is a table".into(), hint: String::new() });
     };
     match section {
         Section::Event => pt::parse_event(t).map(|_| ()),

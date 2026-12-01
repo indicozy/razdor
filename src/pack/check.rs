@@ -903,4 +903,15 @@ mod tests {
         assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("T005")), "{}", r.to_text());
         assert!(r.to_json().contains("\"code\": \"T005\""), "{}", r.to_json());
     }
+
+    #[test]
+    fn trigger_check_errors_carry_codes_and_fields() {
+        let unknown_cond = "[[trigger]]\nid = \"a\"\nwhen = { event = \"game_start\" }\nif = [ { no_such_condition = 1 } ]\nthen = [ { give_gold = 1 } ]\n";
+        let r = check_pairs(&with(&[("triggers/main.toml", unknown_cond)]));
+        assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("T002")), "{}", r.to_text());
+        let undeclared = "[[trigger]]\nid = \"b\"\nwhen = { event = \"game_start\" }\nthen = [ { set = \"nobody\", value = 1 } ]\n";
+        let r = check_pairs(&with(&[("triggers/main.toml", undeclared)]));
+        let d = r.diagnostics.iter().find(|d| d.code.as_deref() == Some("V001")).unwrap_or_else(|| panic!("{}", r.to_text()));
+        assert_eq!(d.field.as_deref(), Some("vars.nobody"), "{}", r.to_text());
+    }
 }

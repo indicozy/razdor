@@ -172,13 +172,13 @@ impl Package {
                         package.vars.push(Located { file: path.clone(), line: line.unwrap_or(1), value: v });
                     }
                 }
-                Err(p) => report.error_hint(path, key_line(text, "vars").or(Some(1)), p.message, p.hint),
+                Err(p) => problem(&mut report, path, key_line(text, "vars").or(Some(1)), p),
             }
             for t in f.trigger {
                 let line = line_of(text, t.span().start);
                 match triggers::parse_trigger(t.get_ref()) {
                     Ok(trigger) => package.triggers.push(Located { file: path.clone(), line, value: trigger }),
-                    Err(p) => report.error_hint(path, Some(line), p.message, p.hint),
+                    Err(p) => problem(&mut report, path, Some(line), p),
                 }
             }
         }
@@ -190,7 +190,7 @@ impl Package {
                 let line = line_of(text, d.span().start);
                 match triggers::parse_dialog(d.get_ref()) {
                     Ok(dialog) => package.dialogs.push(Located { file: path.clone(), line, value: dialog }),
-                    Err(p) => report.error_hint(path, Some(line), p.message, p.hint),
+                    Err(p) => problem(&mut report, path, Some(line), p),
                 }
             }
         }
@@ -274,6 +274,14 @@ fn content_text<'a>(files: &'a Files, path: &str, report: &mut Report) -> Option
         return None;
     }
     text_of(files, path, report)
+}
+
+/// A table's problem as a diagnostic: with its stable code when it has one.
+fn problem(report: &mut Report, path: &str, line: Option<u32>, p: triggers::Problem) {
+    match p.code {
+        Some(code) => report.error_at(code, path, line, None, p.message, Some(p.hint)),
+        None => report.error_hint(path, line, p.message, p.hint),
+    }
 }
 
 #[cfg(test)]
