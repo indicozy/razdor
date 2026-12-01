@@ -25,6 +25,7 @@ mod settings;
 mod theme;
 mod workspaces;
 mod thumbs;
+mod grid;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;

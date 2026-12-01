@@ -25,6 +25,7 @@ use egui::{Align2, Color32, ComboBox, CornerRadius, FontId, PointerButton, RichT
 use egui_phosphor::regular as ic;
 use egui_macroquad::egui;
 use macroquad::prelude as mq;
+use super::grid;
 use razdor::i18n::tr;
 use razdor::pack::compile::{default_footprint, ARMY_MODELS, BUILDING_NAMES, OBJECT_KINDS};
 use razdor::pack::diag::Severity;
@@ -1389,26 +1390,46 @@ impl Viewer<'_> {
     fn panel_objects(&mut self, ui: &mut Ui, query: &str) {
         panel_heading(ui, tr("Objects"));
         // Hills and the forests have their own bodies, so only the rest of the object kinds are listed here.
-        for (kind, _, _) in OBJECT_KINDS.into_iter().filter(|(k, _, _)| !matches!(*k, "hills" | "trees" | "dead_trees" | "thicket")) {
-            let (label, icon) = match kind {
-                "mountains" => (tr("Mountains"), ic::MOUNTAINS),
-                _ => (tr("Stones"), ic::CUBE),
-            };
-            self.thumb_row(ui, query, (Some((Group::Object, kind)), icon), label, Pick::Object(kind), 44.0);
-        }
+        let items: Vec<(&'static str, &'static str, &'static str)> = OBJECT_KINDS
+            .into_iter()
+            .filter(|(k, _, _)| !matches!(*k, "hills" | "trees" | "dead_trees" | "thicket"))
+            .map(|(kind, _, _)| match kind {
+                "mountains" => (kind, tr("Mountains"), ic::MOUNTAINS),
+                _ => (kind, tr("Stones"), ic::CUBE),
+            })
+            .collect();
+        self.panel_grid(ui, query, Group::Object, &items, Pick::Object);
     }
 
     fn panel_buildings(&mut self, ui: &mut Ui, query: &str) {
         panel_heading(ui, tr("Buildings"));
-        for name in BUILDING_NAMES {
-            self.thumb_row(ui, query, (Some((Group::Building, name)), ""), name, Pick::Building(name), 32.0);
-        }
+        let items: Vec<(&'static str, &'static str, &'static str)> = BUILDING_NAMES.iter().map(|name| (*name, *name, "")).collect();
+        self.panel_grid(ui, query, Group::Building, &items, Pick::Building);
     }
 
     fn panel_armies(&mut self, ui: &mut Ui, query: &str) {
         panel_heading(ui, tr("Armies"));
-        for (name, _, _) in ARMY_MODELS {
-            self.thumb_row(ui, query, (Some((Group::Army, name)), ""), name, Pick::Army(name), 32.0);
+        // ARMY_MODELS has no groups to show, so the armies are one flat grid.
+        let items: Vec<(&'static str, &'static str, &'static str)> = ARMY_MODELS.iter().map(|(name, _, _)| (*name, *name, "")).collect();
+        self.panel_grid(ui, query, Group::Army, &items, Pick::Army);
+    }
+
+    /// A thumbnail grid of `(key, label, icon)` items: the search keeps the matching ones, each cell's
+    /// picture comes from `group` under its key, and a click makes `pick(key)` the current choice.
+    fn panel_grid(&mut self, ui: &mut Ui, query: &str, group: Group, items: &[(&'static str, &'static str, &'static str)], pick: fn(&'static str) -> Pick) {
+        let labels: Vec<&str> = items.iter().map(|(_, label, _)| *label).collect();
+        let shown = grid::filter(query, &labels);
+        let textures: Vec<Option<egui::TextureId>> = shown.iter().map(|&i| self.canvas.thumbs.texture(ui.ctx(), group, items[i].0).map(|t| t.id())).collect();
+        let cells: Vec<grid::Cell> = shown
+            .iter()
+            .zip(&textures)
+            .map(|(&i, tex)| {
+                let (key, label, icon) = items[i];
+                grid::Cell { name: label, tex: *tex, icon, on: self.canvas.pick == pick(key) }
+            })
+            .collect();
+        if let Some(k) = grid::grid(ui, &cells, GRID_CELL_W) {
+            self.pick(pick(items[shown[k]].0));
         }
     }
 
@@ -1624,11 +1645,14 @@ fn panel_heading(ui: &mut Ui, text: &str) {
 }
 
 /// Whether a palette row shows for the search text (lowercased and trimmed; empty shows all).
+/// The width of a thumbnail grid cell in points (the picture is 64).
+const GRID_CELL_W: f32 = 72.0;
+
 fn shows(query: &str, name: &str) -> bool {
     query.is_empty() || name.to_lowercase().contains(query)
 }
 
-fn palette_row_frame(ui: &Ui, rect: egui::Rect, resp: &egui::Response, on: bool) {
+pub(super) fn palette_row_frame(ui: &Ui, rect: egui::Rect, resp: &egui::Response, on: bool) {
     if on || resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(4), if on { super::theme::HOVER } else { super::theme::RAISED });
     }
