@@ -21,6 +21,7 @@ Razdor implements them.
 | Saving and loading, the load window, adding state that must survive a save | [saves.md](saves.md) |
 | Replays (recording what a game needs to play again): the snapshot, the input stream, the engine hooks, the header, a battle's start | [replays.md](replays.md) |
 | Tests, real-data tests and difftests, offscreen screenshots, profiling a hitch, releases, updates, the editor | [testing-and-tools.md](testing-and-tools.md) |
+| Razdor Studio: the tool panel, the Inspector, the «Сюжет» workspace, Play, package triggers, `razdor-pack` codes | [studio.md](studio.md) |
 | Experimental scenario rules (the `...` button on the scenario screen), noncombatants, the Shift shortcuts | [experimental-rules.md](experimental-rules.md) |
 | A trailer shot (dev-only): the camera script, auto-answered events, the recorder and its sound | [trailer.md](trailer.md) (the format: `docs/trailer-shots.md`) |
 | The 2.5D cards: labelling the owner's ground flags, training and applying the ground classifier, the engine cut for mods | [ground-classifier.md](ground-classifier.md) |

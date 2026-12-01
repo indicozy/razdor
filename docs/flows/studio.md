@@ -1,0 +1,74 @@
+# Razdor Studio
+
+The package editor: «Редактор» in the main menu, `razdor --studio <folder>`, cargo feature `studio`.
+The model is `src/studio/` (no UI, unit-tested); the screens are `src/ui/studio/`. Build thread, rebuild
+stages and edit-in-place are in [testing-and-tools.md](testing-and-tools.md) (Razdor Studio bullets).
+
+## Workspaces and docks
+
+`WsKind` (`src/ui/studio/workspaces.rs`): `Map` (Карта) and `Story` (Сюжет). The Map workspace has the
+canvas (`canvas.rs`, `map_tab.rs`) with the tool strip on the left and the docks on the right. The Story
+workspace (`story_ws.rs`, layout A by the owner, 2026-12-01) has the trigger list (+ new, blank or from
+a template), the trigger form, the dialog editor with a preview, the variables table, and the original
+DT events of a converted map, read only.
+
+## Tool panel and Inspector
+
+- The tool panel (left) follows the active tool: terrain, armies, buildings, objects. Armies, buildings
+  and objects show a picture grid with search (`grid.rs`); the pictures come from `thumbs.rs` (the
+  `Thumbs` cache). The kind drop-downs above the map are gone.
+- The Inspector tab (right, `inspector.rs`, widgets in `inspector_kit.rs`) edits the selected army,
+  building, point or object. Its model is `src/studio/inspect.rs`: the fields of a map entry, set and
+  reset as undoable edits.
+
+## Story model
+
+`src/studio/story.rs` reads and writes `triggers/*.toml` and `dialogs/*.toml` through `toml_edit` as
+`DocEdit`s (`studio::doc`), so every form change is one undo step in the shared history
+(`studio::history`). It holds the vocabulary of events, conditions and actions (`Section`, `ArgSpec`,
+`KindSpec`, `validate`). Other files: `story_graph.rs` (the graph of triggers, dialogs and variables,
+node ids, layout), `vars.rs` (variables, `variable_uses`, renames across the story), `templates.rs`
+(a new trigger from a template). The readable words of the vocabulary are `vocab_labels.rs`.
+
+## UI files of the Story workspace
+
+`story_ws.rs` (shell, lists, selection), `story_forms.rs` (the Когда / Если / Тогда form),
+`story_dialogs.rs` (dialog editor, preview), `story_vars.rs` (variables table with usages).
+
+## Play
+
+F5 calls `App::play_package` (`src/ui/mod.rs`): it opens the package's map as a game with its story and
+keeps the folder in `studio_return`, so leaving the game returns to the studio.
+
+## Package runtime
+
+- `src/pack/open.rs` builds a game from a package map (`Content::with_package`, first map).
+- `src/rules/triggers.rs`, `triggers/compile.rs`, `acts.rs`, `run.rs`: the story queue, variables,
+  conditions, dialogs, actions. `start_battle` with DT rules starts a normal DT battle (the owner,
+  2026-12-01). Actions and events cut this round are refused by name (T005).
+- `src/rules/ai/goals.rs`: AI goals and pace for package armies.
+- The journal shows a package's quests and texts (`src/rules/journal.rs`).
+- Saves: `Pack { id, version, hash, path, map }` in `src/rules/save.rs`; the story is attached again from
+  the opened package, a missing package gives `SaveError::PackageMissing`.
+- Gaps against the original's events: `docs/OPEN_QUESTIONS.md`.
+
+## Diagnostics
+
+`src/pack/diag.rs` gives every problem a stable code and a field path. The codes (T001, T005, ...),
+their text and hints are in `src/pack/codes.rs`; the trigger and dialog checks are `src/pack/triggers.rs`
+and `check.rs`. CLI: `razdor-pack check <path> [--json]`, `razdor-pack explain <CODE> [--json]`,
+`razdor-pack explain --list`. The Studio shows the same problems in its Problems tab.
+
+## Snapshot scenes
+
+`studio-start`, and `studio[:<folder>[:<map>[:<army>]]][:opts]` with opts `tool=`, `brush=`, `scale=`,
+`drawer`, `ws=map|story`, `trigger=<name>`, `dialog=<name>` (parsed in `src/ui/studio/mod.rs`; `snap_ws`
+keeps the workspace for every frame). Example: `studio:<folder>:<map>:ws=story:trigger=intro`. See the
+`offscreen-snapshot` skill.
+
+## Parity guarantees
+
+With no package loaded the game path does not change: package fields are empty and no trigger code runs.
+The check is `ai_fingerprint` (`src/rules/ai/bigmap_bench.rs`): the AI state on every real map stays
+identical. `src/pack/open.rs` has a smoke test that opens every example package and plays 30 days.
+Update this file when the Studio's workspaces, the story model or the runtime change.
