@@ -134,6 +134,13 @@ pub(crate) fn replay_setups(header: &ReplayHeader, start: &BattleStart, entries:
     if start.max_ai || entries.iter().any(|e| matches!(e.input, Input::Engine(EngineInput::Max { .. }))) {
         return Err(Verdict::Unverified("«Максимум» on the enemy side: its recorded moves are not replayed here".into()));
     }
+    candidate_setups(header, start, content)
+}
+
+/// [`replay_setups`] without the «Максимум» check: the contents the record may have been fought
+/// with (the lab replays «Максимум» records with their recorded moves). `Err` only for a unit the
+/// install lacks.
+pub(crate) fn candidate_setups(header: &ReplayHeader, start: &BattleStart, content: &Content) -> Result<Vec<Arc<Content>>, Verdict> {
     // A unit the install lacks (a mod not identified as one) cannot be replayed: not a suspicion.
     let missing = unknown_units(start, content);
     if missing > 0 {
