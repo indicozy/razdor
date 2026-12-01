@@ -62,7 +62,7 @@ use crate::rules::game::{Foe, Game};
 pub(crate) const NO_LABEL: i64 = i64::MIN;
 
 /// The label columns (`manifest.labels`, in order).
-pub(crate) const LABELS: [&str; 14] = [
+pub(crate) const LABELS: [&str; 18] = [
     "rollout_eval",
     "rollout_own_worth",
     "rollout_other_worth",
@@ -77,6 +77,10 @@ pub(crate) const LABELS: [&str; 14] = [
     "search_nodes",
     "now_own_worth",
     "now_other_worth",
+    "mmpath_eval",
+    "mmpath_own_worth",
+    "mmpath_other_worth",
+    "mmpath_steps",
 ];
 const L_ROLLOUT_EVAL: usize = 0;
 const L_ROLLOUT_OWN: usize = 1;
@@ -92,6 +96,10 @@ const L_SEARCH_DEPTH: usize = 10;
 const L_SEARCH_NODES: usize = 11;
 const L_NOW_OWN: usize = 12;
 const L_NOW_OTHER: usize = 13;
+const L_MMPATH_EVAL: usize = 14;
+const L_MMPATH_OWN: usize = 15;
+const L_MMPATH_OTHER: usize = 16;
+const L_MMPATH_STEPS: usize = 17;
 
 /// The meta columns (`manifest.meta`, in order). `mm_eval` is the `mm` game's score for the
 /// side to move, a label that only the game's end gives, so it sits with the meta.
@@ -124,6 +132,9 @@ const OO: u8 = 1;
 const MM: u8 = 2;
 const MO: u8 = 4;
 const OM: u8 = 8;
+/// A position a self-play game passed (not its start): kept by the trajectory harvest. The
+/// kind list in the manifest has it as its fifth name (`traj`).
+const TRAJ: u8 = 16;
 
 /// Records a thread keeps in memory before writing them.
 const FLUSH_AT: usize = 256;
@@ -154,6 +165,13 @@ pub(crate) struct Config {
     /// One position in this many gets a self-play label (`RAZDOR_VALUE_SELFPLAY_MOD`): those
     /// whose key is a multiple of it, the same ones in every run.
     pub selfplay_mod: u64,
+    /// Skip the self-play game of a position that has an `mmpath` label, and take its
+    /// `selfplay_*` from that label (`RAZDOR_VALUE_SELFPLAY_FROM_PATH=1`; off by default).
+    pub selfplay_from_path: bool,
+    /// Starts per chunk (`RAZDOR_VALUE_CHUNK`, 1000): each chunk is played, labelled and harvested
+    /// before the next, so the pending positions (a battle each) fit in memory. Chunks change the
+    /// mm and trajectory ranks only for positions shared across chunks.
+    pub chunk: usize,
     /// Worker threads (`RAZDOR_VALUE_THREADS`); each writes its own part.
     pub threads: usize,
     /// No new start is taken once this many positions are kept (`RAZDOR_VALUE_MAX`).
@@ -176,6 +194,8 @@ impl Config {
             depth: n("RAZDOR_VALUE_DEPTH", 4) as u32,
             nodes: n("RAZDOR_VALUE_NODES", 600) as u64,
             selfplay_mod: n("RAZDOR_VALUE_SELFPLAY_MOD", 1).max(1) as u64,
+            selfplay_from_path: std::env::var("RAZDOR_VALUE_SELFPLAY_FROM_PATH").is_ok_and(|v| v == "1"),
+            chunk: n("RAZDOR_VALUE_CHUNK", 1000).max(1),
             threads: n("RAZDOR_VALUE_THREADS", threads).max(1),
             max_positions: n("RAZDOR_VALUE_MAX", usize::MAX),
         })
@@ -234,6 +254,10 @@ pub(crate) struct Counts {
     pub mm_decisions: u64,
     /// Starts dropped because an earlier start has the same key (`dedupe_starts`).
     pub duplicate_starts: u64,
+    /// Positions the trajectories of the self-play games added (kind `traj`).
+    pub harvested: u64,
+    /// Self-play games not played, as their position had an `mmpath` label (the flag).
+    pub path_skips: u64,
     pub games: [u64; 4],
     pub game_steps: [u64; 4],
     pub features_ns: u64,
@@ -246,7 +270,7 @@ impl Counts {
         macro_rules! sum {
             ($($f:ident),* $(,)?) => { $(self.$f = self.$f.saturating_add(o.$f);)* };
         }
-        sum!(starts, positions, unique, saturated, rollouts, rollout_steps, rollout_ns, rollout_unfinished, selfplay_games, selfplay_decisions, selfplay_steps, selfplay_nodes, selfplay_ns, selfplay_unfinished, searches, mm_decisions, duplicate_starts, features_ns);
+        sum!(starts, positions, unique, saturated, rollouts, rollout_steps, rollout_ns, rollout_unfinished, selfplay_games, selfplay_decisions, selfplay_steps, selfplay_nodes, selfplay_ns, selfplay_unfinished, searches, mm_decisions, duplicate_starts, features_ns, harvested, path_skips);
         for k in 0..4 {
             (self.games[k], self.game_steps[k]) = (self.games[k] + o.games[k], self.game_steps[k] + o.game_steps[k]);
         }
@@ -317,6 +341,8 @@ struct Entry {
     occ: u64,
     kinds: u8,
     meta: [i64; META.len()],
+    /// The `mm` game that passed it with the lowest rank.
+    path: Option<PathEnd>,
 }
 
 /// Every kept position, by key, in shards the threads share.
@@ -352,7 +378,7 @@ impl Store {
             None => {
                 let mut meta = [0; META.len()];
                 meta[M_MM_EVAL] = NO_LABEL;
-                s.insert(key, Entry { part: usize::MAX, idx: 0, occ: 1, kinds: kind, meta });
+                s.insert(key, Entry { part: usize::MAX, idx: 0, occ: 1, kinds: kind, meta, path: None });
                 Claim::New
             }
         }
@@ -369,11 +395,30 @@ impl Store {
         }
     }
 
-    /// The `mm` game that passed `key` ended with `max_eval(player)`.
-    fn mm_eval(&self, key: u128, eval: i64) {
+    /// The `mm` game that passed `key` ended as `end` (for the position's side to move). Of
+    /// several games, the one with the lowest rank is kept, so the label does not depend on the threads.
+    fn path_end(&self, key: u128, end: PathEnd) {
         if let Some(e) = self.shard(key).get_mut(&key) {
-            e.meta[M_MM_EVAL] = eval;
+            if e.path.is_none_or(|p| end.rank < p.rank) {
+                e.meta[M_MM_EVAL] = end.eval;
+                e.path = Some(end);
+            }
         }
+    }
+
+    /// Counts `n` more visits of a kept position (the trajectory's).
+    fn add_occ(&self, key: u128, n: u64) {
+        if let Some(e) = self.shard(key).get_mut(&key) {
+            e.occ += n;
+        }
+    }
+
+    fn path(&self, key: u128) -> Option<PathEnd> {
+        self.shard(key).get(&key).and_then(|e| e.path)
+    }
+
+    fn contains(&self, key: u128) -> bool {
+        self.shard(key).contains_key(&key)
     }
 
     fn len(&self) -> usize {
@@ -552,16 +597,41 @@ pub(super) fn starts(cfg: &Config) -> (Vec<Start>, Vec<InstallInfo>) {
     (out, info)
 }
 
+/// A label of a position from the end of a game of «Максимум» on both sides that passed it (the
+/// `mmpath_*` columns; the same numbers as `selfplay_*`, from that game instead of a fresh one).
+/// `rank` picks one game when several passed it: the lowest wins, whatever the threads did.
+#[derive(Clone, Copy)]
+struct PathEnd {
+    eval: i64,
+    own: i64,
+    other: i64,
+    steps: i64,
+    rank: (u128, u64),
+}
+
+/// The position before an action of a self-play game.
+struct Snap {
+    battle: Battle,
+    globals: PatchGlobals,
+    team: Team,
+    step: u64,
+}
+
 /// One self-play game from a position.
 struct Selfplay {
     eval: i64,
     own: i64,
     other: i64,
     steps: u64,
+    /// Each side's score and worth at the end, by [`Team::index`].
+    end_eval: [i64; 2],
+    end_worth: [i64; 2],
     /// The first decision's search: its value, the original's pick's, the depth, the positions.
     search: Option<(i64, i64, i64, i64)>,
     decisions: u64,
     nodes: u64,
+    /// The positions before each action (the first is the start itself).
+    trail: Vec<Snap>,
 }
 
 /// The rest of the battle by the original's AI on both sides from `b`, as the search's
@@ -587,17 +657,22 @@ fn rollout_from(b: &Battle, side: Team, roll: &mut Option<Battle>) -> (i64, i64,
 /// The rest of the battle by «Максимум» on both sides from `b` at `budget`, each side with
 /// fresh tables of its own (as the quick battle plays), from the side to move's decision:
 /// its score for that side, each side's worth at the end, the actions and decisions it took,
-/// and its first decision's search. The patch's globals are put back.
+/// and its first decision's search. Every position before an action goes into `trail`. The
+/// patch's globals are put back.
 fn selfplay_from(b: &Battle, budget: MaxBudget, roll: &mut Option<Battle>) -> Option<Selfplay> {
     let side = b.active().map(|i| b.fighters[i].team)?;
     let globals = patch_globals();
     let mut r = copy_into(roll.take(), b);
     let tables = [MaxTables::default(), MaxTables::default()];
     let mut search = None;
+    let mut trail = Vec::new();
     let (mut steps, mut decisions, mut nodes) = (0, 0, 0);
     for _ in 0..AUTO_PLAY_STEPS {
         let Some(id) = r.active() else { break };
-        let Some(res) = r.max_choice_with(budget, Some(&tables[r.fighters[id].team.index()]), None) else { break };
+        let team = r.fighters[id].team;
+        let before = Snap { battle: r.clone(), globals: patch_globals(), team, step: steps };
+        let Some(res) = r.max_choice_with(budget, Some(&tables[team.index()]), None) else { break };
+        trail.push(before);
         // A single move (a pass) is not searched.
         if decisions == 0 && res.depth > 0 {
             search = Some((res.value, res.original_value, res.depth as i64, res.nodes as i64));
@@ -607,7 +682,12 @@ fn selfplay_from(b: &Battle, budget: MaxBudget, roll: &mut Option<Battle>) -> Op
         r.play_max_move(res.choice);
         steps += 1;
     }
-    let out = Selfplay { eval: r.max_eval(side), own: r.max_worth(side), other: r.max_worth(side.other()), steps, search, decisions, nodes };
+    let (mut end_eval, mut end_worth) = ([0; 2], [0; 2]);
+    for t in [Team::Player, Team::Enemy] {
+        end_eval[t.index()] = r.max_eval(t);
+        end_worth[t.index()] = r.max_worth(t);
+    }
+    let out = Selfplay { eval: r.max_eval(side), own: r.max_worth(side), other: r.max_worth(side.other()), steps, end_eval, end_worth, search, decisions, nodes, trail };
     *roll = Some(r);
     set_patch_globals(globals);
     Some(out)
@@ -621,7 +701,14 @@ struct Pending {
     battle: Battle,
     globals: PatchGlobals,
     meta: [i64; META.len()],
+    /// The end of a game that passed it (`mmpath`), if one did.
+    path: Option<PathEnd>,
+    /// Found in a self-play game's trajectory: it plays no game of its own.
+    harvested: bool,
 }
+
+/// A harvested position: its key's rank, its visits in the trails, and the position.
+type TrajMap = HashMap<u128, ((u128, u64), u64, Pending)>;
 
 /// The run's shared state.
 struct Run<'a> {
@@ -631,6 +718,8 @@ struct Run<'a> {
     queue: Mutex<Vec<Start>>,
     /// The kept positions not labelled yet (phase 2): every thread takes the next one.
     pending: Mutex<Vec<Pending>>,
+    /// The trajectory positions the self-play games passed, by key: the lowest rank wins.
+    traj: Mutex<TrajMap>,
     /// For the progress lines.
     met: AtomicU64,
     taken: AtomicU64,
@@ -650,7 +739,6 @@ impl Run<'_> {
             return key;
         }
         c.unique += 1;
-        let listed = |t: Team| b.fighters.iter().filter(|f| f.team == t && f.listed()).count() as i64;
         let mut meta = [0; META.len()];
         meta[M_INSTALL] = start.install as i64;
         meta[M_SET] = start.set as i64;
@@ -658,18 +746,20 @@ impl Run<'_> {
         meta[M_STEP] = step as i64;
         meta[M_ROUND] = b.round as i64;
         meta[M_OWN_PLAYER] = i64::from(side == Team::Player);
-        meta[M_UNITS_OWN] = listed(side);
-        meta[M_UNITS_OTHER] = listed(side.other());
+        (meta[M_UNITS_OWN], meta[M_UNITS_OTHER]) = listed_units(b, side);
         meta[M_SPLIT] = i64::from(start.split == 1);
         meta[M_MM_EVAL] = NO_LABEL;
-        out.push(Pending { key, side, battle: b.clone(), globals: patch_globals(), meta });
+        out.push(Pending { key, side, battle: b.clone(), globals: patch_globals(), meta, path: None, harvested: false });
         key
     }
 
-    /// Phase 2: the features and the labels of a kept position, into the thread's part, and
-    /// its meta with the record's place. The patch's globals are the position's own.
+    /// Phase 2 (and 3, for the harvested positions): the features and the labels of a kept
+    /// position, into the thread's part, and its meta with the record's place. The patch's
+    /// globals are the position's own. A harvested position plays no game of its own: its
+    /// labels come from the game that passed it.
     fn label(&self, p: Pending, part: &mut Part, c: &mut Counts) {
-        let Pending { key, side, battle: b, globals, meta } = p;
+        let Pending { key, side, battle: b, globals, meta, path, harvested } = p;
+        let path = path.or_else(|| self.store.path(key));
         let saved = patch_globals();
         set_patch_globals(globals);
         let mut labels = [NO_LABEL; LABELS.len()];
@@ -686,9 +776,15 @@ impl Run<'_> {
         c.rollout_unfinished += u64::from(eval.abs() <= WIN / 2);
         [labels[L_ROLLOUT_EVAL], labels[L_ROLLOUT_OWN], labels[L_ROLLOUT_OTHER], labels[L_ROLLOUT_STEPS]] = [eval, own, other, steps as i64];
 
-        if key.is_multiple_of(self.cfg.selfplay_mod as u128) {
+        if let Some(pe) = path {
+            [labels[L_MMPATH_EVAL], labels[L_MMPATH_OWN], labels[L_MMPATH_OTHER], labels[L_MMPATH_STEPS]] = [pe.eval, pe.own, pe.other, pe.steps];
+        }
+        if let (true, Some(pe)) = (self.cfg.selfplay_from_path, path) {
+            [labels[L_SELFPLAY_EVAL], labels[L_SELFPLAY_OWN], labels[L_SELFPLAY_OTHER], labels[L_SELFPLAY_STEPS]] = [pe.eval, pe.own, pe.other, pe.steps];
+            c.path_skips += 1;
+        } else if !harvested && key.is_multiple_of(self.cfg.selfplay_mod as u128) {
             let t = Instant::now();
-            if let Some(sp) = selfplay_from(&b, self.cfg.budget(), &mut part.roll) {
+            if let Some(mut sp) = selfplay_from(&b, self.cfg.budget(), &mut part.roll) {
                 c.selfplay_ns += t.elapsed().as_nanos() as u64;
                 c.selfplay_games += 1;
                 c.selfplay_decisions += sp.decisions;
@@ -700,6 +796,8 @@ impl Run<'_> {
                     c.searches += 1;
                     [labels[L_SEARCH_VALUE], labels[L_SEARCH_ORIGINAL], labels[L_SEARCH_DEPTH], labels[L_SEARCH_NODES]] = [v, o, d, n];
                 }
+                let trail = std::mem::take(&mut sp.trail);
+                self.harvest(key, &meta, &sp, trail);
             }
         }
         [labels[L_NOW_OWN], labels[L_NOW_OTHER]] = [b.max_worth(side), b.max_worth(side.other())];
@@ -709,6 +807,73 @@ impl Run<'_> {
         self.store.fill(key, part.index, idx, meta);
         self.labelled.fetch_add(1, Ordering::Relaxed);
     }
+
+    /// The trajectory of a self-play game from the position `key`: each later position it passed
+    /// that no kept position has is a candidate, labelled from the game's end for its own side
+    /// (its `mmpath`). A candidate's rank is (the position it came from, its step): the lowest
+    /// rank wins, so the set and its labels do not depend on the threads.
+    fn harvest(&self, key: u128, meta: &[i64; META.len()], sp: &Selfplay, trail: Vec<Snap>) {
+        let mut cands = Vec::new();
+        for snap in trail.into_iter().skip(1) {
+            let ckey = snap.battle.max_key(snap.team);
+            if self.store.contains(ckey) {
+                continue;
+            }
+            let (t, k) = (snap.team, snap.step);
+            let mut m = *meta;
+            m[M_STEP] = meta[M_STEP] + k as i64;
+            m[M_ROUND] = snap.battle.round as i64;
+            m[M_OWN_PLAYER] = i64::from(t == Team::Player);
+            (m[M_UNITS_OWN], m[M_UNITS_OTHER]) = listed_units(&snap.battle, t);
+            m[M_MM_EVAL] = NO_LABEL;
+            let path = PathEnd {
+                eval: sp.end_eval[t.index()],
+                own: sp.end_worth[t.index()],
+                other: sp.end_worth[t.other().index()],
+                steps: (sp.steps - k) as i64,
+                rank: (key, k),
+            };
+            let rank = (key, k);
+            cands.push((ckey, rank, Pending { key: ckey, side: t, battle: snap.battle, globals: snap.globals, meta: m, path: Some(path), harvested: true }));
+        }
+        let mut traj = self.traj.lock().unwrap_or_else(|e| e.into_inner());
+        for (ckey, rank, p) in cands {
+            match traj.get_mut(&ckey) {
+                Some((r, occ, q)) => {
+                    *occ += 1;
+                    if rank < *r {
+                        (*r, *q) = (rank, p);
+                    }
+                }
+                None => {
+                    traj.insert(ckey, (rank, 1, p));
+                }
+            }
+        }
+    }
+
+    /// Labels the queued positions with the threads, each thread writing its own part.
+    fn label_queue(&self, parts: &[Mutex<Part>], name: &str, queued: usize) -> Vec<Counts> {
+        let base = self.labelled.load(Ordering::Relaxed);
+        phase_threads(
+            self.cfg.threads,
+            |secs| {
+                let done = self.labelled.load(Ordering::Relaxed) - base;
+                format!("  {secs:6.0} s: {name}: {done} of {queued} positions labelled ({:.1}%)", 100.0 * done as f64 / queued.max(1) as f64)
+            },
+            |index| {
+                let mut part = parts[index].lock().unwrap_or_else(|e| e.into_inner());
+                let mut c = Counts::default();
+                loop {
+                    let next = self.pending.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                    let Some(p) = next else { break };
+                    self.label(p, &mut part, &mut c);
+                }
+                c
+            },
+        )
+    }
+
 }
 
 /// One game from a begun battle `b`: `kind` says who plays («Максимум» at the run's budget
@@ -723,14 +888,14 @@ fn play(run: &Run, b: &mut Battle, kind: u8, start: &Start, out: &mut Vec<Pendin
         _ => false,
     };
     let tables = [MaxTables::default(), MaxTables::default()];
-    let mut path: Vec<(u128, Team)> = Vec::new();
+    let mut path: Vec<(u128, Team, u64)> = Vec::new();
     let mut steps = 0u64;
     for _ in 0..AUTO_PLAY_STEPS {
         let Some(id) = b.active() else { break };
         let team = b.fighters[id].team;
         let key = run.keep(b, kind, start, steps, out, c);
         if kind == MM {
-            path.push((key, team));
+            path.push((key, team, steps));
         }
         if max_plays(team) {
             match b.max_choice_with(budget, Some(&tables[team.index()]), None) {
@@ -753,16 +918,28 @@ fn play(run: &Run, b: &mut Battle, kind: u8, start: &Start, out: &mut Vec<Pendin
     c.games[k] += 1;
     c.game_steps[k] += steps;
     if kind == MM {
-        // `max_eval` is the other side's negated.
-        let end = b.max_eval(Team::Player);
-        for (key, team) in path {
-            run.store.mm_eval(key, if team == Team::Player { end } else { -end });
+        // The game's end for each position's side to move (`max_eval` is the other side's negated).
+        let rank = (start_rank(start), 0);
+        for (key, team, at) in path {
+            let end = PathEnd { eval: b.max_eval(team), own: b.max_worth(team), other: b.max_worth(team.other()), steps: (steps - at) as i64, rank };
+            run.store.path_end(key, end);
         }
     }
 }
 
 /// A worker: takes starts until none are left (or the cap is reached), each from the
 /// thread's own patch globals, its kept positions into `out`.
+/// A start's rank among the starts (the lowest one's `mm` game is the label of a shared position).
+fn start_rank(start: &Start) -> u128 {
+    ((start.install as u128) << 80) | ((start.set as u128) << 64) | start.index as u128
+}
+
+/// The listed units of `side` and of its enemy, as the meta counts them.
+fn listed_units(b: &Battle, side: Team) -> (i64, i64) {
+    let listed = |t: Team| b.fighters.iter().filter(|f| f.team == t && f.listed()).count() as i64;
+    (listed(side), listed(side.other()))
+}
+
 /// The key of a start: its first position's [`Battle::max_key`], begun as the worker begins it
 /// (the patch's START globals, no log). `None`: no unit to act, so it is no start at all.
 fn start_key(start: &Start) -> Option<u128> {
@@ -907,6 +1084,7 @@ pub(crate) fn report(c: &Counts) {
         per_s(c.selfplay_decisions, c.selfplay_ns)
     );
     let games: Vec<String> = KINDS.iter().enumerate().map(|(k, n)| format!("{n}: {} games, {:.1} actions each", c.game_steps[k] as f64 / c.games[k].max(1) as f64, c.games[k])).collect();
+    println!("  trajectory: {} positions added from the self-play games; {} self-play games skipped (RAZDOR_VALUE_SELFPLAY_FROM_PATH)", c.harvested, c.path_skips);
     println!("  games by kind ({}): {}; Max decisions in mm games: {}", KINDS.join(", "), games.join("; "), c.mm_decisions);
 }
 
@@ -921,62 +1099,78 @@ pub(crate) fn run(cfg: &Config) -> Counts {
     write_starts(&cfg.out, &kept).expect("the starts' file");
     let mut total = Counts { load_ns: t0.elapsed().as_nanos() as u64, duplicate_starts: dropped, ..Default::default() };
     let starts: Vec<Start> = kept.into_iter().map(|(_, s)| s).collect();
-    let run = &Run { cfg, store: Store::new(), queue: Mutex::new(starts), pending: Mutex::new(Vec::new()), met: AtomicU64::new(0), taken: AtomicU64::new(0), labelled: AtomicU64::new(0) };
-    let n = run.queue.lock().unwrap_or_else(|e| e.into_inner()).len();
-    println!("{} installs, {n} starts, {} threads; «Максимум» at {} actions and {} positions; one position in {} gets a self-play label", installs.len(), cfg.threads, cfg.depth, cfg.nodes, cfg.selfplay_mod);
+    let run = &Run { cfg, store: Store::new(), queue: Mutex::new(Vec::new()), pending: Mutex::new(Vec::new()), traj: Mutex::new(HashMap::new()), met: AtomicU64::new(0), taken: AtomicU64::new(0), labelled: AtomicU64::new(0) };
+    let n = starts.len();
+    println!("{} installs, {n} starts, {} threads; «Максимум» at {} actions and {} positions; one position in {} gets a self-play label; {} starts a chunk", installs.len(), cfg.threads, cfg.depth, cfg.nodes, cfg.selfplay_mod, cfg.chunk);
     println!("  {dropped} duplicate starts dropped (each kept once, held out if any copy was)");
-    // Phase 1: the start games. Every kept position is queued with its meta, not yet labelled.
-    let t1 = Instant::now();
-    let found = phase_threads(
-        cfg.threads,
-        |secs| {
-            format!(
-                "  {secs:6.0} s: phase 1: {} of {n} starts taken, {} positions met, {} kept ({:.0} kept per wall-second)",
-                run.taken.load(Ordering::Relaxed),
-                run.met.load(Ordering::Relaxed),
-                run.store.len(),
-                run.store.len() as f64 / secs.max(1.0)
-            )
-        },
-        |_| {
-            let mut out = Vec::new();
-            let mut c = Counts::default();
-            worker(run, &mut out, &mut c);
-            (out, c)
-        },
-    );
-    for (out, c) in found {
-        total.add(&c);
-        run.pending.lock().unwrap_or_else(|e| e.into_inner()).extend(out);
+    // The parts: each thread writes its own, in every chunk's phases.
+    let parts: Vec<Mutex<Part>> = (0..cfg.threads).map(|i| Mutex::new(Part::new(&cfg.out, i).expect("a part's files"))).collect();
+    let mut rest = starts;
+    rest.reverse();
+    let mut chunk_no = 0;
+    while !rest.is_empty() {
+        chunk_no += 1;
+        let chunk: Vec<Start> = (0..cfg.chunk).map_while(|_| rest.pop()).collect();
+        let size = chunk.len();
+        *run.queue.lock().unwrap_or_else(|e| e.into_inner()) = chunk;
+        println!("chunk {chunk_no}: {size} starts ({} of {n} taken so far)", run.taken.load(Ordering::Relaxed));
+        // Phase 1: the start games. Every kept position is queued with its meta, not yet labelled.
+        let t1 = Instant::now();
+        let found = phase_threads(
+            cfg.threads,
+            |secs| {
+                format!(
+                    "  {secs:6.0} s: phase 1: {} of {n} starts taken, {} positions met, {} kept ({:.0} kept per wall-second)",
+                    run.taken.load(Ordering::Relaxed),
+                    run.met.load(Ordering::Relaxed),
+                    run.store.len(),
+                    run.store.len() as f64 / secs.max(1.0)
+                )
+            },
+            |_| {
+                let mut out = Vec::new();
+                let mut c = Counts::default();
+                worker(run, &mut out, &mut c);
+                (out, c)
+            },
+        );
+        for (out, c) in found {
+            total.add(&c);
+            run.pending.lock().unwrap_or_else(|e| e.into_inner()).extend(out);
+        }
+        let queued = run.pending.lock().unwrap_or_else(|e| e.into_inner()).len();
+        println!("phase 1 done in {:.1} s: {queued} positions kept, all queued for their labels", t1.elapsed().as_secs_f64());
+        // Phase 2: the labels. Every thread takes the next queued position when it is free, so
+        // none waits while another still labels a long one.
+        let t2 = Instant::now();
+        for c in run.label_queue(&parts, "phase 2", queued) {
+            total.add(&c);
+        }
+        println!("phase 2 done in {:.1} s", t2.elapsed().as_secs_f64());
+        // Phase 3: the trajectory positions (found by the self-play games, none kept before), labelled
+        // from their games' ends and their rollouts; they play no game.
+        let t3 = Instant::now();
+        let mut harvest: Vec<(u64, Pending)> = run.traj.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, (_, occ, p))| (occ, p)).collect();
+        harvest.sort_by_key(|(_, p)| p.key);
+        let mut hits = 0;
+        for (occ, p) in &harvest {
+            assert!(matches!(run.store.claim(p.key, TRAJ), Claim::New), "a harvested position is new");
+            run.store.add_occ(p.key, occ - 1);
+            hits += occ;
+        }
+        let n3 = harvest.len();
+        total.harvested += n3 as u64;
+        total.unique += n3 as u64;
+        total.positions += hits;
+        run.pending.lock().unwrap_or_else(|e| e.into_inner()).extend(harvest.into_iter().map(|(_, p)| p));
+        for c in run.label_queue(&parts, "phase 3", n3) {
+            total.add(&c);
+        }
+        println!("phase 3 done in {:.1} s: {n3} trajectory positions", t3.elapsed().as_secs_f64());
     }
-    let queued = run.pending.lock().unwrap_or_else(|e| e.into_inner()).len();
-    println!("phase 1 done in {:.1} s: {} positions kept, all queued for their labels", t1.elapsed().as_secs_f64(), queued);
-    // Phase 2: the labels. Every thread takes the next queued position when it is free, so
-    // none waits while another still labels a long one.
-    let t2 = Instant::now();
-    let labelled = &run.labelled;
-    let found = phase_threads(
-        cfg.threads,
-        |secs| {
-            let done = labelled.load(Ordering::Relaxed);
-            format!("  {secs:6.0} s: phase 2: {done} of {queued} positions labelled ({:.1}%)", 100.0 * done as f64 / queued.max(1) as f64)
-        },
-        |index| {
-            let mut part = Part::new(&cfg.out, index).expect("a part's files");
-            let mut c = Counts::default();
-            loop {
-                let next = run.pending.lock().unwrap_or_else(|e| e.into_inner()).pop();
-                let Some(p) = next else { break };
-                run.label(p, &mut part, &mut c);
-            }
-            part.flush().expect("a part's files");
-            c
-        },
-    );
-    for c in found {
-        total.add(&c);
+    for p in &parts {
+        p.lock().unwrap_or_else(|e| e.into_inner()).flush().expect("a part's files");
     }
-    println!("phase 2 done in {:.1} s", t2.elapsed().as_secs_f64());
     let (meta, per_part) = run.store.table(cfg.threads);
     assert_eq!(meta.len() / META.len(), total.unique as usize, "every kept position has its meta");
     assert_eq!(per_part.iter().sum::<usize>(), total.unique as usize, "every kept position is in a part");
@@ -990,7 +1184,7 @@ pub(crate) fn run(cfg: &Config) -> Counts {
         labels: LABELS.to_vec(),
         meta: META.to_vec(),
         sets: SETS.to_vec(),
-        kinds: KINDS.to_vec(),
+        kinds: KINDS.iter().copied().chain(["traj"]).collect(),
         no_label: NO_LABEL,
         win: WIN,
         schema: features::schema(),
