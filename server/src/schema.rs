@@ -180,6 +180,16 @@ CREATE TABLE IF NOT EXISTS daily_github (
     downloads INTEGER NOT NULL,
     PRIMARY KEY (day, repo, tag, name)
 );
+-- Link-outs per UTC day, link, place (`/v1/out`): clicks, and the first clicks of a person that day.
+-- No address, no install id.
+CREATE TABLE IF NOT EXISTS daily_out (
+    day INTEGER NOT NULL,
+    link TEXT NOT NULL,
+    src TEXT NOT NULL,
+    clicks INTEGER NOT NULL,
+    firsts INTEGER NOT NULL,
+    PRIMARY KEY (day, link, src)
+);
 ";
 
 /// The stats database's migrations, run after `STATS` (which creates the tables of a new file). An old

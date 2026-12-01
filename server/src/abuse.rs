@@ -117,6 +117,8 @@ pub struct Abuse {
     redeems: HashMap<IpAddr, (i64, u32)>,
     logins: HashMap<IpAddr, (i64, u32)>,
     creates: HashMap<IpAddr, (i64, u32)>,
+    /// Link-out hits per window IP: (UTC day, counted hits that day).
+    outs: HashMap<IpAddr, (i64, u32)>,
     last_prune: i64,
     /// The bans by kind, loaded from `bans` at start and kept in step with it: the request path
     /// reads only this map.
@@ -192,6 +194,9 @@ impl Abuse {
         self.logins.retain(|_, w| w.0 > old);
         self.creates.retain(|_, w| w.0 > now - DAY);
         bound(&mut self.creates, MAX_WINDOWS, |w| w.0);
+        let today = crate::civil::day_of(now);
+        self.outs.retain(|_, w| w.0 >= today - 1);
+        bound(&mut self.outs, MAX_WINDOWS, |w| w.0);
         bound(&mut self.ips, MAX_WINDOWS, |w| w.minute.0.max(w.junk.0).max(w.strike_window));
         bound(&mut self.installs, MAX_WINDOWS, |w| w.minute.0.max(w.window));
         bound(&mut self.accounts, MAX_WINDOWS, |w| w.0);
@@ -387,6 +392,26 @@ pub async fn account_create_gate(st: &AppState, ip: IpAddr) -> Result<(), ApiErr
     } else {
         Ok(())
     }
+}
+
+/// Link-outs one IP may count per UTC day (`/v1/out`). A hit past it is answered and not counted.
+pub const OUT_PER_IP_DAY: u32 = 20;
+
+/// Whether a link-out hit from `ip` counts on `day` (the server's day, not the client's): in memory,
+/// per window IP, and a hit past [`OUT_PER_IP_DAY`] does not count.
+pub fn out_counts(st: &AppState, ip: IpAddr, day: i64) -> bool {
+    let now = st.clock.now();
+    let mut a = st.abuse();
+    a.maybe_prune(now);
+    let w = a.outs.entry(window_ip(ip)).or_insert((day, 0));
+    if w.0 != day {
+        *w = (day, 0);
+    }
+    if w.1 >= OUT_PER_IP_DAY {
+        return false;
+    }
+    w.1 += 1;
+    true
 }
 
 /// Counts the items of an install that were refused for volume (over the honest limit: a 429, nothing

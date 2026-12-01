@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::check;
 use crate::ids::InstallId;
 use crate::limits;
-use crate::{Validate, WireResult};
+use crate::{Validate, WireError, WireResult};
 
 /// The daily ping. Carries nothing about the person, so it is sent with or without consent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +40,46 @@ impl Validate for Ping {
         check::text("platform", &self.platform, limits::MAX_TEXT)?;
         check::key("game", &self.game, limits::MAX_KEY)?;
         check::key("lang", &self.lang, limits::MAX_VERSION)
+    }
+}
+
+/// Where a link-out was clicked: the game (desktop, phone in either orientation) or the site.
+pub const LINK_OUT_FROM: [&str; 7] = [
+    "game-desktop",
+    "game-phone-upright",
+    "game-phone-sideways",
+    "site-footer",
+    "site-home-button",
+    "site-home-list",
+    "site-popup",
+];
+
+/// A click on a link to an outside site (`/v1/out`). Anonymous: no install id, no consent needed.
+/// `link` names the target (`[a-z0-9-]{1,32}`), `from` is one of [`LINK_OUT_FROM`], `first` says
+/// this was the person's first click on that link that day. `day` is optional (the UTC day, as in
+/// [`Ping`]); the server clamps it to the last week and fills today when it is missing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkOut {
+    pub link: String,
+    pub from: String,
+    #[serde(default)]
+    pub first: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<i64>,
+}
+
+impl Validate for LinkOut {
+    fn validate(&self) -> WireResult {
+        let link_ok = !self.link.is_empty()
+            && self.link.len() <= 32
+            && self.link.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !link_ok {
+            return Err(WireError::Invalid { field: "link", reason: "not [a-z0-9-]{1,32}" });
+        }
+        if !LINK_OUT_FROM.contains(&self.from.as_str()) {
+            return Err(WireError::Invalid { field: "from", reason: "unknown place" });
+        }
+        Ok(())
     }
 }
 

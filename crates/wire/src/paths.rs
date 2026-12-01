@@ -9,6 +9,9 @@ pub const PERF: &str = "/v1/perf";
 pub const CRASH: &str = "/v1/crash";
 pub const CRASH_SAVE: &str = "/v1/crash/save";
 pub const BATTLES: &str = "/v1/battles";
+/// Link-outs: a click on a link to an outside site, from the game or the site. Anonymous, a small
+/// JSON body ([`crate::analytics::LinkOut`]).
+pub const OUT: &str = "/v1/out";
 /// The verifier's verdicts: admin only ([`ADMIN_HEADER`]).
 pub const VERDICTS: &str = "/v1/verdicts";
 /// «Удалить мои данные»: the server deletes everything of an install id.

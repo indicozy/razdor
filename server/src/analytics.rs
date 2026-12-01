@@ -12,7 +12,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use razdor_wire::analytics::{
     BattleUpload, CrashReport, CrashSaveHeader, Event, EventBatch, EventKind, InstallDelete, Outcome, Ping,
-    PerfReport, Verdict,
+    LinkOut, PerfReport, Verdict,
 };
 use razdor_wire::{frame, limits, Ack, InstallId, Validate};
 use rusqlite::types::Value as SqlValue;
@@ -229,6 +229,36 @@ pub async fn ping(
             Ok(stored(None))
         }
     }
+}
+
+/// `POST /v1/out`: a click on a link to an outside site, from the game or the site. Anonymous: no
+/// install id, no key, no consent needed, and no address is stored. The body is JSON whatever its
+/// Content-Type. A hit past the per-IP daily cap is answered and not counted.
+pub async fn out(State(st): State<AppState>, peer: Peer, headers: HeaderMap, body: Bytes) -> Result<Response, ApiError> {
+    let ip = ip_of(&st, &headers, peer);
+    abuse::ip_gate(&st, ip).await?;
+    let v: LinkOut = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::BadRequest("the link-out body is not a JSON link-out".into()))?;
+    v.validate().map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let now = st.clock.now();
+    let today = civil::day_of(now);
+    // The day the client claims, kept to the last week; without it, today.
+    let day = v.day.map_or(today, |d| d.clamp(today - 7, today));
+    if !abuse::out_counts(&st, ip, today) {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    let first = i64::from(v.first);
+    st.stats
+        .call(move |c| {
+            c.execute(
+                "INSERT INTO daily_out (day, link, src, clicks, firsts) VALUES (?1, ?2, ?3, 1, ?4)
+                 ON CONFLICT (day, link, src) DO UPDATE SET clicks = clicks + 1, firsts = firsts + excluded.firsts",
+                params![day, v.link, v.from, first],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// `POST /v1/events`: a batch of play events. Each event is decoded alone: an unknown kind is
