@@ -8,6 +8,19 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
 
 ## Open
 
+- **Package triggers: loose ends of the Studio round's runtime port (2026-12-01, branch studio-ui-2026-12-01).**
+  - A package's `end` action records the ending (`TriggerState.ended`), but nothing ends the game on it yet; the
+    game's package dialog window and the ending belong to S3-K and S9.
+  - With a story, a dialog raised by a hero's step or a capture joins the walk's events (`it`) and may stop the walk;
+    v2 did not stop the walk there. Decide which is right for packages.
+  - Goal routes (`army_goal`) use this branch's `army_path`, which has no building bars; v2's route avoided barred
+    buildings. Port the bars or accept the difference.
+  - `recording::snapshot::state_hash` gave two different values for two fresh demo games in one process (probably
+    HashMap order in `rules_of`). Not yet checked on `main`; the determinism tests use `ai::real_maps::fingerprint`.
+  - Cut this round (the package check refuses them with T005): `start_battle` (field battles), `victory_to`,
+    `travel`, `end_campaign`, `hero_figure`, `army_figure`; Lua scripts. Backlog in docs/specs/studio-editor-2026-12-01.md.
+  To settle: the owner's call on the walk stop and the route bars; the rest is planned work.
+
 - **Package triggers vs the original's events (2026-12-01, Studio round S10).** Q12 of
   `docs/specs/studio-editor-2026-12-01.md`: what the original's map events express and the typed triggers
   (`src/pack/triggers.rs`, vocabulary `src/pack/vocab.rs`) do not. Paths below are under `docs/reference/original-mechanics/`
