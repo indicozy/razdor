@@ -47,13 +47,17 @@ no phone-specific layout this round.
 
 - «Сюжет» workspace: mockup A (three columns: triggers | form | Dialogs/Map/Inspector; Problems + Variables below).
 - `start_battle`: option b, DT rules only (a normal DT battle with the named army, opened as a meeting). Field battles
-  (`lua:`) stay out. `hero_figure` and `sim_victory` stay cut (asked whether hero_figure should come).
+  (`lua:`) stay out. `hero_figure` and `sim_victory` stay cut; `hero_figure` goes to the backlog (the owner, 2026-12-01 evening).
+- Phone portrait: landscape only for now; Studio on an upright phone is not a goal this round.
+- CI on `main`: fix it on its own branch (`ci-fix-2026-12-01`).
 
 ## Backlog (wanted, not this round)
 
 - Lua for custom fights and other triggers (Q4).
 - A texts table for translators: every dialog and message text of a package, ru/en side by side (Q15a).
 - New trigger fields for confirmed gaps with the original (Q12). Verified table: "Package triggers vs the original's events" in `docs/OPEN_QUESTIONS.md` (new trigger fields for the confirmed gaps: see OPEN_QUESTIONS.md).
+- `hero_figure` (and its sibling `army_figure`): draw the hero or an army on the map with another unit's figure or an
+  army model, kept in the save. Пепельная Марка uses it 8 times and cannot open without it.
 - Converting raw DT events into typed triggers; dialog node graph; scenario settings editing (Q15b).
 
 ## Rules that apply
