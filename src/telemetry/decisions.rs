@@ -2,10 +2,12 @@
 //! made by hand in a battle, what the two battle AIs would have done in the same position, and how
 //! each choice plays out. Nothing here changes the game, the AI, the record or the server.
 //!
-//! The replay is the verifier's ([`super::verify`]): the battle is rebuilt from its start and each
-//! recorded act is applied with the enemy's turns between them, except that a computer turn the
-//! record plays itself is applied as the playback applies it ([`apply_recorded`]). Before a hand decision (an attack,
-//! a spell, a move, a pass, a click on the own unit) is applied, the position `b` is analysed:
+//! The replay is the verifier's ([`super::verify`]): the record is replayed under the contents the
+//! verifier tries ([`replay_setups`]: the record's experimental rules, its formation), and the first
+//! whose replay ends with the uploaded result is analysed. The battle is rebuilt from its start and
+//! each recorded act is applied with [`try_apply_battle`], the enemy's turns between them. Before a
+//! hand decision (an attack, a spell, a move, a pass, a click on the own unit) is applied, the
+//! position `b` is analysed:
 //!
 //! - `report = b.max_choice(budget)`: «Максимум»'s choice and the original AI's choice there.
 //! - Three positions after one action: P (the player's act), O (the original AI's move) and M
@@ -28,12 +30,12 @@ use serde_json::{json, Map, Value};
 
 use crate::rules::battle::{ActionKind, Battle, MaxBudget, Outcome, Team};
 use crate::rules::content::Content;
-use crate::rules::recording::actions::{apply_battle, try_apply_battle, BattleAct};
+use crate::rules::recording::actions::{try_apply_battle, BattleAct};
 use crate::rules::recording::battle_start::BattleStart;
 use crate::rules::recording::file::read_cut;
 use crate::rules::recording::play::plays_turn;
 use crate::rules::recording::stream::{Entry, EngineInput, Input, PlayerAction};
-use crate::telemetry::verify::Claim;
+use crate::telemetry::verify::{replay_setups, result_of, Claim, Verdict};
 
 /// The most battle AI steps one enemy run may take (as the verifier's).
 const MAX_ENEMY_STEPS: usize = 10_000;
@@ -62,11 +64,28 @@ pub fn decisions(fetched: &[u8], content: Arc<Content>, budget: MaxBudget) -> Re
     if start.max_ai || entries.iter().any(|e| matches!(e.input, Input::Engine(EngineInput::Max { .. }))) {
         return Err("«Максимум» on the enemy side: its recorded moves are not replayed here".into());
     }
+    let setups = replay_setups(&header, &start, &entries, &content).map_err(reason)?;
     let context = context_of(&meta);
-    // The engine is not built to take any record: a panic is a battle that cannot be analysed.
-    match catch_unwind(AssertUnwindSafe(|| replay(&start, content, &entries, budget, &context))) {
-        Ok(rows) => rows,
-        Err(_) => Err("the replay panicked: the record is not one the engine plays".into()),
+    for setup in setups {
+        let mut row_context = context.clone();
+        row_context.insert("formation_cols".into(), json!(setup.formation.cols));
+        row_context.insert("experiments_applied".into(), json!(true));
+        // The engine is not built to take any record: a panic is a replay that does not count.
+        let played = catch_unwind(AssertUnwindSafe(|| replay(&start, setup, &entries, budget, &row_context)));
+        if let Ok(Ok((rows, battle))) = played {
+            if result_of(&battle).is_ok_and(|got| got == claim.outcome) {
+                return Ok(rows);
+            }
+        }
+    }
+    Err("the replay does not end with the uploaded result".into())
+}
+
+/// The reason a battle cannot be analysed, from the verifier's verdict.
+fn reason(verdict: Verdict) -> String {
+    match verdict {
+        Verdict::Ok => "the battle replays".into(),
+        Verdict::Suspicious(r) | Verdict::Unverified(r) => r,
     }
 }
 
@@ -82,7 +101,8 @@ fn context_of(meta: &Value) -> Map<String, Value> {
 }
 
 /// The battle rebuilt from its start, as `verify`'s replay, with a row before each hand decision.
-fn replay(start: &BattleStart, content: Arc<Content>, entries: &[Entry], budget: MaxBudget, context: &Map<String, Value>) -> Result<Vec<Value>, String> {
+/// Returns the rows and the battle as it ends.
+fn replay(start: &BattleStart, content: Arc<Content>, entries: &[Entry], budget: MaxBudget, context: &Map<String, Value>) -> Result<(Vec<Value>, Battle), String> {
     let acts: Vec<&BattleAct> = entries
         .iter()
         .filter_map(|e| match &e.input {
@@ -104,24 +124,10 @@ fn replay(start: &BattleStart, content: Arc<Content>, entries: &[Entry], budget:
             rows.push(decision_row(&b, act, i, decision, budget, context)?);
             decision += 1;
         }
-        apply_recorded(&mut b, act, i)?;
+        try_apply_battle(&mut b, act).map_err(|e| format!("act {} ({act:?}) is illegal: {e}", i + 1))?;
         run_enemy(&mut b, acts.get(i + 1).copied())?;
     }
-    Ok(rows)
-}
-
-/// Applies a recorded act as the playback does (`play.rs`): a computer turn that the record plays
-/// itself (`plays_turn` on the enemy's side, the screen's hero auto-step for an enemy turn) is applied
-/// unchecked with `apply_battle`. Every other act is checked with `try_apply_battle`, as the verifier
-/// does. The verifier's check refuses the computer-turn auto-step (it asks for the player's turn),
-/// which the playback accepts; this keeps the analysis on the playback's side of that.
-fn apply_recorded(b: &mut Battle, act: &BattleAct, index: usize) -> Result<(), String> {
-    let computer_turn = b.active().is_some_and(|id| b.fighters[id].team == Team::Enemy);
-    if plays_turn(act) && computer_turn {
-        apply_battle(b, act);
-        return Ok(());
-    }
-    try_apply_battle(b, act).map_err(|e| format!("act {} ({act:?}) is illegal: {e}", index + 1))
+    Ok((rows, b))
 }
 
 /// The acts a player makes by hand in a fight. Deployment (`Begin`, `MoveCard`, `SitOut`) and the
@@ -131,7 +137,7 @@ fn is_hand_decision(act: &BattleAct) -> bool {
 }
 
 /// The enemy's turns up to the player's turn or the end. Stops at a turn the next recorded act
-/// plays itself (`plays_turn`), as the verifier does.
+/// plays itself (`plays_turn`), as the verifier and the playback do.
 fn run_enemy(b: &mut Battle, next: Option<&BattleAct>) -> Result<(), String> {
     let claimed = next.is_some_and(plays_turn);
     for _ in 0..MAX_ENEMY_STEPS {
@@ -240,6 +246,7 @@ mod tests {
 
     use super::*;
     use crate::rules::content::{Content, ExperimentalRules};
+    use crate::rules::formation::Formation;
     use crate::rules::game::{Foe, Game};
     use crate::rules::recording::battle_start::tests::{base, biggest, fresh};
     use crate::rules::recording::file::cut_bytes;
@@ -308,7 +315,7 @@ mod tests {
 
     /// The battle as the original AI's own choices, with the same combatant as `played`: each
     /// player decision is the original AI's move as an act (`MaxCode`), a pass where it has none.
-    fn played_by_original(c: &Arc<Content>, dt: &crate::dt::install::DtInstall) -> Option<(BattleStart, Vec<BattleAct>)> {
+    fn played_by_original(c: &Arc<Content>, dt: &crate::dt::install::DtInstall) -> Option<(BattleStart, Vec<BattleAct>, BattleOutcome)> {
         let (m, s) = biggest(dt);
         for i in 0..s.armies.len().min(8) {
             let mut g0: Game = fresh(c, &m, &s);
@@ -342,7 +349,8 @@ mod tests {
                 }
             }
             if live.outcome() != Outcome::Ongoing {
-                return Some((start, acts));
+                let result = crate::telemetry::verify::result_of(&live).unwrap();
+                return Some((start, acts, result));
             }
         }
         None
@@ -391,9 +399,9 @@ mod tests {
     fn the_original_ais_own_choices_agree_with_the_original() {
         let Some(dt) = base() else { return };
         let c = Arc::new(Content::from_dt(&dt));
-        let (start, acts) = played_by_original(&c, &dt).expect("a battle of the biggest map ends");
+        let (start, acts, outcome) = played_by_original(&c, &dt).expect("a battle of the biggest map ends");
         let result = {
-            let rows = decisions(&fetched(&start, &acts, BattleOutcome { winner: razdor_wire::analytics::Side::Player, turns: 0, player_losses: 0, foe_losses: 0 }), c.clone(), budget(NODES));
+            let rows = decisions(&fetched(&start, &acts, outcome), c.clone(), budget(NODES));
             assert!(rows.is_ok(), "{rows:?}");
             rows.unwrap()
         };
@@ -405,6 +413,34 @@ mod tests {
         for row in of_original {
             assert_eq!(row["agree_original"], json!(true), "{row}");
         }
+    }
+
+    /// A battle fought in the vanilla formation, analysed on wide content: the record's formation
+    /// is applied (its rows say 4 columns), not the install's.
+    #[test]
+    fn a_vanilla_record_on_wide_content_gets_its_formation_and_rows() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let vanilla = Arc::new(c.with_formation(Formation::VANILLA));
+        let wide = Arc::new(c.with_formation(Formation::WIDE));
+        let (start, acts, result) = played(&vanilla, &dt).expect("a battle of the biggest map ends");
+        assert_eq!(start.formation_cols, Some(4), "the vanilla battle records its formation");
+        let rows = decisions(&fetched(&start, &acts, result), wide, budget(NODES)).expect("the battle analyses under its formation");
+        assert!(!rows.is_empty());
+        for row in &rows {
+            assert_eq!(row["formation_cols"], json!(4), "{row}");
+            assert_eq!(row["experiments_applied"], json!(true), "{row}");
+        }
+    }
+
+    /// A record whose uploaded result is not the one its replay ends with is not analysed.
+    #[test]
+    fn a_record_with_a_tampered_result_is_an_error() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let (start, acts, result) = played(&c, &dt).expect("a battle of the biggest map ends");
+        let claimed = BattleOutcome { turns: result.turns + 1, ..result };
+        assert_eq!(decisions(&fetched(&start, &acts, claimed), c, budget(NODES)), Err("the replay does not end with the uploaded result".into()));
     }
 
     #[test]

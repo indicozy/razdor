@@ -243,6 +243,20 @@ plan while a damaging strike was open, of which a kill), and the decisions.
   all five the original's own retreats (§8); idle with a damaging strike 26 (54), of which a
   kill 14 (17); 1809 decisions (1861). Same battle set, 88 battles.
 
+- **The lab** (`src/rules/battle/max_ai/lab.rs`, `src/bin/razdor-maxlab.rs`, analysis only, 2026-12-01):
+  `fallback` replays a record with «Максимум» on the enemy side with its recorded moves and, at each
+  one, runs the search at a node budget (the choice, the original's, the Campaign fallback, the
+  search's value before it); `h2h` plays each start to its end with `orig` or `max:N` on either side
+  (one game per orientation). Both are deterministic (node limits at the game's depth, one thread).
+  `tools/stats/maxlab_summary.py` pairs the games (McNemar, worth deltas, per map and install).
+  Candidates (lab only, off by default; `max:N` takes `:lost` and/or `:human`): `lost` plays, on a lost
+  position under Campaign stakes, the root move with the best exact depth-1 rollout (ties: the original's
+  order) instead of the original's choice (`MaxBudget::lost_play`); `human` makes the rollouts' heal target
+  the ally with the lowest HP share and the curse target the enemy with the most tactical value per HP
+  left, where the original AI heals or curses, the pass unchanged (`max_ai/human.rs`,
+  `MaxBudget::rollout`; the rules are derived on half of the installs and checked on the other half with
+  `tools/stats/max_human_rules.py`). `razdor-maxlab choices` dumps the heal, curse and pass decisions.
+
 ## 8. «Максимум» (Razdor extra, main only)
 
 The owner's request: a third battle AI strength, as strong as possible, for the computer's
