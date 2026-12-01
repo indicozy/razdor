@@ -31,6 +31,7 @@ mod inspector;
 mod story_ws;
 mod forms;
 mod story_forms;
+mod story_dialogs;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -211,6 +212,7 @@ pub struct StudioScreen {
     selected: Option<usize>,
     /// The Story's selected trigger (its id, `t:<name>`), shown by the Story's tabs.
     selected_trigger: Option<String>,
+    selected_dialog: Option<String>,
     /// The output log: one line per action and its result.
     log: Vec<String>,
     /// The package's name: its folder's name.
@@ -303,6 +305,7 @@ impl StudioScreen {
             settings: settings::Window::default(),
             selected: None,
             selected_trigger: None,
+            selected_dialog: None,
             log,
             name,
             maps: MapView::default(),
@@ -377,6 +380,7 @@ impl StudioScreen {
                     });
                 }
                 Some(("trigger", v)) => self.selected_trigger = Some(razdor::studio::story_graph::trigger_id(v)),
+                Some(("dialog", v)) => self.selected_dialog = Some(v.to_string()),
                 _ => return Err(format!("unknown studio option {opt}")),
             }
         }
@@ -740,6 +744,7 @@ impl StudioScreen {
             pkg: pkg.clone(),
             selected: &mut self.selected,
             selected_trigger: &mut self.selected_trigger,
+            selected_dialog: &mut self.selected_dialog,
             log: &mut self.log,
             map_problems: &problems,
             maps: &mut self.maps,
@@ -1466,6 +1471,7 @@ struct Viewer<'a> {
     pkg: Option<Arc<Package>>,
     selected: &'a mut Option<usize>,
     selected_trigger: &'a mut Option<String>,
+    selected_dialog: &'a mut Option<String>,
     log: &'a mut Vec<String>,
     /// The diagnostics of the failed compile (the Problems tab lists them after the checks').
     map_problems: &'a [Diagnostic],

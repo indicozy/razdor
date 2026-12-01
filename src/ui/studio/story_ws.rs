@@ -112,15 +112,9 @@ impl super::Viewer<'_> {
         }
     }
 
-    /// The map's dialogs, read only.
+    /// The dialogs tab: the editor and preview live in story_dialogs.rs.
     pub(super) fn story_dialogs(&mut self, ui: &mut Ui) {
-        let Some(story) = self.story() else {
-            kit::note(ui, tr("Open a map to see its dialogs."));
-            return;
-        };
-        for node in story.nodes.iter().filter(|n| n.kind == Kind::Dialog) {
-            ui.label(&node.name);
-        }
+        egui::ScrollArea::vertical().id_salt("studio-story-dialogs").auto_shrink([false, false]).show(ui, |ui| self.story_dialog_panel(ui));
     }
 
     /// The map's variables, read only.
