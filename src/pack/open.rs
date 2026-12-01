@@ -219,4 +219,109 @@ mod tests {
         assert_ne!(a.clone().with_run(5).story.seed, a.story.seed, "another run seed, another seed");
     }
 
+    /// Plays `days` days of a package game on the real content: the hero fights whoever comes,
+    /// answers yes to every question and takes the first choice of every story dialog. Returns the
+    /// days played, the battles fought and whether the clock stopped short of the end (a softlock).
+    fn play_package_days(g: &mut Game, days: u64) -> (u64, usize, bool) {
+        use crate::rules::ai::real_maps::fight_it_out;
+        use crate::rules::battle::Outcome;
+        use crate::rules::clock::MINUTES_PER_DAY;
+        use crate::rules::game::Event;
+        let start = g.clock.total_minutes();
+        let end = start + (days * MINUTES_PER_DAY) as f64;
+        let (mut battles, mut calls, mut lost) = (0usize, 0u32, false);
+        while g.clock.total_minutes() < end && calls < 200_000 {
+            calls += 1;
+            if g.pending_question().is_some() {
+                g.answer_question(true);
+                continue;
+            }
+            if g.foe.is_some() {
+                battles += 1;
+                if fight_it_out(g) == Outcome::Defeat {
+                    lost = true;
+                    g.world.armies.iter_mut().for_each(|a| a.ignore_until = f64::MAX);
+                }
+                continue;
+            }
+            if lost {
+                g.world.armies.iter_mut().for_each(|a| a.ignore_until = f64::MAX);
+            }
+            for e in g.drain_events() {
+                if let Event::Package(d) = e {
+                    let choice = d.choices.first().cloned();
+                    g.answer_story_dialog(&d.id, choice.as_deref());
+                }
+            }
+            g.wait(4);
+        }
+        let played = ((g.clock.total_minutes() - start) / MINUTES_PER_DAY as f64) as u64;
+        (played, battles, g.clock.total_minutes() < end)
+    }
+
+    /// Every package in `examples/packs` opens as a game on the real install and plays 30 days.
+    /// Prints the check report and one line per package. Asserts no panic and that hello-story
+    /// opens and plays 30 days; pepelnaya-marka may fail on the features cut this round (its
+    /// failures are findings). Skipped without `RAZDOR_DT_DIR`.
+    #[test]
+    #[ignore]
+    fn every_example_package_opens_and_plays_thirty_days() {
+        use crate::dt::install::ENV_VAR;
+        use crate::pack::diag::Severity;
+        use crate::rules::content::{Content, HeroClass};
+        use crate::rules::game::Game;
+        use std::collections::BTreeMap;
+        use std::panic::AssertUnwindSafe;
+        use std::sync::Arc;
+        let Some(dir) = std::env::var_os(ENV_VAR) else { return };
+        let dt = DtInstall::load(Path::new(&dir)).unwrap();
+        let base = Arc::new(Content::from_dt(&dt));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packs");
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(&root).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect();
+        folders.sort();
+        let mut any_panic = false;
+        let mut hello_plays = false;
+        for folder in &folders {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let files = match Files::from_dir(folder) {
+                Ok(f) => f,
+                Err(e) => {
+                    println!("PACKAGE {name}: cannot read: {e}");
+                    continue;
+                }
+            };
+            let (package, _) = Package::parse(files);
+            let report = check(&package);
+            println!("--- check {name}\n{}", report.to_text());
+            let mut codes: BTreeMap<String, usize> = BTreeMap::new();
+            for d in report.diagnostics.iter().filter(|d| d.severity == Severity::Error) {
+                *codes.entry(d.code.clone().unwrap_or_else(|| "-".into())).or_default() += 1;
+            }
+            let run = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(u64, usize, bool, usize), String> {
+                let opened = open(folder, None, lang(), &dt)?;
+                let content = Arc::new(base.with_package(opened.units.clone(), opened.items.clone()));
+                let mut g = Game::from_scenario(content, &opened.scenario, HeroClass::Knight);
+                opened.start(&mut g);
+                let (days, battles, stalled) = play_package_days(&mut g, 30);
+                Ok((days, battles, stalled, g.triggers.fired.len()))
+            }));
+            let panicked = run.is_err();
+            any_panic |= panicked;
+            let line = match &run {
+                Ok(Ok((days, battles, stalled, fired))) => format!(
+                    "opened yes, days played {days}{}, battles {battles}, triggers fired {fired}",
+                    if *stalled { " (STALLED)" } else { "" }
+                ),
+                Ok(Err(e)) => format!("opened no: {}", e.replace('\n', " | ")),
+                Err(_) => "opened no: panicked".to_string(),
+            };
+            if name == "hello-story" {
+                hello_plays = matches!(&run, Ok(Ok((days, _, stalled, _))) if *days == 30 && !*stalled);
+            }
+            println!("PACKAGE {name}: check errors {codes:?} | {line} | panicked {panicked}");
+        }
+        assert!(!any_panic, "a package panicked (see the PACKAGE lines)");
+        assert!(hello_plays, "hello-story opens and plays 30 days");
+    }
+
 }
