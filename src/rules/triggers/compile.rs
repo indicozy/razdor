@@ -452,7 +452,7 @@ impl Builder<'_> {
 
 /// A moment as the trace writes it: the event, with the names the story gives its armies and
 /// buildings.
-fn moment_name(story: &Story, when: &When) -> String {
+pub(super) fn moment_name(story: &Story, when: &When) -> String {
     let army = |id: &ArmyId| story.army_names.get(id).cloned().unwrap_or_else(|| format!("#{id}"));
     let building = |id: &u16| story.building_names.get(id).cloned().unwrap_or_else(|| format!("#{id}"));
     match when {
@@ -485,7 +485,7 @@ fn moment_name(story: &Story, when: &When) -> String {
 /// Whether trigger moment `on` is raised `raised`: a cell inside an area, else the same moment.
 // Kept for S3-D (trigger matching, variables and spells), not called yet.
 #[allow(dead_code)]
-fn matches(on: &When, raised: &When) -> bool {
+pub(super) fn matches(on: &When, raised: &When) -> bool {
     match (on, raised) {
         (When::HeroEnters(p), When::HeroEnters(Place::Cell(x, y))) => place_has(p, *x, *y),
         (When::ArmyArrives { army, at, building }, When::ArmyArrives { army: raised, at: cell, building: raised_building }) => {
@@ -497,7 +497,7 @@ fn matches(on: &When, raised: &When) -> bool {
 
 // Kept for S3-D (trigger matching, variables and spells), not called yet.
 #[allow(dead_code)]
-fn place_has(p: &Place, x: i32, y: i32) -> bool {
+pub(super) fn place_has(p: &Place, x: i32, y: i32) -> bool {
     match *p {
         Place::Cell(a, b) => a == x && b == y,
         Place::Area(a, b, w, h) => x >= a && x < a + w && y >= b && y < b + h,
@@ -506,7 +506,7 @@ fn place_has(p: &Place, x: i32, y: i32) -> bool {
 
 // Kept for S3-D (trigger matching, variables and spells), not called yet.
 #[allow(dead_code)]
-fn compare(v: i64, cmp: Cmp, n: i64) -> bool {
+pub(super) fn compare(v: i64, cmp: Cmp, n: i64) -> bool {
     match cmp {
         Cmp::Eq => v == n,
         Cmp::Ne => v != n,
@@ -519,7 +519,7 @@ fn compare(v: i64, cmp: Cmp, n: i64) -> bool {
 
 // Kept for S3-D (trigger matching, variables and spells), not called yet.
 #[allow(dead_code)]
-fn set_spell(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], spell: u32, until: u64, now: u64) {
+pub(super) fn set_spell(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], spell: u32, until: u64, now: u64) {
     if let Some(s) = slots.iter_mut().flatten().find(|s| s.spell == spell) {
         s.until = until;
         return;
@@ -531,11 +531,11 @@ fn set_spell(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], spell: u32, until: u6
 
 // Kept for S3-D (trigger matching, variables and spells), not called yet.
 #[allow(dead_code)]
-fn has_spell(slots: &[Option<SpellSlot>; SPELL_SLOTS], spell: u32, now: u64) -> bool {
+pub(super) fn has_spell(slots: &[Option<SpellSlot>; SPELL_SLOTS], spell: u32, now: u64) -> bool {
     slots.iter().flatten().any(|s| s.spell == spell && s.until > now)
 }
 
-fn entity_holder(e: Entity) -> DtHolder {
+pub(super) fn entity_holder(e: Entity) -> DtHolder {
     match e {
         Entity::Army(a) => DtHolder::Army(a),
         Entity::Building(b) => DtHolder::Building(b),

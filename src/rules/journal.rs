@@ -36,6 +36,9 @@ pub enum EntryKind {
 pub struct Entry {
     pub kind: EntryKind,
     pub event: EventId,
+    /// A package's quest or dialog by its story id; `None` for the original's events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story: Option<String>,
     /// The campaign map it came from (0: the first one played).
     pub chapter: u32,
     /// In-game minutes when it happened ([`Clock::at_minutes`]).
@@ -67,11 +70,24 @@ impl History {
     /// Adds an entry of the current chapter. The same event reported twice in the same
     /// minute with the same text is kept once.
     pub fn record(&mut self, kind: EntryKind, event: EventId, minutes: u64, title: &str, text: &str) {
-        let e = Entry { kind, event, chapter: self.chapter, minutes, title: title.to_string(), text: text.to_string() };
-        if self.entries.iter().rev().take_while(|x| x.minutes == minutes).any(|x| *x == e) {
+        let e = Entry { kind, event, story: None, chapter: self.chapter, minutes, title: title.to_string(), text: text.to_string() };
+        self.push(e);
+    }
+
+    fn push(&mut self, e: Entry) {
+        if self.entries.iter().rev().take_while(|x| x.minutes == e.minutes).any(|x| *x == e) {
             return;
         }
         self.entries.push(e);
+    }
+
+    /// A package's dialog message, by its story id. An empty text adds nothing. A dialog shown
+    /// twice in the same minute is kept once.
+    pub fn story_message(&mut self, id: &str, minutes: u64, title: &str, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.push(Entry { kind: EntryKind::Message, event: 0, story: Some(id.to_string()), chapter: self.chapter, minutes, title: title.to_string(), text: text.to_string() });
     }
 
     /// Whether the quest's latest entry of this chapter is its completion: a closing event that
@@ -81,7 +97,7 @@ impl History {
         self.entries
             .iter()
             .rev()
-            .find(|e| e.chapter == self.chapter && e.event == quest && matches!(e.kind, EntryKind::Quest | EntryKind::Completed))
+            .find(|e| e.story.is_none() && e.chapter == self.chapter && e.event == quest && matches!(e.kind, EntryKind::Quest | EntryKind::Completed))
             .is_some_and(|e| e.kind == EntryKind::Completed)
     }
 
@@ -92,7 +108,7 @@ impl History {
 
     /// The latest entry of `kind` for event `id` of the current chapter.
     pub fn find(&self, kind: EntryKind, id: EventId) -> Option<&Entry> {
-        self.newest(kind).find(|e| e.event == id && e.chapter == self.chapter)
+        self.newest(kind).find(|e| e.story.is_none() && e.event == id && e.chapter == self.chapter)
     }
 
     /// The next campaign map begins.
