@@ -66,6 +66,39 @@ const redirectTo = redirect !== undefined ? (lang === "en" ? `${B}en/${redirect}
     </main>
     <Footer lang={lang} />
     <ThornyPopup lang={lang} />
+    <script>
+      // Counts clicks on the Thorny Times (Steam) links: one anonymous beacon per click, no id, no cookies.
+      // The link still opens Steam itself; nothing here prevents or delays it. Without sendBeacon, nothing is sent.
+      (() => {
+        const ENDPOINT = "https://razdor.indicozy.dev/api/v1/out";
+        const KEY = "razdor-out-thorny-times";
+        const send = (source) => {
+          if (typeof navigator.sendBeacon !== "function") return;
+          let first = false;
+          try {
+            if (!localStorage.getItem(KEY)) {
+              localStorage.setItem(KEY, "1");
+              first = true;
+            }
+          } catch {
+            first = false;
+          }
+          const body = { link: "thorny-times", from: source, first };
+          try {
+            navigator.sendBeacon(ENDPOINT, new Blob([JSON.stringify(body)], { type: "text/plain" }));
+          } catch {
+            // A failed beacon changes nothing for the visitor.
+          }
+        };
+        const onOut = (event) => {
+          if (event.type === "auxclick" && event.button !== 1) return;
+          const a = event.target instanceof Element ? event.target.closest("a[data-out]") : null;
+          if (a instanceof HTMLAnchorElement) send(a.dataset.out);
+        };
+        document.addEventListener("click", onOut);
+        document.addEventListener("auxclick", onOut);
+      })();
+    </script>
     <script define:vars={{ releases }}>
       // Download buttons: the link goes to the latest release; the caption shows the visitor's platform
       // and its file size (JS only; without it the buttons link to the download page).

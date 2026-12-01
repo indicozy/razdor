@@ -5,8 +5,8 @@ sidebar:
 ---
 
 This page says what Razdor sends to the server, why, and how long it is kept. The game works fully
-without the server. Nothing is sent until you answer "Yes" in the window "Help Razdor?". The one
-exception is the daily ping (see below).
+without the server. Nothing is sent until you answer "Yes" in the window "Help Razdor?". There are two
+exceptions: the daily ping and clicks on Thorny Times (see below).
 
 ## What is sent
 
@@ -43,6 +43,19 @@ The server does not keep your IP address. It finds the country for the address o
   short profile of the five slowest parts of a frame.
 
 **Never sent:** the names of heroes and saves, chat, typed text, and anything outside the game.
+
+## A click on the Thorny Times picture
+
+A click on the Thorny Times picture in the main menu sends one anonymous note to the server. No consent is needed.
+
+The note holds four things:
+
+- which link was opened
+- where it was clicked: on a computer, or on a phone held upright or sideways
+- whether it is the first click on this device
+- the day
+
+The note has no ID, so "Delete my data" does not touch it. The server does not keep your address. It keeps only the daily total of clicks. The Razdor website counts its Thorny Times clicks the same way.
 
 ## Why
 
