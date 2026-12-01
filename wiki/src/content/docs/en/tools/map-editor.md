@@ -7,7 +7,7 @@ sidebar:
 
 Razdor Studio ("Editor" in the main menu) edits Razdor packages: folders in the `.rzpack` format that hold maps, texts and other data. The Studio shows a package map, lets you paint terrain and place objects, buildings, armies and points, and saves your changes into the package files.
 
-The Studio is part of the desktop builds of Razdor (Linux, Windows, macOS). It is not on phones.
+The Studio is in the desktop builds of Razdor (Linux, Windows, macOS) and on Android. It is made for desktop screens first. On a phone, hold it sideways.
 
 ![Razdor Studio with a package map](../../../../assets/shots/studio.webp)
 
@@ -77,7 +77,7 @@ Every edit in the Story workspace undoes like a map edit.
 
 ## Play
 
-The "Play" button (`F5`) runs the package map with its story. The package's triggers and dialogs work in the game, quests go to the journal, and a save from such a game loads. When you leave the game, you come back to the Studio.
+The "Play" button (`F5`) runs the package map with its story. The package's triggers work in the game, and quests go to the journal. You cannot save such a game yet. When you leave the game, you come back to the Studio.
 
 ## Commands and search
 
@@ -108,6 +108,7 @@ razdor-pack explain T005
 * Scenario forms.
 * The battle tester.
 * Field battles with Lua rules (`start_battle`), hero and army figures (`hero_figure`, `army_figure`), `sim_victory` and Lua scripts. Triggers that use them give the `T005` error.
+* The package dialog window in the game. For now the player does not see a story's dialogs and endings.
 
 Maps imported from `.DTm` open and edit only in part: data the package format does not know yet is kept as it is and does not change in the Studio. See [Importing .DTm maps](./import-dtm/).
 

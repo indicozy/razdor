@@ -17,8 +17,9 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
     buildings. Port the bars or accept the difference.
   - `recording::snapshot::state_hash` gave two different values for two fresh demo games in one process (probably
     HashMap order in `rules_of`). Not yet checked on `main`; the determinism tests use `ai::real_maps::fingerprint`.
-  - Cut this round (the package check refuses them with T005): `start_battle` (field battles), `victory_to`,
-    `travel`, `end_campaign`, `hero_figure`, `army_figure`; Lua scripts. Backlog in docs/specs/studio-editor-2026-12-01.md.
+  - Cut this round (the package check refuses them with T005): `start_battle` with Lua rules (field battles; DT
+    rules work), `victory_to`, `travel`, `end_campaign`, `hero_figure`, `army_figure` (backlog, the owner
+    2026-12-01), `sim_victory`; Lua scripts. Backlog in docs/specs/studio-editor-2026-12-01.md.
   To settle: the owner's call on the walk stop and the route bars; the rest is planned work.
 
 - **Package triggers vs the original's events (2026-12-01, Studio round S10).** Q12 of
