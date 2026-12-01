@@ -490,3 +490,48 @@ fn a_net_budget_has_its_own_key_salt() {
     assert_ne!(s.key_salt(), plain.key_salt());
     assert_ne!(r.key_salt(), s.key_salt());
 }
+
+/// The leaf's mover is the side to move (the active unit's team), and the searching side only
+/// when no unit is to act: the net is asked from the side it was trained on.
+#[test]
+fn the_leaf_is_read_from_the_side_to_move() {
+    use crate::rules::battle::max_ai::leaf_mover;
+    let mut other_to_move = 0;
+    for b in positions() {
+        let Some(i) = b.active() else { continue };
+        let mover = b.fighters[i].team;
+        assert_eq!(leaf_mover(&b, mover), mover);
+        assert_eq!(leaf_mover(&b, mover.other()), mover, "the other side searching still reads the mover");
+        other_to_move += 1;
+    }
+    assert!(other_to_move > 0, "the demo positions have a unit to act");
+}
+
+/// On a position where the searching side's opponent is to move, the net's leaf value is the
+/// negated score of the net read from the mover's features (and rollout numbers, when given).
+/// Needs `RAZDOR_VALUE_NET` (a `.vnet` file), as the other net tests do.
+#[test]
+#[ignore = "needs RAZDOR_VALUE_NET (a .vnet file)"]
+fn the_net_leaf_is_the_negated_score_from_the_movers_view() {
+    use crate::rules::battle::max_ai::{net_leaf_value, net_score};
+    let path = std::env::var("RAZDOR_VALUE_NET").expect("RAZDOR_VALUE_NET");
+    let net: &'static super::net::Net = Box::leak(Box::new(super::net::Net::load(std::path::Path::new(&path)).expect("a net")));
+    let rolled = Some([120, 3000, 2500, 7]);
+    let mut checked = 0;
+    for b in positions() {
+        let Some(i) = b.active() else { continue };
+        let mover = b.fighters[i].team;
+        let searching = mover.other();
+        for roll in [None, rolled] {
+            let (z, m) = net.eval(&b.max_feature_vec(mover), roll);
+            let total = b.max_worth(searching) + b.max_worth(mover);
+            let expected = -net_score(z, m, total);
+            assert_eq!(net_leaf_value(net, &b, searching, roll), expected);
+        }
+        let (z, m) = net.eval(&b.max_feature_vec(mover), None);
+        let total = b.max_worth(mover) + b.max_worth(searching);
+        assert_eq!(net_leaf_value(net, &b, mover, None), net_score(z, m, total), "the mover's own view is not negated");
+        checked += 1;
+    }
+    assert!(checked > 0);
+}

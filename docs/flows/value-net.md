@@ -162,6 +162,8 @@ by part then index: the key, the install, the set, the battle, the kinds it was 
 occurrences, the step, the round, whose side is to move, the units, the split, `mm_eval`).
 About 9.8 KB a position. The datasets stay in the lab folder, never in git.
 
+Perspective: the leaf asks the net from the side to move (its features and rollout numbers, as trained); the score is negated for the searching side when the other side is to move, and the table keeps the searching side's value.
+
 ## Reading it
 
 `tools/value-net/dataset.py` (numpy; the lab's venv): the `Dataset` class memory-maps a

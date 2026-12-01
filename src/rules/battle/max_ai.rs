@@ -1089,11 +1089,26 @@ impl<'t> Prefetch<'t> {
     }
 }
 
-/// A leaf's full rollout (no `short_rollouts`): the rest of the battle by the original's AI
-/// on both sides, scored for `side`; with `tables` (and `key`, the start's key there), cached
-/// under the key of its start and of its first positions, and cut short by a position found
-/// there. `None` when `stop` says so (asked every [`CLOCK_EVERY`] steps). `roll` is the buffer
-/// it plays in.
+/// The team whose view the value net reads at a leaf: the side to move (the team of the unit to
+/// act), as the net was trained; the searching side when no unit is to act.
+fn leaf_mover(b: &Battle, searching: Team) -> Team {
+    b.active().map_or(searching, |i| b.fighters[i].team)
+}
+
+/// The value net's leaf score for `searching`. The net reads the position from the side to
+/// move's view (its features and, with `rolled`, its rollout numbers), so its score is negated
+/// when the other side is to move: score(searching) = -score(mover).
+fn net_leaf_value(net: &value::net::Net, b: &Battle, searching: Team, rolled: Option<[i64; 4]>) -> i64 {
+    let mover = leaf_mover(b, searching);
+    let (mut z, mut m) = net.eval(&b.max_feature_vec(mover), rolled);
+    if mover != searching {
+        z = -z;
+        m = -m;
+    }
+    let total = b.max_worth(searching) + b.max_worth(searching.other());
+    net_score(z, m, total)
+}
+
 /// The value net's leaf score on the search's scale: a win or a loss only when the net's win
 /// logit is past [`NET_CONFIDENT`]; the margin (the net's share of the worth left, clipped to
 /// ±1) is worth, times the worth both sides have left (the scale of [`Battle::max_eval`]).
@@ -1108,6 +1123,11 @@ fn net_score(z: i64, m: i64, total: i64) -> i64 {
     verdict + m.clamp(-NET_ONE, NET_ONE) * total / NET_ONE
 }
 
+/// A leaf's full rollout (no `short_rollouts`): the rest of the battle by the original's AI
+/// on both sides, scored for `side`; with `tables` (and `key`, the start's key there), cached
+/// under the key of its start and of its first positions, and cut short by a position found
+/// there. `None` when `stop` says so (asked every [`CLOCK_EVERY`] steps). `roll` is the buffer
+/// it plays in.
 fn rollout(tables: Option<&MaxTables>, side: Team, b: &Battle, key: StateKey, roll: &mut Option<Battle>, model: (StateKey, bool, bool), stop: &mut dyn FnMut() -> bool) -> Option<i64> {
     // `model`: the table key salt, the player model's switch (`MaxBudget::player_model`) and the
     // human rollout policy's (`MaxBudget::rollout`).
@@ -1596,8 +1616,9 @@ impl<'a> Search<'a> {
                 return v;
             }
         }
+        let mover = leaf_mover(b, self.side);
         let rolled = if self.correct {
-            match self.roll_numbers(b) {
+            match self.roll_numbers(b, mover) {
                 Some(r) => Some(r),
                 None => {
                     self.aborted = true;
@@ -1607,9 +1628,7 @@ impl<'a> Search<'a> {
         } else {
             None
         };
-        let (z, m) = net.eval(&b.max_feature_vec(self.side), rolled);
-        let total = b.max_worth(self.side) + b.max_worth(self.side.other());
-        let v = net_score(z, m, total);
+        let v = net_leaf_value(net, b, self.side, rolled);
         if let (Some(t), Some(k)) = (self.tables, key) {
             t.rollout_add(k, v);
         }
@@ -1619,8 +1638,8 @@ impl<'a> Search<'a> {
     /// The rollout's four numbers as the net reads them: the rollout's score to its end (the
     /// training labels' `rollout_from`), the own and the other worth left, the steps played.
     /// Plain moves and no table: the net's label is the plain rollout. `None` when the clock
-    /// stops it.
-    fn roll_numbers(&mut self, b: &Battle) -> Option<[i64; 4]> {
+    /// stops it. `view` is the side to move at the leaf (the side the net was trained from).
+    fn roll_numbers(&mut self, b: &Battle, view: Team) -> Option<[i64; 4]> {
         let mut r = copy_into(self.roll.take(), b);
         let mut steps: i64 = 0;
         let mut stopped = false;
@@ -1632,10 +1651,10 @@ impl<'a> Search<'a> {
                 stopped = true;
                 break;
             }
-            r.rollout_step(self.side, self.model, self.human);
+            r.rollout_step(view, self.model, self.human);
             steps += 1;
         }
-        let out = [r.max_eval(self.side), r.max_worth(self.side), r.max_worth(self.side.other()), steps];
+        let out = [r.max_eval(view), r.max_worth(view), r.max_worth(view.other()), steps];
         self.roll = Some(r);
         (!stopped).then_some(out)
     }
