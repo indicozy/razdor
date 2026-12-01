@@ -73,6 +73,10 @@ inference in pure Rust (bit-identical to the Python reference on 200/200 positio
   S32 43 vs 4 (p 3e-9; halves 23:1, 20:3), S64 45 vs 10 (p 2e-6; halves 25:5, 20:5): the static nets are clearly
   weaker. R 13 vs 14 (p 1; halves 6:8, 7:6): a tie. The value net does not beat the algorithmic Max: DoD not met by
   this route. Data: lab `data/m2-v1/` (run.sh, summary.py, summary.md).
+- Mining (`razdor-maxlab diverge`): in the 14 starts R won both games and the 13 that Max won both, the first
+  differing move is almost always a round-1 target choice among full-HP units (whom to curse, bless or shoot): near-ties
+  the net breaks differently, which then decide the deterministic battle either way. No systematic error to turn into
+  an algorithm rule. The route is closed (owner, 2026-12-01: mine, then stop); candidate A remains the strongest Max.
 
 ## 5. Simulator profile (value-net/SIMSPEED.md)
 
