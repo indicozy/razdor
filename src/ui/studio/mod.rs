@@ -86,6 +86,8 @@ pub enum Action {
     None,
     /// Back to the main menu.
     Exit,
+    /// Play the package's saved files from `folder`, starting on `map`; the game returns to the studio.
+    Play { folder: PathBuf, map: String },
 }
 
 /// One dock tab. Godot 4's docks, after the studio's design. Saved layouts name a tab by its variant
@@ -713,8 +715,12 @@ impl StudioScreen {
             self.drawer = Drawer::Problems;
         }
         self.errors_seen = errors;
-        if self.top_bar(ctx, prefs) {
+        let (exit, play) = self.top_bar(ctx, prefs);
+        if exit {
             action = self.leave();
+        }
+        if play {
+            action = self.play();
         }
         self.status_bar(ctx);
         let style = Style::from_egui(ctx.style().as_ref());
@@ -841,9 +847,11 @@ impl StudioScreen {
 
     /// The top bar: the workspace switcher, Save, Undo, Redo, Проверка, Играть, and on the right Exit,
     /// Settings, the Package menu and the command field. Returns whether Exit was clicked.
-    fn top_bar(&mut self, ctx: &egui::Context, prefs: &StudioPrefs) -> bool {
+    /// The top bar's buttons: (Exit clicked, Play clicked).
+    fn top_bar(&mut self, ctx: &egui::Context, prefs: &StudioPrefs) -> (bool, bool) {
         let keys = &prefs.keys;
         let mut exit = false;
+        let mut play = false;
         egui::TopBottomPanel::top("studio_top").exact_height(theme::TOP_H).frame(chrome_frame(8, 4)).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(RichText::new(self.name.as_str()).strong());
@@ -871,6 +879,9 @@ impl StudioScreen {
                 if cmd_button(ui, "check", keys, true, false, "").clicked() {
                     self.check();
                 }
+                if cmd_button(ui, "play", keys, self.maps.map.is_some(), false, "").clicked() {
+                    play = true;
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if cmd_button(ui, "exit", keys, true, false, "").clicked() {
                         exit = true;
@@ -895,7 +906,19 @@ impl StudioScreen {
                 });
             });
         });
-        exit
+        (exit, play)
+    }
+
+    /// Starts the shown map as a game (the App opens it and comes back here after it).
+    fn play(&mut self) -> Action {
+        let Some(map) = self.maps.map.clone() else {
+            self.log.push(tr("Pick a map to play first").to_string());
+            return Action::None;
+        };
+        if self.ws.any_dirty() {
+            self.log.push(tr("Playing the saved files; unsaved edits are not in the game.").to_string());
+        }
+        Action::Play { folder: self.ws.root.clone(), map }
     }
 
     /// The status bar: the cell under the pointer and the Map tool's hint, and the save state.
@@ -967,6 +990,7 @@ impl StudioScreen {
             "undo" => self.undo(),
             "redo" => self.redo(),
             "check" => self.check(),
+            "play" => return Some(self.play()),
             "drawer" => self.drawer_open = !self.drawer_open,
             "cancel" => {
                 self.canvas.drop_gesture();
@@ -1795,6 +1819,14 @@ fn lang() -> &'static str {
         "ru"
     } else {
         "en"
+    }
+}
+
+impl StudioScreen {
+    /// A line for the studio's log (the Output tab), opening the drawer: the App's «Играть» uses it.
+    pub fn report(&mut self, line: String) {
+        self.log.push(line);
+        self.drawer_open = true;
     }
 }
 

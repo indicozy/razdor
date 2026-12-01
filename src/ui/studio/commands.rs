@@ -61,6 +61,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("undo", n_("Undo"), ic::ARROW_COUNTER_CLOCKWISE, "Ctrl+Z"),
     Command { id: "redo", name: n_("Redo"), also: "Ctrl+Y", ..cmd("", "", ic::ARROW_CLOCKWISE, "Ctrl+Shift+Z") },
     cmd("check", n_("Check"), ic::SHIELD_CHECK, "F7"),
+    cmd("play", n_("Play"), ic::PLAY, "F5"),
     cmd("palette", n_("Command palette"), ic::MAGNIFYING_GLASS, "Ctrl+Shift+P"),
     cmd("ws-map", n_("Map workspace"), ic::MAP_TRIFOLD, "Alt+1"),
     cmd("ws-story", n_("Story workspace"), ic::BOOK_OPEN, "Alt+2"),

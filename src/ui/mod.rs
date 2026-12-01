@@ -434,6 +434,10 @@ pub struct App {
     studio_start: Option<Box<studio::start::StartPage>>,
     /// The game is a test play of the editor's map: leaving it returns to the editor.
     test_play: bool,
+    /// The package folder the game was started from with the studio's «Играть»: leaving the
+    /// game returns to the studio on it (Studio round S9).
+    #[cfg(feature = "studio")]
+    studio_return: Option<std::path::PathBuf>,
     /// The F1 key list is open over the screen.
     help: bool,
     /// The key list was opened this frame by a button (`ExitChoice::Keys`): the press that
@@ -562,6 +566,8 @@ impl App {
             #[cfg(feature = "studio")]
             studio_start: None,
             test_play: false,
+            #[cfg(feature = "studio")]
+            studio_return: None,
             help: false,
             help_fresh: false,
             custom: None,
@@ -822,7 +828,50 @@ impl App {
                 self.studio = None;
                 self.screen = Screen::MainMenu;
             }
+            studio::Action::Play { folder, map } => self.play_package(&folder, &map),
         }
+    }
+
+    /// The studio's «Играть»: the package's map `map` opened as a game with its story, on the
+    /// install's content plus the package's units and items. What stops it (no install, a package
+    /// that does not check or compile, units or items the content lacks) goes to the studio's log.
+    #[cfg(feature = "studio")]
+    fn play_package(&mut self, folder: &std::path::Path, map: &str) {
+        let report = |app: &mut App, line: String| {
+            if let Some(s) = app.studio.as_mut() {
+                s.report(line);
+            }
+        };
+        let Some(dt) = self.assets.dt.as_ref() else {
+            report(self, tr("Playing needs the game's install (RAZDOR_DT_DIR).").to_string());
+            return;
+        };
+        let opened = match razdor::pack::open::open(folder, Some(map), razdor::pack::open::lang(), &dt.install) {
+            Ok(o) => o,
+            Err(e) => {
+                report(self, e);
+                return;
+            }
+        };
+        let base = self.dt_content.clone().unwrap_or_else(|| self.demo.clone());
+        let content = Arc::new(base.with_package(opened.units.clone(), opened.items.clone()));
+        // Razdor's crash guard, as a save's restore has it: units or items the content lacks.
+        let lacking = razdor::rules::map_refs::unknown(&opened.scenario, &content);
+        if !lacking.is_empty() {
+            report(self, razdor::trf!("The map uses units or items the game lacks: {ids}", ids = lacking.text()));
+            return;
+        }
+        let mut game = Game::from_scenario(content, &opened.scenario, razdor::rules::content::HeroClass::Knight);
+        opened.start(&mut game);
+        self.dialogs.clear();
+        self.message = Some(tr("Playing from Razdor Studio: Esc > Main menu returns to the studio.").to_string());
+        self.map_view.reset();
+        self.map_view.forget_map();
+        self.map_view.open_around_hero(&game);
+        razdor::diag::play(&game.clock.label(), &play_game_line(&game, "studio play"));
+        self.game = Some(game);
+        self.studio_return = Some(folder.to_path_buf());
+        self.screen = Screen::WorldMap;
     }
 
     /// The content custom battles are fought with: the install's, else the demo's.
@@ -2358,6 +2407,16 @@ impl App {
         }
         if let Some(path) = self.pending_load.take() {
             self.load(&path);
+            return;
+        }
+        // Leaving a game started from the studio's «Играть» returns to the studio (Studio round S9).
+        #[cfg(feature = "studio")]
+        if self.studio_return.is_some() && matches!(next, Some(Screen::MainMenu | Screen::ScenarioSelect)) {
+            self.studio_return = None;
+            self.game = None;
+            self.dialogs.clear();
+            self.message = None;
+            self.screen = if self.studio.is_some() { Screen::Studio } else { Screen::MainMenu };
             return;
         }
         // Leaving a test play (main menu, or "new game" on an end screen) returns to the editor.
