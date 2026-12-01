@@ -2,8 +2,8 @@
 //! `Step`), saved, re-read in a fresh Workspace and checked for no new errors, then undone and
 //! compared byte by byte with the pack as copied.
 //!
-//! Actions with no UI caller yet (new dialog, move/drop choice, wire, drop trigger, trigger key)
-//! are model-only and not covered here.
+//! Actions with no UI caller yet (new dialog, move choice, set choice key, wire choice and trigger)
+//! are tested at the model level and marked so.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use super::doc::DocEdit;
 use super::story::{self, Row, Section, Step};
 use super::templates::TEMPLATES;
+use super::vars;
 use super::Workspace;
 use crate::pack::load::Package;
 use toml_edit::Value;
@@ -242,5 +243,125 @@ fn map_pick_area_sets_hero_enters_at() {
     let (id, file) = trigger_on(&pkg, "camp");
     c.apply_edits(&file, vec![story::set_when(&id, &at_row(story::area_value((2, 2), (6, 5))))]);
     c.saved_clean();
+    c.undo_back();
+}
+
+
+/// The file of the dialog `id` (its `dialogs/<map>.toml`).
+fn dialog_file(pkg: &Package, id: &str) -> String {
+    pkg.dialogs.iter().find(|d| d.value.id == id).expect("the dialog").file.clone()
+}
+
+impl Case {
+    /// Applies the Edit steps of one UI action as one undo step, grouped by file (as the dialog
+    /// window's `apply_steps` does). The UI refuses a Create step here.
+    fn apply_grouped(&mut self, label: &str, steps: Vec<Step>) {
+        let mut files: BTreeMap<String, Vec<DocEdit>> = BTreeMap::new();
+        for step in steps {
+            match step {
+                Step::Edit(file, edits) => files.entry(file).or_default().extend(edits),
+                Step::Create(file, _) => panic!("{file}: the UI refuses a Create step here"),
+            }
+        }
+        self.ws.apply_docs(label, files.into_iter().collect()).unwrap();
+        self.steps += 1;
+    }
+}
+
+// Dialogs. `new_dialog_steps` has no UI caller yet: model-only.
+#[test]
+fn new_dialog_on_hello_story_without_dialog_file() {
+    let mut c = Case::new("hello-story", "new-dialog-hello");
+    let (pkg, _) = c.ws.read_package().unwrap();
+    let (_id, steps) = story::new_dialog_steps(&pkg, "first-light");
+    c.apply(steps);
+    c.saved_clean();
+    c.undo_back();
+}
+
+#[test]
+fn add_then_drop_choice_on_camp_red() {
+    let mut c = Case::new("pepelnaya-marka", "choice-camp-red");
+    let (pkg, _) = c.ws.read_package().unwrap();
+    let file = dialog_file(&pkg, "camp_red");
+    let (cid, steps) = story::add_choice_steps(&pkg, "camp_red").unwrap();
+    c.apply_grouped("New choice", steps);
+    c.saved_clean();
+    c.apply_edits(&file, vec![story::drop_choice("camp_red", &cid)]);
+    c.saved_clean();
+    c.undo_back();
+}
+
+#[test]
+fn set_dialog_speaker_then_clear_it() {
+    let mut c = Case::new("pepelnaya-marka", "speaker-camp-arrival");
+    let (pkg, _) = c.ws.read_package().unwrap();
+    let file = dialog_file(&pkg, "camp_arrival");
+    c.apply_edits(&file, vec![story::set_dialog_key("camp_arrival", "speaker", Some(Value::from("dt:lich")))]);
+    c.saved_clean();
+    c.apply_edits(&file, vec![story::set_dialog_key("camp_arrival", "speaker", None)]);
+    c.saved_clean();
+    c.undo_back();
+}
+
+// Model-only: move_choice and set_choice_key have no UI caller yet.
+#[test]
+fn move_choice_and_set_its_text_key() {
+    let mut c = Case::new("pepelnaya-marka", "move-choice-camp-red");
+    let (pkg, _) = c.ws.read_package().unwrap();
+    let file = dialog_file(&pkg, "camp_red");
+    c.apply_edits(&file, vec![story::move_choice("camp_red", 0, 1)]);
+    c.saved_clean();
+    c.apply_edits(&file, vec![story::set_choice_key("camp_red", "leave", "text", Value::from("camp.red.buy"))]);
+    c.saved_clean();
+    c.undo_back();
+}
+
+// Model-only: wire_choice and wire_trigger have no UI caller yet. Both return Edit steps on the
+// example packs; Step::Create only comes up for a map with no trigger file (none in the packs).
+#[test]
+fn wire_choice_and_wire_trigger_to_camp_arrival() {
+    let mut c = Case::new("pepelnaya-marka", "wire-camp");
+    let (pkg, _) = c.ws.read_package().unwrap();
+    let (trigger, _) = trigger_on(&pkg, "camp");
+    let steps = story::wire_choice(&pkg, &|f| c.ws.text_of(f).ok(), "camp", "camp_red", "leave", "camp_arrival").unwrap();
+    c.apply(steps);
+    c.saved_clean();
+    let steps = story::wire_trigger(&pkg, &|f| c.ws.text_of(f).ok(), &trigger, "camp_arrival").unwrap();
+    c.apply(steps);
+    c.saved_clean();
+    c.undo_back();
+}
+
+// Variables (story_vars.rs declare and rename).
+#[test]
+fn declare_new_variable_in_the_vars_file() {
+    let mut c = Case::new("pepelnaya-marka", "declare-var");
+    let (pkg, _) = c.ws.read_package().unwrap();
+    let taken: Vec<String> = pkg.vars.iter().map(|l| l.value.name.clone()).collect();
+    let name = story::free_name(&taken, "new_var");
+    let file = pkg.vars.first().map(|l| l.file.clone()).or_else(|| pkg.triggers.first().map(|l| l.file.clone())).expect("a vars or trigger file");
+    c.apply_edits(&file, vec![vars::declare_edit(&name)]);
+    c.saved_clean();
+    c.undo_back();
+}
+
+#[test]
+fn rename_kord_updates_every_use_in_triggers_and_dialogs() {
+    let mut c = Case::new("pepelnaya-marka", "rename-kord");
+    let (pkg, _) = c.ws.read_package().unwrap();
+    let files = vars::rename_plan(&pkg, "kord", "kord_renamed", &|f| c.ws.text_of(f).ok()).unwrap();
+    assert!(!files.is_empty(), "kord is used, so the rename changes files");
+    c.ws.set_texts("rename kord to kord_renamed", files).unwrap();
+    c.steps += 1;
+    c.saved_clean();
+
+    let mut renamed = 0;
+    for path in c.before.keys().filter(|p| p.starts_with("dialogs/") || p.starts_with("triggers/")) {
+        let text = fs::read_to_string(c.dir.join(path)).unwrap();
+        assert!(!text.contains("\"kord\""), "{path} still names the old variable");
+        renamed += text.matches("\"kord_renamed\"").count();
+    }
+    assert!(renamed >= 4, "the uses in camp and barrows are renamed, found {renamed}");
     c.undo_back();
 }
