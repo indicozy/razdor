@@ -300,6 +300,8 @@ pub struct Canvas {
     pub panel_last: PanelBody,
     /// The snapshot's hovered cell (`hover=x,y`), when no pointer is over the canvas.
     pub snap_hover: Option<(i32, i32)>,
+    /// The cell where an area pick's drag started (see `apply_pick`).
+    pub pick_anchor: Option<(i64, i64)>,
 }
 
 impl Default for Canvas {
@@ -371,6 +373,7 @@ impl Default for Canvas {
             palette_query: String::new(),
             panel_last: PanelBody::default(),
             snap_hover: None,
+            pick_anchor: None,
         }
     }
 }
@@ -522,6 +525,8 @@ impl Viewer<'_> {
         let mut tip: Option<String> = None;
         let mut eyedrop: Option<u8> = None;
         let mut cancel_placement = false;
+        // The corners of a finished map pick (one cell for a click), applied after the match.
+        let mut resolved_pick: Option<((i64, i64), (i64, i64))> = None;
 
         // The snapshot's selection (`sel=`) waits for the compiled map (its size).
         selection::apply_snapshot(self.ws, self.maps, canvas, &set, self.log);
@@ -578,9 +583,29 @@ impl Viewer<'_> {
                 });
                 let square_inside = |cell: (i64, i64), size: u32| CellRect::brush(cell.0 as i32, cell.1 as i32, size).inside(w, h);
                 let hover64 = hover.map(|(x, y)| (i64::from(x), i64::from(y)));
+                // A form's button armed a map pick: it takes the next click (or area drag) instead of the tool.
+                let pick_kind = self.pick.as_ref().map(|r| r.ask.kind);
 
                 if panning {
                     // The drag pans the view: no tool acts on it.
+                } else if let Some(kind) = pick_kind {
+                    match kind {
+                        super::story_forms::PickKind::Cell => {
+                            if resp.clicked_by(PointerButton::Primary) {
+                                resolved_pick = hover64.map(|c| (c, c));
+                            }
+                        }
+                        super::story_forms::PickKind::Area => {
+                            if resp.drag_started_by(PointerButton::Primary) {
+                                canvas.pick_anchor = press64;
+                            }
+                            if resp.drag_stopped_by(PointerButton::Primary) {
+                                resolved_pick = canvas.pick_anchor.take().zip(hover64);
+                            } else if resp.clicked_by(PointerButton::Primary) {
+                                resolved_pick = hover64.map(|c| (c, c));
+                            }
+                        }
+                    }
                 } else if canvas.paste && canvas.clip.is_some() {
                     // A paste armed with Ctrl+V or a stamp: a click puts the clip's top left corner on the cell.
                     if resp.clicked_by(PointerButton::Primary) {
@@ -930,6 +955,11 @@ impl Viewer<'_> {
                 ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(16.0), Color32::from_gray(0xb0));
                 canvas.hover = None;
                 canvas.hover_info = None;
+            }
+        }
+        if let Some(corners) = resolved_pick {
+            if let Some(req) = self.pick.take() {
+                self.apply_pick(req, corners);
             }
         }
         for (before, after, edits) in shown_objects {

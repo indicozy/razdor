@@ -101,6 +101,44 @@ impl super::Viewer<'_> {
         }
     }
 
+    /// Fills the argument a map pick was armed for, as one undo step: the trigger's `when`, or its
+    /// `index`th `if` or `then` row. `corners` are the same cell for a click, or an area's two corners.
+    pub(super) fn apply_pick(&mut self, req: story_forms::PickRequest, corners: ((i64, i64), (i64, i64))) {
+        let text = match self.ws.text_of(&req.file) {
+            Ok(text) => text,
+            Err(e) => return self.log.push(e),
+        };
+        let Some(draft) = st::trigger_draft(&text, &req.trigger) else {
+            return self.log.push(tr("The trigger's text is not readable.").to_string());
+        };
+        let value = match req.ask.kind {
+            story_forms::PickKind::Cell => st::cell_value(&[corners.0 .0, corners.0 .1]),
+            story_forms::PickKind::Area => st::area_value(corners.0, corners.1),
+        };
+        let edits = match req.ask.section {
+            st::Section::Event => {
+                let mut row = draft.when;
+                row.insert(req.ask.key.as_str(), value);
+                vec![st::set_when(&req.trigger, &row)]
+            }
+            section => {
+                let (mut rows, key) = match section {
+                    st::Section::Cond => (draft.cond, "if"),
+                    _ => (draft.then, "then"),
+                };
+                let Some(row) = req.ask.index.and_then(|i| rows.get_mut(i)) else {
+                    return self.log.push(tr("The pick lost its row.").to_string());
+                };
+                row.insert(req.ask.key.as_str(), value);
+                let present = !rows.is_empty();
+                st::set_trigger_list(&req.trigger, key, &rows, present)
+            }
+        };
+        if let Err(e) = self.ws.apply_doc(&req.file, "map pick", &edits) {
+            self.log.push(e);
+        }
+    }
+
     /// The selected trigger's form: its when, its if (conditions) and its then (actions). Each edit
     /// goes to the trigger's file as one undo step (`Workspace::apply_doc`).
     pub(super) fn story_trigger_form(&mut self, ui: &mut Ui) {
@@ -130,7 +168,8 @@ impl super::Viewer<'_> {
         };
         let opts = st::Options::of(&pkg, &story.map);
         let texts = pkg.texts.get(razdor::pack::open::lang()).cloned().unwrap_or_default();
-        let cx = story_forms::Cx { opts: &opts, texts: &texts };
+        let pick = std::cell::RefCell::new(None);
+        let cx = story_forms::Cx { opts: &opts, texts: &texts, pick: &pick };
         let mut edits = Vec::new();
         kit::section(ui, "story-trigger", "when", tr("When"), true, "", |ui| {
             match story_forms::row_editor(ui, "trigger-when", st::Section::Event, &draft.when, &cx, false, false) {
@@ -155,6 +194,9 @@ impl super::Viewer<'_> {
             Ok(None) => {}
             Err(e) => self.log.push(e),
         });
+        if let Some(ask) = pick.into_inner() {
+            *self.pick = Some(story_forms::PickRequest { trigger: name.clone(), file: file.clone(), ask });
+        }
         if !edits.is_empty() {
             if let Err(e) = self.ws.apply_doc(&file, "trigger form", &edits) {
                 self.log.push(e);

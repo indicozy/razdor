@@ -402,6 +402,16 @@ pub fn cell_value(c: &[i64]) -> Value {
     Value::Array(a)
 }
 
+/// An area `[x, y, w, h]` from two corner cells, in any order: the box spans both, so `w` and `h`
+/// are at least 1 and `x`, `y` are the smaller corner.
+pub fn area_value(a: (i64, i64), b: (i64, i64)) -> Value {
+    let x = a.0.min(b.0).max(0);
+    let y = a.1.min(b.1).max(0);
+    let w = (a.0 - b.0).abs() + 1;
+    let h = (a.1 - b.1).abs() + 1;
+    cell_value(&[x, y, w, h])
+}
+
 /// A new row of a kind, its positional value and every required argument at its default. An
 /// optional argument is not set, and a group takes its first member. A choice takes the choices of
 /// the dialog the row names (`dialog`), when it names one before it.
@@ -826,6 +836,16 @@ pub fn dialog_action(target: &str) -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_value_spans_both_corners_in_any_order() {
+        let a = area_value((5, 7), (2, 3));
+        assert_eq!(a.to_string(), cell_value(&[2, 3, 4, 5]).to_string());
+        let b = area_value((2, 3), (5, 7));
+        assert_eq!(a.to_string(), b.to_string());
+        // A single cell is a 1x1 area.
+        assert_eq!(area_value((4, 4), (4, 4)).to_string(), cell_value(&[4, 4, 1, 1]).to_string());
+    }
 
     #[test]
     fn every_kind_of_the_vocabulary_has_its_arguments_and_nothing_else() {

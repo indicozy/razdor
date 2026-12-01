@@ -4,6 +4,7 @@
 //! `studio::story::spec`, one widget per type ([`Arg`]). A row that the format's parser refuses is
 //! not taken: the error is returned and the file keeps its row.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use egui::Ui;
@@ -20,6 +21,36 @@ pub(super) struct Cx<'a> {
     pub opts: &'a Options,
     /// The texts of the language shown.
     pub texts: &'a BTreeMap<String, String>,
+    /// The map pick the user armed this frame, if any (see [`PickAsk`]).
+    pub pick: &'a RefCell<Option<PickAsk>>,
+}
+
+/// Whether a map pick takes one cell or an area (two corners).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PickKind {
+    Cell,
+    Area,
+}
+
+/// A map pick armed by a form button: the argument `key` of a trigger's `when` (`index` is `None`)
+/// or of its `index`th `if` or `then` row (`section` tells which list).
+pub(super) struct PickAsk {
+    pub section: Section,
+    pub key: String,
+    pub kind: PickKind,
+    pub index: Option<usize>,
+}
+
+/// A pick waiting for the map: the trigger it fills and what it fills.
+pub(super) struct PickRequest {
+    pub trigger: String,
+    pub file: String,
+    pub ask: PickAsk,
+}
+
+/// Arms a map pick for an argument of the row being drawn.
+fn arm_pick(cx: &Cx, section: Section, key: &str, kind: PickKind) {
+    *cx.pick.borrow_mut() = Some(PickAsk { section, key: key.to_string(), kind, index: None });
 }
 
 /// What the user did to one row.
@@ -247,13 +278,30 @@ fn value_widget(ui: &mut Ui, salt: &str, arg: Arg, key: &str, cur: Option<&Value
                 if let Some(ny) = forms::int_field(ui, &format!("{salt}-y"), y, 0, 999) {
                     out = Some(st::cell_value(&[x, ny]));
                 }
+                if ui.button(tr("Pick on the map")).clicked() {
+                    arm_pick(cx, section, key, PickKind::Cell);
+                }
             });
             out
         }
         Arg::Place => {
             let typed = join_ints(&ints(cur));
-            match forms::text_field(ui, salt, &typed, field_w(ui)) {
-                Some(s) => Some(parse_ints(&s, &[2, 4]).map(|v| st::cell_value(&v))?),
+            let mut parsed = None;
+            ui.horizontal(|ui| {
+                // The field leaves room for the two pick buttons on the same row (S7).
+                let w = (field_w(ui) - 280.0).max(80.0);
+                if let Some(s) = forms::text_field(ui, salt, &typed, w) {
+                    parsed = Some(parse_ints(&s, &[2, 4]).map(|v| st::cell_value(&v)));
+                }
+                if ui.button(tr("Pick on the map")).clicked() {
+                    arm_pick(cx, section, key, PickKind::Cell);
+                }
+                if ui.button(tr("Outline an area")).clicked() {
+                    arm_pick(cx, section, key, PickKind::Area);
+                }
+            });
+            match parsed {
+                Some(r) => Some(r?),
                 None => None,
             }
         }
@@ -428,6 +476,12 @@ pub(super) fn list_editor(ui: &mut Ui, salt: &str, section: Section, rows: &[Row
             Ok(_) => {}
             Err(e) => error = Some(e),
         });
+        // A pick armed by this row's buttons belongs to row `i` (the first row that armed it).
+        if let Some(ask) = cx.pick.borrow_mut().as_mut() {
+            if ask.index.is_none() && ask.section == section {
+                ask.index = Some(i);
+            }
+        }
     }
     ui.horizontal(|ui| {
         let add = match section {

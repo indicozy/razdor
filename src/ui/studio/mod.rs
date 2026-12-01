@@ -216,6 +216,8 @@ pub struct StudioScreen {
     selected: Option<usize>,
     /// The Story's selected trigger (its id, `t:<name>`), shown by the Story's tabs.
     selected_trigger: Option<String>,
+    /// A map pick armed by a trigger form's button; the next map click (or area drag) fills it.
+    pick: Option<story_forms::PickRequest>,
     selected_dialog: Option<String>,
     /// The output log: one line per action and its result.
     log: Vec<String>,
@@ -309,6 +311,7 @@ impl StudioScreen {
             settings: settings::Window::default(),
             selected: None,
             selected_trigger: None,
+            pick: None,
             selected_dialog: None,
             log,
             name,
@@ -722,6 +725,11 @@ impl StudioScreen {
         if play {
             action = self.play();
         }
+        // An armed map pick of the «Сюжет» form (S7): Esc drops it.
+        if self.pick.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.pick = None;
+            self.canvas.pick_anchor = None;
+        }
         self.status_bar(ctx);
         let style = Style::from_egui(ctx.style().as_ref());
         let idx = self.ws_kind.index();
@@ -752,6 +760,7 @@ impl StudioScreen {
             pkg: pkg.clone(),
             selected: &mut self.selected,
             selected_trigger: &mut self.selected_trigger,
+            pick: &mut self.pick,
             selected_dialog: &mut self.selected_dialog,
             log: &mut self.log,
             map_problems: &problems,
@@ -925,6 +934,14 @@ impl StudioScreen {
     fn status_bar(&self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("studio_status").exact_height(theme::STATUS_H).frame(chrome_frame(8, 2)).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
+                if let Some(p) = &self.pick {
+                    let hint = match p.ask.kind {
+                        story_forms::PickKind::Cell => tr("Click a cell on the map · Esc cancels"),
+                        story_forms::PickKind::Area => tr("Drag an area on the map · Esc cancels"),
+                    };
+                    ui.label(RichText::new(hint).color(theme::ACCENT).text_style(egui::TextStyle::Small));
+                    ui.label(RichText::new("·").color(theme::FAINT));
+                }
                 if self.ws_kind == WsKind::Map {
                     if let Some((x, y)) = self.canvas.hover {
                         ui.label(RichText::new(format!("{}: {x}, {y}", tr("Cell"))).text_style(egui::TextStyle::Small));
@@ -1497,6 +1514,7 @@ struct Viewer<'a> {
     pkg: Option<Arc<Package>>,
     selected: &'a mut Option<usize>,
     selected_trigger: &'a mut Option<String>,
+    pick: &'a mut Option<story_forms::PickRequest>,
     selected_dialog: &'a mut Option<String>,
     log: &'a mut Vec<String>,
     /// The diagnostics of the failed compile (the Problems tab lists them after the checks').
