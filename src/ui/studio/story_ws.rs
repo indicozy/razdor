@@ -11,6 +11,7 @@ use razdor::studio::story_graph::{self, Kind, Story};
 
 use super::inspector_kit as kit;
 use super::story_forms;
+use super::vocab_labels;
 
 impl super::Viewer<'_> {
     /// The shown map's story, if a package and a map are shown.
@@ -39,7 +40,12 @@ impl super::Viewer<'_> {
                 if ui.selectable_label(selected, &node.name).clicked() {
                     *self.selected_trigger = Some(node.id.clone());
                 }
-                ui.label(egui::RichText::new(&node.detail).small());
+                // The detail is the event's id and its argument ("hero_enters <place>"): the id's label
+                // leads, the argument follows, and the id stays in the hover text.
+                let (kind, arg) = node.detail.split_once(' ').unwrap_or((node.detail.as_str(), ""));
+                let label = vocab_labels::kind_label(st::Section::Event, kind);
+                let text = if arg.is_empty() { label } else { format!("{label} {arg}") };
+                ui.label(egui::RichText::new(text).small()).on_hover_text(kind);
             });
         }
         ui.separator();

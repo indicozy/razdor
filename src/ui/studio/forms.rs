@@ -34,6 +34,20 @@ pub(super) fn choice(ui: &mut Ui, salt: &str, current: &str, options: &[&str]) -
     choice_w(ui, salt, current, options, None)
 }
 
+/// A choice whose entries show a label (`label(id)`); the id stays in the hover text. Returns the
+/// picked id, as [`choice`] does.
+pub(super) fn choice_labelled(ui: &mut Ui, salt: &str, current: &str, options: &[&str], label: impl Fn(&str) -> String) -> Option<String> {
+    let mut picked = None;
+    ComboBox::from_id_salt(field_id(ui, salt)).selected_text(label(current)).show_ui(ui, |ui| {
+        for o in options {
+            if ui.selectable_label(current == *o, label(o)).on_hover_text(*o).clicked() && *o != current {
+                picked = Some(o.to_string());
+            }
+        }
+    });
+    picked
+}
+
 /// A choice of a given width (the list rows fix theirs so the columns line up).
 fn choice_w(ui: &mut Ui, salt: &str, current: &str, options: &[&str], width: Option<f32>) -> Option<String> {
     let mut picked = None;

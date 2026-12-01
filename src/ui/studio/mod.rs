@@ -33,6 +33,7 @@ mod story_vars;
 mod forms;
 mod story_forms;
 mod story_dialogs;
+mod vocab_labels;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;

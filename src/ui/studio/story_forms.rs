@@ -13,7 +13,7 @@ use razdor::pack::triggers as pt;
 use razdor::studio::story::{self as st, Arg, ArgSpec, Options, Row, Section};
 use toml_edit::{InlineTable, Value};
 
-use super::forms;
+use super::{forms, vocab_labels};
 
 /// What the rows' widgets read from the package: the names the forms offer, and the texts.
 pub(super) struct Cx<'a> {
@@ -40,7 +40,7 @@ pub(super) fn row_editor(ui: &mut Ui, salt: &str, section: Section, row: &Row, c
     let mut edited = row.clone();
     let mut touched = false;
     ui.horizontal(|ui| {
-        if let Some(k) = forms::choice(ui, &format!("{salt}-kind"), &kind, section.kinds()) {
+        if let Some(k) = forms::choice_labelled(ui, &format!("{salt}-kind"), &kind, section.kinds(), |id| vocab_labels::kind_label(section, id)) {
             match st::new_row(section, &k, cx.opts, None) {
                 Some(r) => {
                     edited = r;
@@ -161,7 +161,7 @@ fn group_ui(ui: &mut Ui, salt: &str, group: &str, members: Vec<ArgSpec>, row: &m
     }
     let current = present.map_or("none", |m| m.key);
     caption(ui, group);
-    if let Some(picked) = forms::choice(ui, &format!("{salt}-pick"), current, &labels) {
+    if let Some(picked) = forms::choice_labelled(ui, &format!("{salt}-pick"), current, &labels, vocab_labels::arg_label) {
         for m in &members {
             row.remove(m.key);
         }
@@ -183,7 +183,7 @@ fn group_ui(ui: &mut Ui, salt: &str, group: &str, members: Vec<ArgSpec>, row: &m
 fn optional_ui(ui: &mut Ui, salt: &str, key: &str, present: bool) -> Option<bool> {
     let _ = salt;
     let mut on = present;
-    if ui.checkbox(&mut on, key).changed() {
+    if ui.checkbox(&mut on, vocab_labels::arg_label(key)).on_hover_text(key).changed() {
         Some(on)
     } else {
         None
@@ -192,7 +192,7 @@ fn optional_ui(ui: &mut Ui, salt: &str, key: &str, present: bool) -> Option<bool
 
 /// One argument's caption and widget, applied to the row.
 fn arg_row(ui: &mut Ui, salt: &str, a: &ArgSpec, row: &mut Row, section: Section, cx: &Cx, changed: &mut bool) -> Result<(), String> {
-    caption(ui, a.key);
+    ui.weak(vocab_labels::arg_label(a.key)).on_hover_text(a.key);
     let cur = row.get(a.key).cloned();
     let new = value_widget(ui, salt, a.arg, a.key, cur.as_ref(), row, section, cx)?;
     if let Some(v) = new {
