@@ -129,8 +129,9 @@ pub enum MaxStakes {
 }
 
 /// What «Максимум» plays on a lost position under `MaxStakes::Campaign` (the lab's
-/// `max:<nodes>:lost`; the game keeps `Original`): the original's choice (the game's rule), or
-/// the root move whose exact depth-1 rollout scores best (ties: the original's order first).
+/// `max:<nodes>:lost`): the original's choice, or the root move whose exact depth-1 rollout
+/// scores best (ties: the original's order first). The game plays `BestRollout` (`MaxBudget::GAME`):
+/// measured 2026-12-01, +0.5% wins against the original's pick, 28:3 paired, p<0.0001.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LostPlay {
     #[default]
@@ -189,8 +190,9 @@ impl MaxBudget {
         model ^ human
     }
 
-    /// The battle on screen: [`MAX_AI_BUDGET`] per decision.
-    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original };
+    /// The battle on screen: [`MAX_AI_BUDGET`] per decision, and the lost-position play
+    /// [`LostPlay::BestRollout`] (measured 2026-12-01, see [`LostPlay`]).
+    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::BestRollout, rollout: RolloutPolicy::Original };
 
     /// No clock: at most `max_depth` actions ahead and `max_nodes` positions, the same
     /// choice on any machine.

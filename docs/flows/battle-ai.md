@@ -249,7 +249,7 @@ plan while a damaging strike was open, of which a kill), and the decisions.
   search's value before it); `h2h` plays each start to its end with `orig` or `max:N` on either side
   (one game per orientation). Both are deterministic (node limits at the game's depth, one thread).
   `tools/stats/maxlab_summary.py` pairs the games (McNemar, worth deltas, per map and install).
-  Candidates (lab only, off by default; `max:N` takes `:lost` and/or `:human`): `lost` plays, on a lost
+  Candidates (lab only; `lost` is the game's since 2026-12-01; `max:N` takes `:lost` and/or `:human`): `lost` plays, on a lost
   position under Campaign stakes, the root move with the best exact depth-1 rollout (ties: the original's
   order) instead of the original's choice (`MaxBudget::lost_play`); `human` makes the rollouts' heal target
   the ally with the lowest HP share and the curse target the enemy with the most tactical value per HP
@@ -487,6 +487,11 @@ BattleView::ai_move (computer's turn) → max_move → MaxThinker::poll(battle)
   2000 positions per decision gave 55 wins and 0.27 at 2.7 times the time, so the quick
   battle keeps 600 (about 0.8 s a battle on one loaded E-core). Max's search itself is
   unchanged: against the original's AI it plays as before (`max_beats_the_original_on_real_armies`).
+
+  Lost position (2026-12-01): in a lost Campaign position «Максимум» now plays the best depth-1 rollout
+  move (`LostPlay::BestRollout`) instead of the original AI's pick; measured +0.5% wins, 28:3 paired,
+  p<0.0001 (the lab's `lost` candidate). `MaxBudget::fixed` keeps the original's pick, so the benchmark
+  is unchanged.
 
   **Long quick battles** (#18, 2026-10-19: a lone level-13 knight against a 12-unit peasant
   gang with healers, to the turn limit, the window stood still for 10 s on a 7800X3D). The
