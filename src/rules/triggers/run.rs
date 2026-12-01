@@ -368,7 +368,6 @@ impl Game {
         }
     }
 
-    // TODO(S3-G): flush_goal_arrivals (army_arrives, traced per arrival) needs ai::goals; lands with S3-G.
 }
 
 #[cfg(test)]

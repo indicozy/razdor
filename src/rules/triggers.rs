@@ -172,9 +172,8 @@ pub enum Act {
     RemoveSpells(Who),
     ForgetSpell(u32),
     End(Ending),
-    /// An army's goal (`None`: clear it). TODO(S3-G): `()` stands in for `ai::goals::Goal`, which
-    /// is ported with the AI goals.
-    ArmyGoal { army: ArmyId, goal: Option<()> },
+    /// An army's goal (`None`: clear it).
+    ArmyGoal { army: ArmyId, goal: Option<crate::rules::ai::goals::Goal> },
     ArmySpeed { army: ArmyId, percent: u32 },
     /// A named character leaves the holder (the hero's army, an army or a garrison).
     RemoveUnit { named: u8, who: Who },
@@ -318,10 +317,9 @@ pub struct TriggerState {
     pub spawned: BTreeSet<ArmyId>,
     /// The story's end, once a `victory` or `defeat` action ran.
     pub ended: Option<Ending>,
-    /// Goal arrivals queued until the AI's tick is over; never saved. TODO(S3-G): `()` stands in
-    /// for `ai::goals::Arrival`, ported with the AI goals.
+    /// Goal arrivals queued until the AI's tick is over (see [`crate::rules::ai::goals`]); never saved.
     #[serde(skip)]
-    pub arrivals: Vec<()>,
+    pub arrivals: Vec<crate::rules::ai::goals::Arrival>,
     /// Buildings the player lost to the AI, queued until the AI's tick is over (`building_lost`);
     /// never saved.
     #[serde(skip)]

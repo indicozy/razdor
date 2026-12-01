@@ -8,6 +8,7 @@ use crate::pack::load::Package;
 use crate::pack::refs::{DtKind, Ref};
 use crate::pack::resolve::Resolve;
 use crate::pack::triggers::{self as pt};
+use crate::rules::ai::goals::{Goal, GoalTarget};
 use crate::rules::events::Holder as DtHolder;
 use crate::rules::units::{SpellSlot, SPELL_SLOTS};
 pub fn compile(pkg: &Package, lang: &str, map: &str, resolve: &dyn Resolve, seed: u32) -> Result<Story, Vec<String>> {
@@ -268,12 +269,12 @@ impl Builder<'_> {
         })
     }
 
-    /// A goal's target. TODO(S3-G): `ai::goals` keeps it; here it only has to name something real.
-    fn goal_target(&mut self, t: &pt::Target) -> Option<()> {
-        match t {
-            pt::Target::Hero => Some(()),
-            pt::Target::Army(name) => self.army(name).map(|_| ()),
-        }
+    /// A goal's target.
+    fn goal_target(&mut self, t: &pt::Target) -> Option<GoalTarget> {
+        Some(match t {
+            pt::Target::Hero => GoalTarget::Hero,
+            pt::Target::Army(name) => GoalTarget::Army(self.army(name)?),
+        })
     }
 
     /// A cut action (not in this round): the package is refused, by name.
@@ -401,13 +402,12 @@ impl Builder<'_> {
             pt::Action::Defeat => Act::End(Ending::Defeat),
             pt::Action::ArmyGoal { army, goal } => {
                 let army = self.army(army)?;
-                // TODO(S3-G): ai::goals. The goal's names are checked here and it is stored as `()`.
                 let goal = match goal {
-                    pt::GoalSpec::GoTo(_) => Some(()),
-                    pt::GoalSpec::GoToBuilding(b) => self.building(b).map(|_| ()),
-                    pt::GoalSpec::Follow(t) => self.goal_target(t),
-                    pt::GoalSpec::Attack(t) => self.goal_target(t),
-                    pt::GoalSpec::Patrol(_) => Some(()),
+                    pt::GoalSpec::GoTo(c) => Some(Goal::GoTo(*c)),
+                    pt::GoalSpec::GoToBuilding(b) => Some(Goal::GoToBuilding(self.building(b)?)),
+                    pt::GoalSpec::Follow(t) => Some(Goal::Follow(self.goal_target(t)?)),
+                    pt::GoalSpec::Attack(t) => Some(Goal::Attack(self.goal_target(t)?)),
+                    pt::GoalSpec::Patrol(cells) => Some(Goal::Patrol(cells.clone())),
                     pt::GoalSpec::Clear => None,
                 };
                 Act::ArmyGoal { army, goal }

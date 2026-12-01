@@ -317,6 +317,14 @@ pub struct AiMind {
     /// original draws it again at every load. Only the sprite reads it ([`super::idle`]).
     #[serde(skip)]
     pub idle_offset: i32,
+    /// The goal a package's trigger gave it (`army_goal`, [`goals`]); none: the original AI
+    /// chooses its destinations. Not saved while none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<goals::ArmyGoal>,
+    /// Its pace in percent (`army_speed`): its steps take 100 over this of their time. 0 is the
+    /// normal pace (100), and it is not saved then.
+    #[serde(default, skip_serializing_if = "goals::unpaced")]
+    pub pace: u32,
     /// How many stops have restarted its idle animation (each sets its stamp, +0x2166, to
     /// the frame clock): the screen stamps it again when this changes.
     #[serde(skip)]
@@ -437,7 +445,8 @@ pub fn managed(a: &Army) -> bool {
 
 /// A stationary guard: patrols with radius 0. It never steps, plans or arrives.
 pub fn stationary(a: &Army) -> bool {
-    a.patrols && a.patrol_radius == 0
+    // Razdor package goals (S3-G): a guard given a goal walks; without one the original rule.
+    a.patrols && a.patrol_radius == 0 && a.mind.goal.is_none()
 }
 
 /// Priorities of one target model (`_Global.ini`, ai.md §1): lower is more urgent.
@@ -1773,7 +1782,9 @@ impl Game {
             if stationary(a) || end <= a.mind.busy_until {
                 continue;
             }
-            a.budget = (a.budget + minutes).min(super::world::AI_BUDGET_CAP);
+            // Razdor package goals (S3-G); without a goal or pace the original runs unchanged.
+            let cap = if a.mind.pace == 0 { super::world::AI_BUDGET_CAP } else { goals::budget_cap(a.mind.pace) };
+            a.budget = (a.budget + minutes).min(cap);
             totals.insert(uid, cmin(a.budget));
             let id = a.id;
             if self.is_foe(i) {
@@ -1849,6 +1860,9 @@ impl Game {
         let made = self.ai_stats.paths.wrapping_sub(job.plans_before) as f64;
         self.plans.load = (self.plans.load + made) / 2.0;
         self.clock.set_total_minutes(job.end);
+        // Razdor package triggers (S3-G): both do nothing without a story.
+        self.flush_goal_arrivals();
+        self.flush_lost_buildings();
         job.midnights
     }
 
@@ -1888,10 +1902,12 @@ impl Game {
             let to = next.unwrap_or(here);
             let left = self.ai_cost(a, here);
             let speed = a.speed.max(1);
+            // Razdor package goals (S3-G): pace 0 (none) is 100 and `paced_*` return their input unchanged.
+            let pace = goals::pace_of(a.mind.pace);
             let need = match next {
                 _ if a.mind.free_step => 0.0,
-                Some(t) => step_minutes(map.grid, here, t, left, speed),
-                None => left as f32 * speed as f32,
+                Some(t) => goals::paced_minutes(step_minutes(map.grid, here, t, left, speed), pace),
+                None => goals::paced_minutes(left as f32 * speed as f32, pace),
             };
             // With no path the step after is priced on the cell its direction points at
             // (the map load's south, or none).
@@ -1899,7 +1915,7 @@ impl Game {
                 (None, Some(d)) => (here.0 + d.0, here.1 + d.1),
                 _ => to,
             };
-            let raw = self.ai_cost(a, ahead) as i64 * speed as i64 * 100;
+            let raw = goals::paced_centi(self.ai_cost(a, ahead) as i64 * speed as i64 * 100, pace);
             let after = match (next, a.path.get(1)) {
                 // The path goes on from the cell it enters: that step's weight.
                 (Some(t), Some(&u)) => raw * map.grid.weight(t, u) as i64 / 2,
@@ -2002,7 +2018,11 @@ impl Game {
             a.mind.countdown = 0;
             a.mind.walked = 0;
             a.path.clear();
-            self.ai_wander(i);
+            // Razdor package goals (S3-G): a goal's army draws no wander points (its goal plans
+            // its way at the arrival); without a goal the original runs unchanged.
+            if self.world.armies[i].mind.goal.is_none() {
+                self.ai_wander(i);
+            }
         }
     }
 
@@ -2071,7 +2091,14 @@ impl Game {
             (dist, replan)
         });
         // A plan's result sets the facing when it is written (`apply_plan`).
-        let planned = replan && frame_probe::time(Stage::AiPlan, || self.ai_plan(i, &dist, hero));
+        // Razdor package goals (S3-G): a goal's army walks its goal instead of the planner;
+        // without a goal the original runs unchanged.
+        let planned = if self.world.armies[i].mind.goal.is_some() {
+            self.goal_walk(uid, hero);
+            false
+        } else {
+            replan && frame_probe::time(Stage::AiPlan, || self.ai_plan(i, &dist, hero))
+        };
         if !planned {
             // The step clock ends by setting the direction of the next step from the path, 8
             // when it has no next cell (0x4a399c), before the arrival rules run (0x4ade3c).
@@ -2402,7 +2429,9 @@ impl Game {
         // 0x75e0c7, 0x4ade3c): not while he waits or stands, nor mid-step.
         // The console's `peace` (`rules::cheats`) drops every attack on him.
         let peace = self.cheats.peace;
-        let result = self.ai_arrive_rules(uid, hero).filter(|c| *c != Contact::Attack || (hero.boundary && !peace));
+        let rules = self.ai_arrive_rules(uid, hero);
+        // Razdor package goals (S3-G): `goal_attack` is None without an attack goal.
+        let result = self.goal_attack(uid, hero).or(rules).filter(|c| *c != Contact::Attack || (hero.boundary && !peace));
         let i = self.army_by_uid(uid)?;
         if self.world.armies[i].mind.fallen {
             self.world.armies[i].mind.fallen = false;
@@ -3995,6 +4024,8 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) mod real_maps;
+
+pub mod goals;
 
 #[cfg(test)]
 mod bigmap_bench;
