@@ -12,7 +12,7 @@ use super::Tab;
 /// The width the layouts are first made at, before the window's width is known (points).
 pub const NOMINAL_W: f32 = 1280.0;
 /// The layout's version: a change of the Map layout resets the layouts an earlier version saved.
-const MAP_LAYOUT: &str = "rzpack-map-1";
+const MAP_LAYOUT: &str = "rzpack-map-2";
 
 /// The one workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn the_map_layout_is_keyed_by_its_version() {
-        assert_eq!(WsKind::Map.key(), "rzpack-map-1", "a change of the Map layout bumps the key, so saved layouts reset");
+        assert_eq!(WsKind::Map.key(), "rzpack-map-2", "a change of the Map layout bumps the key, so saved layouts reset");
     }
 
     #[test]

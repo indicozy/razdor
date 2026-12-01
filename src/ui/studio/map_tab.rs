@@ -1205,13 +1205,6 @@ impl Viewer<'_> {
                 Tool::Terrain | Tool::Eraser | Tool::Hills | Tool::Forests => {
                     brush_controls(ui, self.canvas, tool != Tool::Terrain && tool != Tool::Eraser);
                     if tool == Tool::Forests {
-                        ComboBox::from_id_salt("studio-forest").selected_text(forest_label(self.canvas.forest)).show_ui(ui, |ui| {
-                            for f in (0..10).map(Forest::Family).chain(std::iter::once(Forest::Thicket)) {
-                                if ui.selectable_label(self.canvas.forest == f, forest_label(f)).clicked() {
-                                    self.canvas.forest = f;
-                                }
-                            }
-                        });
                         ui.checkbox(&mut self.canvas.replace_trees, tr("Replace trees")).on_hover_text(tr("Only the trees and thickets the chosen family replaces are re-rolled"));
                     }
                     if tool == Tool::Hills || tool == Tool::Forests {
@@ -1220,33 +1213,15 @@ impl Viewer<'_> {
                     only_in_selection(ui, self.canvas);
                 }
                 Tool::Army => {
-                    ComboBox::from_id_salt("studio-tool-army").selected_text(self.canvas.army_model.clone()).show_ui(ui, |ui| {
-                        for (name, _, _) in ARMY_MODELS {
-                            if ui.selectable_label(self.canvas.army_model == name, name).clicked() {
-                                self.canvas.army_model = name.to_string();
-                            }
-                        }
-                    });
+                    ui.weak(self.canvas.army_model.as_str());
                 }
                 Tool::Building => {
-                    ComboBox::from_id_salt("studio-tool-building").selected_text(self.canvas.building_kind.clone()).show_ui(ui, |ui| {
-                        for name in BUILDING_NAMES {
-                            if ui.selectable_label(self.canvas.building_kind == name, name).clicked() {
-                                self.canvas.building_kind = name.to_string();
-                            }
-                        }
-                    });
+                    ui.weak(self.canvas.building_kind.as_str());
                     ui.checkbox(&mut self.canvas.erase, tr("Erase")).on_hover_text(tr("A click removes the building that covers the cell"));
                     ui.checkbox(&mut self.canvas.ignore_mountains, tr("Ignore mountains")).on_hover_text(tr("Off: a building over a mountain is warned about"));
                 }
                 Tool::Object => {
-                    ComboBox::from_id_salt("studio-tool-object").selected_text(self.canvas.object_kind.clone()).show_ui(ui, |ui| {
-                        for (name, _, _) in OBJECT_KINDS {
-                            if ui.selectable_label(self.canvas.object_kind == name, name).clicked() {
-                                self.canvas.object_kind = name.to_string();
-                            }
-                        }
-                    });
+                    ui.weak(self.canvas.object_kind.as_str());
                 }
                 Tool::Select => {
                     if ui.selectable_label(self.canvas.move_mode, tr("Move")).on_hover_text(tr("A click picks a table up, the next click drops it")).clicked() {
