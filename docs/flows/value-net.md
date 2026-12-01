@@ -97,12 +97,27 @@ gets, all for the side to move:
 | `rollout_*` | the rest by the original's AI on both sides, scored as the search's leaves are ([`Battle::max_eval`]: ±2⁴⁰ for a win or loss, plus the worth left of each side). Today's judge. | about 0.5 ms |
 | `selfplay_*` | the rest by «Максимум» against «Максимум» from that very position, fresh tables for each side, the same budget. Stronger play than a rollout. | about 200 ms |
 | `search_*` | that game's first decision's search: its minimax value at the depth completed, the original's pick's score, the depth, the positions spent. | (in the game) |
-| `mm_eval` | the end of the `mm` game that passed through the position (in `meta`, with the position's other particulars). | free |
+| `mmpath_*` | the end of a «Максимум»-vs-«Максимум» game that passed through the position: the `mm` game (the lowest-ranked start's, when several passed it) or, for a harvested position, the self-play game that passed it. Same numbers as `selfplay_*`, from that game instead of a fresh one. | free |
+
+Two more things the runs add (A5):
+
+- **Trajectory harvest** (kind bit 16, `traj`, `meta.kinds`): every position a self-play game passes
+  after its start, that no kept position has, joins the dataset with its rollout label and its
+  `mmpath_*` label from that game's end (the game's trail, from each position's own side to move).
+  It plays no game of its own. A candidate found by several games is kept once, with the lowest rank
+  (the position it came from, then its step), so the set and the labels do not depend on the threads.
+  Its split is its start's. Its meta step is the start's step plus its place in the trail.
+- **`RAZDOR_VALUE_SELFPLAY_FROM_PATH=1`** (off by default): a position with an `mmpath` label takes its
+  `selfplay_*` from it and plays no self-play game. Off, the games run as before and `mmpath_*` is free.
+  The check (pilot2, 7,619 `mm` positions): the `mm` game's end equals the fresh self-play's eval in
+  99.96% (3 positions differ; the sign agrees in 99.99%), not 100%: the `mm` game's tables are warm, the
+  self-play's are fresh, so the flag stays off unless the owner decides the approximation is good enough.
 
 A label a position does not have is `NO_LABEL` (i64::MIN): `search_*` when the unit to act
 has a single move, `mm_eval` when no `mm` game reached the position, `selfplay_*` when
 `RAZDOR_VALUE_SELFPLAY_MOD` is above 1 (then one position in that many, by its key, gets a
-self-play game: the same ones in every run).
+self-play game: the same ones in every run), and `selfplay_*` of a harvested position (it has
+only `mmpath_*`) unless `RAZDOR_VALUE_SELFPLAY_FROM_PATH=1` gives it the path's.
 
 **One copy of each start.** A start is keyed by `max_key` after `begin()` (with the patch's
 globals at `START`), so two starts that are the same battle (the same army in two maps, the
@@ -137,7 +152,7 @@ battles of the demo), `RAZDOR_VALUE_RANDOM` (2000 random battles per install),
 `RAZDOR_VALUE_KNIGHT_ONLY` (no other hero class), `RAZDOR_VALUE_NO_INSTALLS` (the demo
 alone), `RAZDOR_VALUE_DEPTH` and `RAZDOR_VALUE_NODES` (the budget: 4 and 600),
 `RAZDOR_VALUE_SELFPLAY_MOD` (1), `RAZDOR_VALUE_THREADS` (the cores less two),
-`RAZDOR_VALUE_MAX` (no cap). A progress line every 15 s, the counts at the end
+`RAZDOR_VALUE_MAX` (no cap), `RAZDOR_VALUE_SELFPLAY_FROM_PATH` (off; see the labels). A progress line every 15 s, the counts at the end
 ([`gen::report`]).
 
 The folder: `manifest.json` (the config, the schema, the labels' and the meta's names, the

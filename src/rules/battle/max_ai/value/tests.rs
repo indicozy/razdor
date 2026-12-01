@@ -212,7 +212,7 @@ fn read(dir: &Path) -> Dataset {
 
 /// A small run's config: the demo's 26 battles, a small budget, `threads` threads.
 fn small(out: &Path, threads: usize) -> Config {
-    Config { out: out.to_owned(), seed: 7, demo_battles: 26, random_per_install: 0, all_hero_classes: false, installs: false, depth: 2, nodes: 120, selfplay_mod: 1, threads, max_positions: usize::MAX }
+    Config { out: out.to_owned(), seed: 7, demo_battles: 26, random_per_install: 0, all_hero_classes: false, installs: false, depth: 2, nodes: 120, selfplay_mod: 1, selfplay_from_path: false, chunk: 1000, threads, max_positions: usize::MAX }
 }
 
 /// `eval` as [`Battle::max_eval`] makes it for a side whose worth left is `own` against
@@ -246,10 +246,23 @@ fn the_pipeline_keeps_each_position_once_and_labels_it_as_the_search_does() {
         assert_ne!(rollout, NO_LABEL, "every position has a rollout");
         assert!(consistent(rollout, own, other), "{rollout} {own} {other}");
         assert!(steps > 0);
+        // A position a game met has its self-play game (one in one); a harvested one (kind `traj`,
+        // bit 16) plays none and has only its game's end, the `mmpath` label.
+        let harvested = meta[5] & 16 != 0;
         let sp = labs[4];
-        assert_ne!(sp, NO_LABEL, "every position has a self-play game (one in one)");
-        assert!(consistent(sp, labs[5], labs[6]), "{sp} {} {}", labs[5], labs[6]);
-        assert!(labs[7] > 0);
+        if harvested {
+            assert_eq!((sp, labs[5], labs[7]), (NO_LABEL, NO_LABEL, NO_LABEL), "a harvested position has no self-play game");
+        } else {
+            assert_ne!(sp, NO_LABEL, "every position has a self-play game (one in one)");
+            assert!(consistent(sp, labs[5], labs[6]), "{sp} {} {}", labs[5], labs[6]);
+            assert!(labs[7] > 0);
+        }
+        // The `mmpath` label: the end of the `mm` game (or of the self-play game that harvested it).
+        assert_eq!(labs[14] != NO_LABEL, harvested || meta[5] & 2 != 0, "an mmpath label for each position on an `mm` path or harvested");
+        if labs[14] != NO_LABEL {
+            assert!(consistent(labs[14], labs[15], labs[16]), "{} {} {}", labs[14], labs[15], labs[16]);
+            assert!(labs[17] > 0);
+        }
         if labs[8] != NO_LABEL {
             assert!(labs[10] >= 1 && labs[11] > 0, "a searched first decision has a depth and positions");
             assert_ne!(labs[9], NO_LABEL);
@@ -280,6 +293,35 @@ fn the_pipeline_keeps_each_position_once_and_labels_it_as_the_search_does() {
     assert_eq!(meta[7], 0, "at its first action");
     assert_eq!(labs[0], b.max_eval(side), "the rollout from a position of the `oo` game is that game's end");
     assert_eq!((labs[1], labs[2]), (b.max_worth(side), b.max_worth(side.other())));
+}
+
+/// `RAZDOR_VALUE_SELFPLAY_FROM_PATH`: a position with an `mmpath` label gets its `selfplay_*` from it
+/// and plays no game of its own; the others are labelled as before.
+#[test]
+fn the_path_flag_takes_the_mmpath_label_for_the_self_play_one() {
+    let a = Temp::new("path");
+    let c = gen::run(&Config { selfplay_from_path: true, ..small(&a.0, 2) });
+    let x = read(&a.0);
+    assert!(c.path_skips > 0, "some self-play games were skipped");
+    let mut skipped = 0;
+    for (_, labs, _) in x.rows.values() {
+        if labs[14] != NO_LABEL {
+            assert_eq!(labs[4..8], labs[14..18], "the self-play label is the path's when the flag is on");
+            skipped += 1;
+        }
+    }
+    assert_eq!(skipped as u64, c.path_skips, "each skipped game is a position with an mmpath label");
+}
+
+/// Chunks change which labels a position shared by two chunks gets, not which positions are kept.
+#[test]
+fn the_chunks_keep_the_same_positions() {
+    let (a, b) = (Temp::new("chunk-a"), Temp::new("chunk-b"));
+    let ca = gen::run(&small(&a.0, 2));
+    let cb = gen::run(&Config { chunk: 7, ..small(&b.0, 2) });
+    let (x, y) = (read(&a.0), read(&b.0));
+    assert_eq!(x.rows.keys().collect::<Vec<_>>(), y.rows.keys().collect::<Vec<_>>(), "the same keys");
+    assert_eq!(ca.unique, cb.unique);
 }
 
 /// The held-out marks: the bench's demo battles (the first 24) and every tenth random one;
