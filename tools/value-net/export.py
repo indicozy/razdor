@@ -171,7 +171,8 @@ def main():
     model = ValueNet(hidden, gdim, fields=fields)
     model.load_state_dict(ck["state"])
     model.eval()
-    D = data.load(args.data, rollout_extra=net == "R")
+    # Only a sample of split 1 (the refs come from it): the full folder does not fit in RAM (v1).
+    D = data.load(args.data, rollout_extra=net == "R", rows=data.select_rows(args.data, 1, 20000, seed=args.seed))
     shift_g = np.asarray(ck["shift_G"], dtype=np.int64)
     shift_u = np.asarray(ck["shift_U"], dtype=np.int64)
     if not (np.array_equal(D["shift_G"], shift_g) and np.array_equal(D["shift_U"], shift_u)):
