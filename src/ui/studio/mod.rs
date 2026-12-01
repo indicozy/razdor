@@ -28,6 +28,7 @@ mod thumbs;
 mod grid;
 mod inspector_kit;
 mod inspector;
+mod story_ws;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -111,6 +112,18 @@ pub enum Tab {
     /// The selected army, building, point or object's fields (`inspector::Viewer::inspector`).
     #[serde(rename = "inspector")]
     Inspector,
+    /// The Story's triggers: the list at the left (`story_ws::Viewer::story_triggers`).
+    #[serde(rename = "triggers")]
+    Triggers,
+    /// The selected trigger's form: when, if, then (`story_ws::Viewer::story_trigger_form`).
+    #[serde(rename = "trigger-form")]
+    TriggerForm,
+    /// The Story's dialogs (`story_ws::Viewer::story_dialogs`).
+    #[serde(rename = "dialogs")]
+    Dialogs,
+    /// The Story's variables (`story_ws::Viewer::story_variables`).
+    #[serde(rename = "variables")]
+    Variables,
 }
 
 impl Tab {
@@ -127,6 +140,10 @@ impl Tab {
             Tab::Palette => "palette",
             Tab::Layers => "layers",
             Tab::Inspector => "inspector",
+            Tab::Triggers => "triggers",
+            Tab::TriggerForm => "trigger-form",
+            Tab::Dialogs => "dialogs",
+            Tab::Variables => "variables",
         }
     }
 
@@ -142,6 +159,10 @@ impl Tab {
             Tab::Palette => tr("Palette"),
             Tab::Layers => tr("Layers"),
             Tab::Inspector => tr("Inspector"),
+            Tab::Triggers => tr("Triggers"),
+            Tab::TriggerForm => tr("Trigger"),
+            Tab::Dialogs => tr("Dialogs"),
+            Tab::Variables => tr("Variables"),
         }
     }
 }
@@ -165,13 +186,13 @@ struct Conflict {
 pub struct StudioScreen {
     ws: Workspace,
     /// The one workspace's docks (`WsKind::ALL` order) and the shown one (`ws_kind`).
-    docks: [DockState<Tab>; 1],
+    docks: [DockState<Tab>; 2],
     ws_kind: WsKind,
     /// The layouts are made (the first frame, at the window's width): before that the docks are nominal.
     laid_out: bool,
     width: f32,
     /// The workspace's default layout as JSON (the layout is saved only when it differs from it).
-    layout_default: [String; 1],
+    layout_default: [String; 2],
     /// The snapshot options: `side` (the Script beside the map), and that a snapshot runs (its layouts
     /// are the defaults and are not saved).
     side: bool,
@@ -186,6 +207,8 @@ pub struct StudioScreen {
     settings: settings::Window,
     /// Index into `ws.docs` of the document the Script tab shows and Ctrl+S saves.
     selected: Option<usize>,
+    /// The Story's selected trigger (its id, `t:<name>`), shown by the Story's tabs.
+    selected_trigger: Option<String>,
     /// The output log: one line per action and its result.
     log: Vec<String>,
     /// The package's name: its folder's name.
@@ -277,6 +300,7 @@ impl StudioScreen {
             scale_override: None,
             settings: settings::Window::default(),
             selected: None,
+            selected_trigger: None,
             log,
             name,
             maps: MapView::default(),
@@ -343,6 +367,14 @@ impl StudioScreen {
                     let tool = tool_named(v).ok_or_else(|| format!("unknown tool {v}"))?;
                     self.set_tool(tool);
                 }
+                Some(("ws", v)) => {
+                    self.snap_ws = Some(match v {
+                        "map" => WsKind::Map,
+                        "story" => WsKind::Story,
+                        _ => return Err(format!("unknown workspace {v}")),
+                    });
+                }
+                Some(("trigger", v)) => self.selected_trigger = Some(v.to_string()),
                 _ => return Err(format!("unknown studio option {opt}")),
             }
         }
@@ -705,6 +737,7 @@ impl StudioScreen {
             ws: &mut self.ws,
             pkg: pkg.clone(),
             selected: &mut self.selected,
+            selected_trigger: &mut self.selected_trigger,
             log: &mut self.log,
             map_problems: &problems,
             maps: &mut self.maps,
@@ -1430,6 +1463,7 @@ struct Viewer<'a> {
     /// The package as last rebuilt (the map tab reads it).
     pkg: Option<Arc<Package>>,
     selected: &'a mut Option<usize>,
+    selected_trigger: &'a mut Option<String>,
     log: &'a mut Vec<String>,
     /// The diagnostics of the failed compile (the Problems tab lists them after the checks').
     map_problems: &'a [Diagnostic],
@@ -1475,6 +1509,10 @@ impl TabViewer for Viewer<'_> {
             Tab::Palette => self.palette_dock(ui),
             Tab::Layers => self.layers_dock(ui),
             Tab::Inspector => self.inspector(ui),
+            Tab::Triggers => self.story_triggers(ui),
+            Tab::TriggerForm => self.story_trigger_form(ui),
+            Tab::Dialogs => self.story_dialogs(ui),
+            Tab::Variables => self.story_variables(ui),
         }
     }
 

@@ -133,11 +133,16 @@ pub fn header(ui: &mut Ui, icon: &str, name: &str, line: &str) -> egui::Response
 
 /// The field search box: it filters the rows of the form (`matches`). Returns the query, trimmed.
 pub fn search(ui: &mut Ui) -> String {
-    let id = Id::new(SEARCH_ID);
+    search_with(ui, SEARCH_ID, tr("Search fields"))
+}
+
+/// A search field of its own (`salt` keeps its text apart from the Inspector's) with `hint`.
+pub fn search_with(ui: &mut Ui, salt: &str, hint: &str) -> String {
+    let id = Id::new(salt);
     let mut query: String = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
     ui.horizontal(|ui| {
         ui.label(RichText::new(ic::MAGNIFYING_GLASS).color(DIM));
-        let field = ui.add(TextEdit::singleline(&mut query).id(id).hint_text(tr("Search fields")).desired_width(ui.available_width() - 32.0));
+        let field = ui.add(TextEdit::singleline(&mut query).id(id).hint_text(hint).desired_width(ui.available_width() - 32.0));
         if take_find(ui.ctx()) {
             field.request_focus();
         }

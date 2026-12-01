@@ -339,3 +339,20 @@ Object = Объект
 Edit in the Script tab = Правьте во вкладке «Скрипт»
 The map has no build yet: wait for it = Карта ещё не собрана: дождитесь сборки
 The map changed since its last build: wait for the build = Карта изменилась после сборки: дождитесь сборки
+
+# The Story workspace shell (S5.1)
+Story workspace = Сюжет
+Triggers = Триггеры
+Trigger = Триггер
+Dialogs = Диалоги
+Variables = Переменные
+From template = Из шаблона
+Coming soon = Скоро
+Open a map to see its triggers. = Откройте карту, чтобы увидеть её триггеры.
+Open a map to see its dialogs. = Откройте карту, чтобы увидеть её диалоги.
+Open a map to see its variables. = Откройте карту, чтобы увидеть её переменные.
+From the DT map · read only = Из карты DT · только чтение
+DT event = Событие DT
+Select a trigger in the list. = Выберите триггер в списке.
+Editing comes in the next steps. = Редактирование появится в следующих шагах.
+New trigger = Новый триггер

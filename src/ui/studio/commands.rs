@@ -63,6 +63,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("check", n_("Check"), ic::SHIELD_CHECK, "F7"),
     cmd("palette", n_("Command palette"), ic::MAGNIFYING_GLASS, "Ctrl+Shift+P"),
     cmd("ws-map", n_("Map workspace"), ic::MAP_TRIFOLD, "Alt+1"),
+    cmd("ws-story", n_("Story workspace"), ic::BOOK_OPEN, "Alt+2"),
     cmd("drawer", n_("Bottom panel"), ic::CARET_UP, "Ctrl+J"),
     cmd("side-panels", n_("Hide side panels"), ic::SIDEBAR_SIMPLE, "Tab"),
     cmd("cancel", n_("Cancel"), ic::X, "Esc"),

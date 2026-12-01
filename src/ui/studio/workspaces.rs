@@ -13,16 +13,23 @@ use super::Tab;
 pub const NOMINAL_W: f32 = 1280.0;
 /// The layout's version: a change of the Map layout resets the layouts an earlier version saved.
 const MAP_LAYOUT: &str = "rzpack-map-3";
+/// The layout's version: a change of the Story layout resets the layouts an earlier version saved.
+const STORY_LAYOUT: &str = "rzpack-story-1";
+/// The width of the Story's trigger list at the left (points).
+const STORY_LIST_W: f32 = 200.0;
+/// The width of the Story's right column (points).
+const STORY_RIGHT_W: f32 = 300.0;
 
-/// The one workspace.
+/// The workspaces of the studio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WsKind {
     Map,
+    Story,
 }
 
 impl WsKind {
     /// The workspaces in the switcher's order.
-    pub const ALL: [WsKind; 1] = [WsKind::Map];
+    pub const ALL: [WsKind; 2] = [WsKind::Map, WsKind::Story];
 
     /// The index into the screen's array of docks.
     pub fn index(self) -> usize {
@@ -33,6 +40,7 @@ impl WsKind {
     pub fn key(self) -> &'static str {
         match self {
             WsKind::Map => MAP_LAYOUT,
+            WsKind::Story => STORY_LAYOUT,
         }
     }
 
@@ -40,6 +48,7 @@ impl WsKind {
     pub fn command(self) -> &'static str {
         match self {
             WsKind::Map => "ws-map",
+            WsKind::Story => "ws-story",
         }
     }
 
@@ -52,6 +61,7 @@ impl WsKind {
     pub fn name(self) -> &'static str {
         match self {
             WsKind::Map => n_("Map workspace"),
+            WsKind::Story => n_("Story workspace"),
         }
     }
 
@@ -59,6 +69,7 @@ impl WsKind {
     pub fn icon(self) -> &'static str {
         match self {
             WsKind::Map => ic::MAP_TRIFOLD,
+            WsKind::Story => ic::BOOK_OPEN,
         }
     }
 }
@@ -106,6 +117,16 @@ pub fn default_dock(kind: WsKind, width: f32, side: bool) -> DockState<Tab> {
             if side {
                 let _ = tree.split_right(centre, 0.5, vec![Tab::Script]);
             }
+            dock
+        }
+        WsKind::Story => {
+            // The trigger list at the left; the trigger form in the centre, the variables under it; the
+            // dialogs and the inspector in the right column.
+            let mut dock = DockState::new(vec![Tab::TriggerForm]);
+            let tree = dock.main_surface_mut();
+            let [centre, _list] = tree.split_left(NodeIndex::root(), share(STORY_LIST_W, w), vec![Tab::Triggers]);
+            let [centre, _right] = tree.split_right(centre, share(w - STORY_LIST_W - STORY_RIGHT_W, w - STORY_LIST_W), vec![Tab::Dialogs, Tab::Map, Tab::Inspector]);
+            let _ = tree.split_below(centre, 0.72, vec![Tab::Variables]);
             dock
         }
     }
