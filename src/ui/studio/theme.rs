@@ -50,6 +50,8 @@ pub const DRAWER_OPEN_H: f32 = 186.0;
 pub const DRAWER_CLOSED_H: f32 = 24.0;
 #[allow(dead_code)] // the Inspector and the Map (UX2, UX3)
 pub const TOOL_W: f32 = 44.0;
+/// The Inspector's label column.
+pub const LABEL_W: f32 = 112.0;
 pub const PALETTE_W: f32 = 200.0;
 pub const RIGHT_W: f32 = 304.0;
 pub const SMALL_BTN: f32 = 24.0;
