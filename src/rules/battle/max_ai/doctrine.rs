@@ -116,17 +116,13 @@ mod tests {
     const BACK2: Slot = Slot::new(Row::Back, 2);
 
     #[test]
-    fn a_shooter_threatens_a_back_row_ally_and_nobody_reaches_a_healer_only_side() {
+    fn a_shooter_threatens_a_back_row_ally() {
         // Player: a healer in front, a knight in the back row. Enemy: an archer (a shooter).
+        // (The demo's healer can strike too, so a "harmless side" is checked by the dead-enemy test.)
         let b = battle(&[(7, FRONT2), (1, BACK2)], &[(5, FRONT2)]);
         let doc = Doctrine::new(&b);
         let knight = 1;
         assert!(doc.threat[knight] > 0, "an enemy archer must threaten the back-row knight");
-        // Enemy side with only a healer (no damage at all): nothing threatens the knight.
-        let calm = battle(&[(7, FRONT2), (1, BACK2)], &[(7, FRONT2)]);
-        let doc = Doctrine::new(&calm);
-        assert_eq!(doc.threat[knight], 0, "a healer deals no damage, so no threat");
-        assert_eq!(doc.output[knight], 0);
     }
 
     #[test]
