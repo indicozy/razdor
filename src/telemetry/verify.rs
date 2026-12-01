@@ -110,18 +110,13 @@ pub fn verify(fetched: &[u8], content: Arc<Content>) -> Verdict {
     if header.rules != claim.rules {
         return Verdict::Suspicious("the record's rules are not the metadata's".into());
     }
-    if start.max_ai || entries.iter().any(|e| matches!(e.input, Input::Engine(EngineInput::Max { .. }))) {
-        return Verdict::Unverified("«Максимум» on the enemy side: its recorded moves are not replayed here".into());
-    }
-    // A unit the install lacks (a mod not identified as one) cannot be replayed: not a suspicion.
-    let missing = unknown_units(&start, &content);
-    if missing > 0 {
-        return Verdict::Unverified(format!("the player's install has units this install does not ({missing}): a mod or another data set"));
-    }
-    let base = replay_content(&header, &content);
+    let setups = match replay_setups(&header, &start, &entries, &content) {
+        Ok(s) => s,
+        Err(verdict) => return verdict,
+    };
     let mut first = None;
-    for formation in formations_to_try(&start, base.formation) {
-        let verdict = replay_verdict(&start, Arc::new(base.with_formation(formation)), &entries, &claim);
+    for setup in setups {
+        let verdict = replay_verdict(&start, setup, &entries, &claim);
         if verdict == Verdict::Ok {
             return Verdict::Ok;
         }
@@ -130,13 +125,31 @@ pub fn verify(fetched: &[u8], content: Arc<Content>) -> Verdict {
     first.expect("at least one formation is tried")
 }
 
-/// How many of the battle's units (the player's and the enemy's) `content` does not know.
+/// The contents a record is replayed with, shared by the verifier and the decision analysis: the
+/// install's content under the experimental rules the record was played with (its header), once per
+/// formation the record may have been fought in (`formations_to_try`), in that order. `Err` is the
+/// verdict for a battle this replay cannot make: a «Максимум» enemy, or a unit the install lacks.
+/// The mod and the rules checks stay with the caller (they need the metadata).
+pub(crate) fn replay_setups(header: &ReplayHeader, start: &BattleStart, entries: &[Entry], content: &Content) -> Result<Vec<Arc<Content>>, Verdict> {
+    if start.max_ai || entries.iter().any(|e| matches!(e.input, Input::Engine(EngineInput::Max { .. }))) {
+        return Err(Verdict::Unverified("«Максимум» on the enemy side: its recorded moves are not replayed here".into()));
+    }
+    // A unit the install lacks (a mod not identified as one) cannot be replayed: not a suspicion.
+    let missing = unknown_units(start, content);
+    if missing > 0 {
+        return Err(Verdict::Unverified(format!("the player's install has units this install does not ({missing}): a mod or another data set")));
+    }
+    let base = replay_content(header, content);
+    Ok(formations_to_try(start, base.formation).into_iter().map(|f| Arc::new(base.with_formation(f))).collect())
+}
+
 /// The content a record is replayed with: the install's, under the experimental rules the record was
 /// played with (its header), not the install's defaults.
 fn replay_content(header: &ReplayHeader, content: &Content) -> Content {
     content.with_experimental(header.experimental)
 }
 
+/// How many of the battle's units (the player's and the enemy's) `content` does not know.
 fn unknown_units(start: &BattleStart, content: &Content) -> usize {
     start.player.iter().map(|(_, u)| u).chain(start.enemy.iter()).filter(|u| content.try_unit(u.def).is_none()).count()
 }
