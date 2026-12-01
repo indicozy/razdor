@@ -90,6 +90,35 @@ impl History {
         self.push(Entry { kind: EntryKind::Message, event: 0, story: Some(id.to_string()), chapter: self.chapter, minutes, title: title.to_string(), text: text.to_string() });
     }
 
+    /// A package's quest `id` is added as an active entry, or, when the id is already active, its
+    /// texts and chapter are updated in place (its date stays: no duplicate). `title` and `text`
+    /// are text keys of the story.
+    pub fn story_quest(&mut self, id: &str, minutes: u64, title: &str, text: &str) {
+        let chapter = self.chapter;
+        if let Some(e) = self.entries.iter_mut().rev().find(|e| matches!(e.kind, EntryKind::Quest) && e.story.as_deref() == Some(id)) {
+            e.title = title.to_string();
+            e.text = text.to_string();
+            e.chapter = chapter;
+            return;
+        }
+        self.push(Entry { kind: EntryKind::Quest, event: 0, story: Some(id.to_string()), chapter, minutes, title: title.to_string(), text: text.to_string() });
+    }
+
+    /// The active entry of package quest `id` is completed, dated `minutes`. It moves to the end of
+    /// the history, so the completed tab lists it by when it was completed. Returns false when no
+    /// quest of that id is active (nothing changes).
+    pub fn story_quest_done(&mut self, id: &str, minutes: u64) -> bool {
+        let Some(at) = self.entries.iter().rposition(|e| matches!(e.kind, EntryKind::Quest) && e.story.as_deref() == Some(id)) else {
+            return false;
+        };
+        let mut e = self.entries.remove(at);
+        e.kind = EntryKind::Completed;
+        e.minutes = minutes;
+        e.chapter = self.chapter;
+        self.entries.push(e);
+        true
+    }
+
     /// Whether the quest's latest entry of this chapter is its completion: a closing event that
     /// fires again, while the quest is still closed, adds nothing (a quest received again since
     /// is a new entry, and its next completion is recorded).
@@ -245,7 +274,13 @@ impl Game {
     /// their date from the history); completed ones the history's, then any the engine lists
     /// that the history lacks (older saves).
     pub fn journal_rows(&self, tab: Tab) -> Vec<Row> {
-        let shown = |e: &Entry| Row { title: self.fill_title(&e.title), text: self.fill_text(&e.text), date: Some(e.date()), elapsed: None, chapter: e.chapter };
+        let shown = |e: &Entry| {
+            let (title, text) = match e.story {
+                Some(_) => (self.story_text(&e.title), self.story_text(&e.text)),
+                None => (e.title.clone(), e.text.clone()),
+            };
+            Row { title: self.fill_title(&title), text: self.fill_text(&text), date: Some(e.date()), elapsed: None, chapter: e.chapter }
+        };
         let from_engine = |id: EventId, kind: EntryKind| match self.journal.find(kind, id) {
             Some(e) => shown(e),
             None => {
@@ -255,8 +290,19 @@ impl Game {
         };
         let (active, done) = self.script().map_or((&[][..], &[][..]), |s| (s.journal(), s.completed_quests()));
         match tab {
-            // The engine's journal, an entry each time a quest was received.
-            Tab::Active => active.iter().rev().map(|&id| self.quest_row(id)).collect(),
+            // The engine's journal, an entry each time a quest was received. The package's active
+            // quests come first (they are the newest); completed ones moved to the history already.
+            Tab::Active => {
+                let now = self.clock.total_minutes() as u64;
+                let mut rows: Vec<Row> = self
+                    .journal
+                    .newest(EntryKind::Quest)
+                    .filter(|e| e.story.is_some())
+                    .map(|e| Row { elapsed: Some(now.saturating_sub(e.minutes)), ..shown(e) })
+                    .collect();
+                rows.extend(active.iter().rev().map(|&id| self.quest_row(id)));
+                rows
+            }
             Tab::Completed => {
                 let mut rows: Vec<Row> = self.journal.newest(EntryKind::Completed).map(shown).collect();
                 let missing = done.iter().rev().filter(|&&id| self.journal.find(EntryKind::Completed, id).is_none());

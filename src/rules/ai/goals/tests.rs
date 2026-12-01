@@ -271,7 +271,6 @@ fn game_with_spawned_army(goal: Option<Goal>) -> Game {
 }
 
 #[test]
-#[ignore = "needs the spawn action of S3-E/F (src/rules/triggers/acts.rs); un-ignore when it lands"]
 fn a_spawned_army_with_an_attack_goal_reaches_the_hero_and_fights() {
     let mut g = game_with_spawned_army(Some(Goal::Attack(GoalTarget::Hero)));
     assert!(g.world.armies[idx(&g, 201)].ai.enabled, "a spawned army is steered by the AI");
@@ -291,7 +290,6 @@ fn a_spawned_army_with_an_attack_goal_reaches_the_hero_and_fights() {
 }
 
 #[test]
-#[ignore = "needs the spawn action of S3-E/F (src/rules/triggers/acts.rs); un-ignore when it lands"]
 fn a_spawned_army_with_a_go_to_goal_walks_there() {
     let mut g = game_with_spawned_army(Some(Goal::GoTo((39, 10))));
     g.wait(48);
@@ -299,7 +297,6 @@ fn a_spawned_army_with_a_go_to_goal_walks_there() {
 }
 
 #[test]
-#[ignore = "needs the spawn action of S3-E/F (src/rules/triggers/acts.rs); un-ignore when it lands"]
 fn a_spawned_army_keeps_its_ai_and_its_goal_through_a_save() {
     let g = game_with_spawned_army(Some(Goal::GoTo((39, 10))));
     let json = serde_json::to_string(&g).unwrap();

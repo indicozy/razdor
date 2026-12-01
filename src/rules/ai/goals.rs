@@ -136,7 +136,6 @@ impl Game {
     /// Gives army `id` a goal (`army_goal`), or takes its goal away (`None`: `clear`). The army
     /// plans its way at its next arrival; its path is dropped now. Returns false for an unknown
     /// army.
-    #[allow(dead_code)] // the army_goal action (S3-E/F, triggers/acts.rs) calls it
     pub(crate) fn set_army_goal(&mut self, id: ArmyId, goal: Option<Goal>) -> bool {
         let Some(a) = self.army_mut_any(id) else { return false };
         match goal {
@@ -151,7 +150,6 @@ impl Game {
     }
 
     /// Sets army `id`'s pace (`army_speed`): its steps take `percent` of their time.
-    #[allow(dead_code)] // the army_speed action (S3-E/F, triggers/acts.rs) calls it
     pub(crate) fn set_army_pace(&mut self, id: ArmyId, percent: u32) -> bool {
         let Some(a) = self.army_mut_any(id) else { return false };
         a.mind.pace = if percent == 100 { 0 } else { percent };

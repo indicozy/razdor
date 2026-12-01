@@ -178,7 +178,7 @@ impl Game {
 
     /// The package generator: a 32-bit linear congruential step, `n` values in `0..n` by the high
     /// bits. Its state is saved; `rules::rng` (the original's generator) is never touched.
-    fn draw(&mut self, n: i64) -> i64 {
+    pub(super) fn draw(&mut self, n: i64) -> i64 {
         self.triggers.rng = self.triggers.rng.wrapping_mul(1_103_515_245).wrapping_add(12_345);
         if n <= 1 {
             return 0;
@@ -186,7 +186,7 @@ impl Game {
         ((u64::from(self.triggers.rng) * n as u64) >> 32) as i64
     }
 
-    fn now(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         self.clock.total_minutes() as u64
     }
 
@@ -194,14 +194,14 @@ impl Game {
         self.triggers.vars.get(name).cloned().or_else(|| self.story().and_then(|s| s.vars.get(name)).map(|v| v.1.clone()))
     }
 
-    fn var_int(&self, name: &str) -> i64 {
+    pub(super) fn var_int(&self, name: &str) -> i64 {
         match self.var_value(name) {
             Some(VarValue::Int(n)) => n,
             _ => 0,
         }
     }
 
-    fn set_var(&mut self, name: &str, value: VarValue, queue: &mut VecDeque<When>) {
+    pub(super) fn set_var(&mut self, name: &str, value: VarValue, queue: &mut VecDeque<When>) {
         if self.var_value(name).as_ref() != Some(&value) {
             self.note(Trace::Var { name: name.to_string(), value: value.clone() });
             self.triggers.vars.insert(name.to_string(), value);
@@ -275,33 +275,7 @@ impl Game {
         }
     }
 
-    /// Runs one trigger action. Only the variable and dialog arms are here; the rest of the
-    /// actions are ported by S3-E/F of the Studio round (2026-12-01).
-    fn act(&mut self, a: &Act, story: &Story, queue: &mut VecDeque<When>) {
-        match a {
-            Act::Set(name, v) => self.set_var(name, v.clone(), queue),
-            Act::Add { name, value, min, max } => {
-                let mut v = self.var_int(name).saturating_add(*value);
-                if let Some(lo) = min {
-                    v = v.max(*lo);
-                }
-                if let Some(hi) = max {
-                    v = v.min(*hi);
-                }
-                self.set_var(name, VarValue::Int(v), queue);
-            }
-            Act::RandomVar(name, lo, hi) => {
-                let v = VarValue::Int(lo + self.draw(hi - lo + 1));
-                self.set_var(name, v, queue);
-            }
-            Act::Dialog(id) => self.open_dialog(id, story),
-            // S3-E/F: the other actions (gold, items, armies, battles, endings) are ported there.
-            _ => {}
-        }
-    }
-
-    // ---- v2 :1368-1424 ----
-    fn open_dialog(&mut self, id: &str, story: &Story) {
+    pub(super) fn open_dialog(&mut self, id: &str, story: &Story) {
         let Some(d) = story.dialogs.iter().find(|d| d.id == id) else { return };
         let choices: Vec<String> = d.choices.iter().filter(|c| c.cond.iter().all(|x| self.holds(x))).map(|c| c.id.clone()).collect();
         self.note(Trace::Dialog { id: d.id.clone(), choices: choices.clone() });
@@ -311,7 +285,7 @@ impl Game {
         self.triggers.dialogs.push(PendingDialog { id: d.id.clone(), choices });
     }
 
-    fn army_ref(&self, id: ArmyId) -> Option<&Army> {
+    pub(super) fn army_ref(&self, id: ArmyId) -> Option<&Army> {
         self.world.armies.iter().chain(self.world.inactive.iter()).find(|a| a.id == id)
     }
 
@@ -329,11 +303,11 @@ impl Game {
         }
     }
 
-    fn location_ref(&self, b: u16) -> Option<&crate::rules::world::Location> {
+    pub(super) fn location_ref(&self, b: u16) -> Option<&crate::rules::world::Location> {
         self.world.locations.iter().find(|l| l.id == b)
     }
 
-    fn slots_mut(&mut self, who: Who) -> Vec<&mut [Option<SpellSlot>; SPELL_SLOTS]> {
+    pub(super) fn slots_mut(&mut self, who: Who) -> Vec<&mut [Option<SpellSlot>; SPELL_SLOTS]> {
         match who {
             Who::Player | Who::Pack => self.squad.iter_mut().map(|u| &mut u.spells).collect(),
             Who::Named(k) => self.squad.iter_mut().filter(|u| u.named == k).map(|u| &mut u.spells).collect(),
@@ -351,7 +325,7 @@ impl Game {
         }
     }
 
-    fn recount_if_hero(&mut self, who: Who) {
+    pub(super) fn recount_if_hero(&mut self, who: Who) {
         if matches!(who, Who::Player | Who::Pack | Who::Named(_)) {
             self.mark_dirty(ai::HERO);
             self.recount_hero();

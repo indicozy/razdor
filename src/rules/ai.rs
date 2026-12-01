@@ -1194,6 +1194,61 @@ impl Game {
         self.world.armies.insert(k, a);
     }
 
+    /// Army `i`'s record as a fresh one, for Razdor package armies only (S3-E/F; the map load
+    /// keeps its own inline setup in `ai_init`): it stands in the building under it, and scores
+    /// every building before it has any income or village average. Then its building defence,
+    /// its first noon (today's 12:00, or tomorrow's when that has passed), its income and a
+    /// village average of 50, no path, and its facing: a stationary guard faces no direction,
+    /// the others the map load's south.
+    pub(crate) fn fresh_mind(&mut self, i: usize) {
+        let now = self.clock.total_minutes();
+        let day = MINUTES_PER_DAY as f64;
+        let cell = self.world.armies[i].tile(&self.world.map);
+        let standing = self.world.location_covering(cell);
+        let bill = army_wages(&self.content, &self.world.armies[i].troops);
+        {
+            let m = &mut self.world.armies[i].mind;
+            m.standing = standing;
+            m.clean.clear();
+            // The recount comes before the defence is written (0x4a1ff0): a fresh record
+            // counts none.
+            m.strength_bd = 0;
+            m.wage_bill = bill;
+            m.income = 0;
+            m.village_avg = 0;
+        }
+        self.rescore_buildings(i);
+        // Everyone counts as paid at the start: a troop never paid would desert at the first noon
+        // (`ai_noon`, `max_time_not_upkeep`).
+        let stamp = now as u64;
+        for t in self.world.armies[i].troops.iter_mut().filter(|t| t.last_paid == 0) {
+            t.last_paid = stamp;
+        }
+        let defence = standing.map_or(0, |l| self.world.locations[l].garrison_defence);
+        let a = &mut self.world.armies[i];
+        let m = &mut a.mind;
+        m.defence = defence;
+        m.idle = 0;
+        // A fresh record has no path.
+        m.walked = 0;
+        m.no_path = true;
+        a.budget = 0.0;
+        let mut noon = (now / day).floor() * day + day / 2.0;
+        if noon < now {
+            noon += day;
+        }
+        m.next_noon = noon;
+        m.income = a.ai.extra_income;
+        m.village_avg = 50;
+        m.village_today = 50;
+        // A stationary guard faces no direction; the others face the map load's direction, south.
+        if stationary(a) {
+            a.mind.facing_none = true;
+        } else {
+            a.mind.stand_facing = Some(LOAD_FACING);
+        }
+    }
+
     // ------------------------------------------------------------------------------------
     // Parties: the hero and the armies
     // ------------------------------------------------------------------------------------
