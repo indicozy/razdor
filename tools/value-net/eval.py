@@ -85,6 +85,9 @@ def table_rows(D, sel, nets):
         r = {"method": name, "n": int(len(correct)), "agree": 100 * correct.mean(), "lo": 100 * lo, "hi": 100 * hi}
         if p is not None:
             r.update(auc=auc(p, y), brier=float(np.mean((p - y) ** 2)), logloss=logloss(p, y))
+        else:
+            # A hard 0/1 predictor: its Brier score is 1 - agreement.
+            r.update(brier=float(1 - correct.mean()), hard=True)
         mm = D["m_ok"][sel] & D["ro_ok"][sel]
         if mpred is not None:
             r["margin_mae"] = float(np.mean(np.abs(np.clip(mpred, -1, 1) - D["margin"][sel])[mm]))
@@ -101,6 +104,8 @@ def table_rows(D, sel, nets):
 def fmt(r):
     if "auc" in r:
         extra = f"AUC {r['auc']:.4f} | Brier {r['brier']:.4f} | logloss {r['logloss']:.4f}"
+    elif r.get("hard"):
+        extra = f"AUC - | Brier {r['brier']:.4f} (hard 0/1 = 1 - agreement) | logloss -"
     else:
         extra = "AUC - | Brier - | logloss -"
     mae = f"{r['margin_mae']:.4f}" if "margin_mae" in r else "-"
@@ -142,10 +147,12 @@ def main():
     rand = D["set_names"].index(RANDOM_SET)
     held = (D["split"] == 1) & (D["sp"] != 0)
     subsets = {"full": held, "random": held & (D["set"] == rand)}
-    cks = {nm: torch.load(os.path.join(args.ckpt, f"{nm}.pt"), weights_only=False) for nm in args.names}
+    cks = {nm: torch.load(os.path.join(args.ckpt, f"{nm}.pt"), weights_only=True) for nm in args.names}
     lines = [f"# M1 measurement (B3) on {os.path.basename(args.data.rstrip('/'))}", "",
              f"Held-out split 1: {int(held.sum())} positions with a self-play end, in {len(np.unique(D['cluster'][held]))} battles; "
-             f"random custom battles: {int(subsets['random'].sum())} positions. The rollout and search rows are the baselines.", ""]
+             f"held-out random custom battles: {int(subsets['random'].sum())} positions in "
+             f"{len(np.unique(D['cluster'][subsets['random']]))} battles (few battles: the intervals there are wide). "
+             "The rollout and search rows are the baselines.", ""]
     res = {}
     for label, sel in subsets.items():
         rows, results, _ = table_rows(D, sel, args.names)

@@ -110,14 +110,20 @@ class Model(unittest.TestCase):
         self.assertEqual(tuple(net(g, u, occ).shape), (4, 3))
         self.assertEqual(net.weights(), 134 * 8 + 8 + 67 * 32 + 32 + (16 + 32) * 64 + 64 + 64 * 3 + 3)
 
-    def test_an_empty_side_contributes_nothing(self):
+    def test_an_unoccupied_cell_changes_nothing(self):
+        torch.manual_seed(0)
         net = ValueNet(8, 3, fields=3).eval()
         g = torch.rand(2, 3)
         u = torch.rand(2, 36, 3)
         occ = torch.zeros(2, 36, dtype=torch.bool)
+        occ[:, :18] = True  # only the own side is occupied
+        base = net(g, u, occ)
+        u2 = u.clone()
+        u2[:, 18:] = 99.0  # the other side's cells are empty: what they hold must not count
+        self.assertTrue(torch.allclose(base, net(g, u2, occ)))
         occ2 = occ.clone()
         occ2[:, 18:] = True
-        self.assertFalse(torch.allclose(net(g, u, occ), net(g, u, occ2)))
+        self.assertFalse(torch.allclose(base, net(g, u, occ2)))
 
 
 class EndToEnd(unittest.TestCase):
@@ -145,7 +151,7 @@ class EndToEnd(unittest.TestCase):
         self.run_train("S", 8, "S8")
         self.run_train("R", 8, "R8")
         self.assertTrue(os.path.exists(os.path.join(self.ckpt, "S8.pt")))
-        ck = torch.load(os.path.join(self.ckpt, "R8.pt"), weights_only=False)
+        ck = torch.load(os.path.join(self.ckpt, "R8.pt"), weights_only=True)
         self.assertEqual(ck["gdim"], len(GLOBALS) + 4)
         with open(os.path.join(self.ckpt, "norm.json"), encoding="utf-8") as f:
             norm = json.load(f)
