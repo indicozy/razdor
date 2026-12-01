@@ -44,6 +44,7 @@ use super::*;
 use crate::rules::recording::hook;
 use crate::rules::recording::stream::{EngineInput, MaxCode};
 
+mod doctrine;
 mod ponder;
 mod tables;
 
@@ -179,6 +180,9 @@ pub struct MaxBudget {
     pub lost_play: LostPlay,
     /// The rollouts' moves ([`RolloutPolicy`]); the table keys are salted apart from the original's.
     pub rollout: RolloutPolicy,
+    /// The lab's doctrine ([`doctrine`]): near-tied root moves and lost-position moves are
+    /// chosen by threat and target rules, not by the damage tie-break. Lab only; off in the game.
+    pub doctrine: bool,
 }
 
 impl MaxBudget {
@@ -190,12 +194,12 @@ impl MaxBudget {
     }
 
     /// The battle on screen: [`MAX_AI_BUDGET`] per decision.
-    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original };
+    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original, doctrine: false };
 
     /// No clock: at most `max_depth` actions ahead and `max_nodes` positions, the same
     /// choice on any machine.
     pub const fn fixed(max_depth: u32, max_nodes: u64) -> MaxBudget {
-        MaxBudget { time: None, max_depth, max_nodes, short_rollouts: false, parallel: false, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original }
+        MaxBudget { time: None, max_depth, max_nodes, short_rollouts: false, parallel: false, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original, doctrine: false }
     }
 }
 
@@ -597,7 +601,7 @@ impl Battle {
     /// allows. With `strike_open` (a damaging strike is among `moves`), a step or a pass is
     /// allowed only when it beats the best damaging strike's score by more than one unit's
     /// worth (the 2026-10-20 report #1037, candidate B). Returns the index and its exact score.
-    fn root_pick(&self, moves: &[MaxMove], values: &[i64], eps: i64, strike_open: bool) -> (usize, i64) {
+    fn root_pick(&self, moves: &[MaxMove], values: &[i64], eps: i64, strike_open: bool, doctrine: bool) -> (usize, i64) {
         let Some(id) = self.active() else { return (0, values[0]) };
         let allowed: Vec<i64> = if strike_open {
             let best_strike = moves.iter().zip(values).filter(|(m, _)| self.damaging(id, **m)).map(|(_, &v)| v).max().unwrap_or(-INF);
@@ -607,7 +611,8 @@ impl Battle {
             values.to_vec()
         };
         let best = allowed.iter().copied().max().unwrap_or(values[0]);
-        let k = self.tie_pick(moves, &allowed, best, eps);
+        let doc = doctrine.then(|| doctrine::Doctrine::new(self));
+        let k = self.tie_pick(moves, &allowed, best, eps, doc.as_ref());
         (k, values[k])
     }
 
@@ -632,20 +637,22 @@ impl Battle {
     /// ([`Battle::worth_taken`]) is played, the earliest (the original's order) on a tie. A move
     /// with a score at or above that floor is exact (the search's windows sit below it), so the
     /// pick is the same whatever the threads' timing.
-    fn tie_pick(&self, moves: &[MaxMove], values: &[i64], best_v: i64, eps: i64) -> usize {
+    fn tie_pick(&self, moves: &[MaxMove], values: &[i64], best_v: i64, eps: i64, doc: Option<&doctrine::Doctrine>) -> usize {
         let Some(id) = self.active() else { return 0 };
         let floor = (best_v - eps).max(values[0]);
-        let mut pick: Option<(usize, i64)> = None;
+        // With the doctrine, the doctrine's score comes first (0 without it, so the same pick).
+        let mut pick: Option<(usize, i64, i64)> = None;
         for (i, &m) in moves.iter().enumerate() {
             if values[i] < floor {
                 continue;
             }
             let taken = self.worth_taken(id, m);
-            if pick.is_none_or(|(_, t)| taken > t) {
-                pick = Some((i, taken));
+            let score = doc.map_or(0, |d| doctrine::score(self, id, m, d));
+            if pick.is_none_or(|(_, s, t)| (score, taken) > (s, t)) {
+                pick = Some((i, score, taken));
             }
         }
-        pick.map_or(0, |(i, _)| i)
+        pick.map_or(0, |(i, _, _)| i)
     }
 
     /// `team`'s worth left: each standing unit's tactical value × its share of HP left, plus
@@ -724,6 +731,7 @@ impl Battle {
             prefetch,
             help: (None, None),
             open_strike: root.damaging_open(id),
+            doctrine: budget.doctrine,
             salt: budget.key_salt(),
             model: budget.player_model,
             human: budget.rollout == RolloutPolicy::Human,
@@ -778,6 +786,7 @@ impl Battle {
             // 8 actions and half a million positions.)
             MaxStakes::Campaign if value <= -WIN / 2 => {
                 (choice, value) = match (budget.lost_play, &first) {
+                    (LostPlay::BestRollout, Some((moves, values))) if budget.doctrine => doctrine::lost_pick(self, id, moves, values).unwrap_or((original, original_value)),
                     (LostPlay::BestRollout, Some((moves, values))) => best_rollout(moves, values).unwrap_or((original, original_value)),
                     _ => (original, original_value),
                 }
@@ -878,6 +887,8 @@ struct Search<'a> {
     help: (Option<Battle>, Option<Battle>),
     /// The root's unit has a damaging strike open ([`Battle::root_pick`]).
     open_strike: bool,
+    /// The lab's doctrine picks among near-tied root moves ([`MaxBudget::doctrine`]).
+    doctrine: bool,
     /// The table key salt and the player model of the budget ([`MaxBudget`]).
     salt: StateKey,
     model: bool,
@@ -1189,7 +1200,7 @@ impl<'a> Search<'a> {
             self.prefetch.expect("prefetching").finish();
         }
         if let Some(eps) = slack {
-            let (k, v) = b.root_pick(moves, &values, eps, strike);
+            let (k, v) = b.root_pick(moves, &values, eps, strike, self.doctrine);
             (best, best_v) = (moves[k], v);
         }
         Some((best, best_v, original_value, values))
@@ -1230,6 +1241,7 @@ impl<'a> Search<'a> {
             prefetch: None,
             help: (None, None),
             open_strike: self.open_strike,
+            doctrine: self.doctrine,
             salt: self.salt,
             model: self.model,
             human: self.human,
@@ -1349,7 +1361,7 @@ impl<'a> Search<'a> {
         match values {
             Some(values) if all && !self.aborted && at < moves.len() => match slack {
                 Some(eps) => {
-                    let (k, v) = b.root_pick(moves, &values, eps, strike);
+                    let (k, v) = b.root_pick(moves, &values, eps, strike, self.doctrine);
                     Some((moves[k], v, values[0], values))
                 }
                 None => Some((moves[at], v, values[0], values)),
