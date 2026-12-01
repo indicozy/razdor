@@ -215,6 +215,11 @@ fn crop(p: &Pixels, x: usize, y: usize, w: usize, h: usize) -> Option<Pixels> {
         let start = (row * p.w + x) * 4;
         rgba.extend_from_slice(&p.rgba[start..start + w * 4]);
     }
+    // An empty cell (palace and obelisk: no original map uses them, so the atlas holds no picture)
+    // is no picture: the palette shows its fallback instead of a blank tile.
+    if rgba.chunks_exact(4).all(|px| px[3] == 0) {
+        return None;
+    }
     Some(Pixels { w, h, rgba })
 }
 

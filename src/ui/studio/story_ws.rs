@@ -59,7 +59,7 @@ impl super::Viewer<'_> {
         };
         let _ = kit::header(ui, ic::FLAG, tr("Triggers"), &story.map);
         let target = self.pkg.clone().zip(self.maps.map.clone());
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(target.is_some(), egui::Button::new(format!("+ {}", tr("New trigger")))).clicked() {
                 if let Some((pkg, map)) = &target {
                     let made = st::new_trigger_steps(pkg, map);
@@ -81,7 +81,9 @@ impl super::Viewer<'_> {
         for node in story.nodes.iter().filter(|n| n.kind == Kind::Trigger && n.name.to_lowercase().contains(&query)) {
             let selected = self.selected_trigger.as_deref() == Some(node.id.as_str());
             ui.horizontal(|ui| {
-                if ui.selectable_label(selected, &node.name).clicked() {
+                // The name is cut with an ellipsis when the row is narrow; the full name is in the hover text.
+                let name = ui.add(egui::Button::new(node.name.as_str()).selected(selected).truncate()).on_hover_text(&node.name);
+                if name.clicked() {
                     *self.selected_trigger = Some(node.id.clone());
                 }
                 // The detail is the event's id and its argument ("hero_enters <place>"): the id's label

@@ -34,20 +34,22 @@ impl super::Viewer<'_> {
             });
         });
         ui.separator();
-        egui::Grid::new("story_vars_table").striped(true).num_columns(3).spacing([14.0, 6.0]).show(ui, |ui| {
-            ui.weak(tr("Variable name"));
-            ui.weak(tr("Type and start"));
-            ui.weak(tr("Used"));
-            ui.end_row();
-            for located in &pkg.vars {
-                let name = located.value.name.clone();
-                if let Some(to) = forms::text_field(ui, &format!("var_name_{name}"), &name, 160.0) {
-                    self.rename_variable(&pkg, &name, &to);
-                }
-                ui.label(kind_and_start(&located.value.kind, &located.value.default));
-                self.usage_cell(ui, &pkg, &name);
+        egui::ScrollArea::vertical().id_salt("story_vars_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("story_vars_table").striped(true).num_columns(3).spacing([14.0, 6.0]).show(ui, |ui| {
+                ui.weak(tr("Variable name"));
+                ui.weak(tr("Type and start"));
+                ui.weak(tr("Used"));
                 ui.end_row();
-            }
+                for located in &pkg.vars {
+                    let name = located.value.name.clone();
+                    if let Some(to) = forms::text_field(ui, &format!("var_name_{name}"), &name, 160.0) {
+                        self.rename_variable(&pkg, &name, &to);
+                    }
+                    ui.label(kind_and_start(&located.value.kind, &located.value.default));
+                    self.usage_cell(ui, &pkg, &name);
+                    ui.end_row();
+                }
+            });
         });
     }
 

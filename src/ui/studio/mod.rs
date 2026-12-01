@@ -713,8 +713,11 @@ impl StudioScreen {
         let problems = self.all_problems();
         let errors = problems.iter().filter(|d| matches!(d.severity, Severity::Error)).count();
         if errors > self.errors_seen {
-            // A new error opens the drawer on Problems by itself.
-            self.drawer_open = true;
+            // A new error opens the drawer on Problems by itself (not on a short phone-landscape window,
+            // where the drawer stays collapsed until the player taps it).
+            if ctx.screen_rect().height() >= 600.0 {
+                self.drawer_open = true;
+            }
             self.drawer = Drawer::Problems;
         }
         self.errors_seen = errors;
@@ -778,7 +781,11 @@ impl StudioScreen {
         };
         let mut drawer_open = self.drawer_open;
         let mut drawer = self.drawer;
-        let drawer_h = if drawer_open { theme::DRAWER_OPEN_H } else { theme::DRAWER_CLOSED_H };
+        // Open height: 22% of the window, at most 200 px. The drawer starts collapsed (`drawer_open: false`),
+        // so a short phone-landscape window shows only the tab row until the player taps it.
+        let screen_h = ctx.screen_rect().height();
+        let open_h = (screen_h * 0.22).min(theme::DRAWER_OPEN_H);
+        let drawer_h = if drawer_open { open_h } else { theme::DRAWER_CLOSED_H };
         egui::TopBottomPanel::bottom("studio_drawer")
             .exact_height(drawer_h)
             .resizable(false)
