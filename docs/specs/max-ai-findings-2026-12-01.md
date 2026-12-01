@@ -55,11 +55,26 @@ inference in pure Rust (bit-identical to the Python reference on 200/200 positio
   83.5%, net R (rollout + net) 96.3% (within the rollout's interval). Pilot nets inside Max (M2 smoke, 400 starts):
   vs `max:600:lost` 50.0% (R) and 50.4% (S64), p ≈ 1: no gain at pilot size; S makes a search node 1.7× cheaper
   (37 vs 64 µs). The full dataset (v1) and its M1/M2 rerun are the binding test.
+- v1 (2026-12-01): 2.6M positions from 4,825 starts (~4,000 battles), 24 GB; training on 1M split-0 positions
+  (the loader reads only the selected rows: ~10.6 GB). Held out (split 1, 267,866 positions, 605 battles): agreement with
+  the self-play outcome rollout 95.4% [93.4, 97.2], S32 86.8%, S64 86.7%, R 95.6% [93.7, 97.1]. Same as the pilot with
+  200× the positions: more data of this kind does not help (the battles, not the positions, are the sample).
+- Override test (`tools/value-net/flip_sweep.py`): "the rollout's verdict unless S is confident the other way", threshold
+  chosen on split-0 validation only: S32 best gain 0.00 pp (t = 0.999), S64 negative at every t; on split 1 S32 +0.01 pp
+  (15 flips), S64 -0.52 pp. The net does not beat the rollout as a judge of strong play.
+- Headroom: the rollout is wrong on 4.6% of held-out positions (12,218), and they sit in only 72 battles (the top 10 hold
+  66%, the top one 22%). The game is decided early in most battles; few positions are contested.
+- Fixed bug for the search: training features are always from the side to move, but the search leaf asked the net from
+  the searching side also where the opponent moves (out of distribution at about half the leaves; the pilot M2 ran so).
+- `search_value` scoring 7.6% in eval.py is an artifact (unlabelled searches count as misses), not an inverted label.
 
 ## 5. Simulator profile (value-net/SIMSPEED.md)
 
 Key hashing ~25% of self-play time (murmur3 12%, write_key 9.5%), option lists ~6.4%, allocation churn ~15%.
 Speedups implemented behaviour-identically on `max-speed-2026-12-01` (see docs/perf/ideas-ledger.md for numbers).
+Result: streaming `Mix128` key hash, long-strike targets as an array, ledger rows: -1.5% instructions (84.5–85.0G →
+83.2–83.8G), identical moves (max_bench nodes, 88 battles, 300 verifier verdicts). A variant without the per-word
+xorshift was -8% but weakens the key (owner's call). A legal-options cache was skipped (no single mutation gateway).
 
 ## How to repeat
 
