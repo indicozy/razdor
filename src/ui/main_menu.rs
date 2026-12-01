@@ -1067,14 +1067,21 @@ fn oval_edge(top: f32, bottom: f32) -> f32 {
 }
 
 /// The promo's hover and press over its whole block `hit`: a press opens the link. Returns whether
-/// the block is lit (hovered or pressed).
-fn promo_pointer(hit: Rect, url: &str) -> bool {
+/// the block is lit (hovered or pressed). A press also counts the click (`telemetry::Hub::link_out`,
+/// anonymous) under the ad's `id`, from the place `from`.
+fn promo_pointer(hit: Rect, url: &str, id: &str, from: &str) -> bool {
     // Under an open window the promo is not live (as the buttons under it are not): its target is
     // disabled, so it neither lights nor opens the link.
     let (hover, down, pressed) = super::widgets::button_state(hit, !super::widgets::input_blocked());
     if pressed {
         cue(Cue::Button);
         open_link(url);
+        if let Some(hub) = razdor::telemetry::hub() {
+            let today = razdor::telemetry::now_secs() / 86_400;
+            if let Err(e) = hub.link_out(id, from, today) {
+                razdor::diag!("link-out: not counted: {e:?}");
+            }
+        }
     }
     hover || down
 }
@@ -1113,7 +1120,7 @@ fn desktop_promo(k: f32, bottom: f32, promo: &super::ads::Promo) {
         let widest = lines.iter().map(|l| measure(l, size).width).fold(0.0, f32::max).max(pic_w);
         let cap_top = pic.y - 6.0 * k - lines.len() as f32 * pitch;
         let hit = Rect::new(right - widest, cap_top, widest, pic.y + pic.h - cap_top);
-        let lit = promo_pointer(hit, &promo.url);
+        let lit = promo_pointer(hit, &promo.url, &promo.id, "game-desktop");
         let ink = if lit { chrome::GOLD } else { PROMO_INK };
         for (i, line) in lines.iter().enumerate() {
             let w = measure(line, size).width;
@@ -1157,7 +1164,7 @@ fn upright_beside(k: f32, dp: f32, bottom: f32, promo: &super::ads::Promo) {
         let block_h = lines.len() as f32 * pitch + gap + pic_h;
         let block = Rect::new(left, bottom - block_h, width, block_h);
         let pic = Rect::new(left, bottom - pic_h, width, pic_h);
-        let lit = promo_pointer(block, &promo.url);
+        let lit = promo_pointer(block, &promo.url, &promo.id, "game-phone-upright");
         let ink = if lit { chrome::GOLD } else { PROMO_INK };
         for (i, line) in lines.iter().enumerate() {
             chrome::shadow_text(line, left, block.y + i as f32 * pitch + size * 0.85, size, ink);
@@ -1207,7 +1214,7 @@ fn upright_promo(k: f32, dp: f32, bottom: f32, promo: &super::ads::Promo) {
         let pitch = size * 1.25;
         let block_h = lines.len() as f32 * pitch;
         let (row, pic) = upright_row(left, row_w, bottom, pic_w, pic_h, block_h);
-        let lit = promo_pointer(row, &promo.url);
+        let lit = promo_pointer(row, &promo.url, &promo.id, "game-phone-upright");
         let ink = if lit { chrome::GOLD } else { PROMO_INK };
         let cap_top = row.y + (row.h - block_h) / 2.0;
         for (i, line) in lines.iter().enumerate() {
@@ -1249,7 +1256,7 @@ fn sideways_promo(k: f32, dp: f32, promo: &super::ads::Promo) {
         let pitch = size * 1.25;
         let gap = 8.0 * k;
         let (block, pic) = sideways_block(left, screen_height(), pic_w, pic_h, lines.len() as f32 * pitch, gap);
-        let lit = promo_pointer(block, &promo.url);
+        let lit = promo_pointer(block, &promo.url, &promo.id, "game-phone-sideways");
         let ink = if lit { chrome::GOLD } else { PROMO_INK };
         for (i, line) in lines.iter().enumerate() {
             chrome::shadow_text(line, left, block.y + i as f32 * pitch + size * 0.85, size, ink);
