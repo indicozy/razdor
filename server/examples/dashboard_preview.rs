@@ -177,6 +177,7 @@ fn main() {
         storage: Figures { used_bytes: 1_700_000_000, max_bytes: 2_000_000_000, free_bytes: 900_000_000, min_free_bytes: 500_000_000, over: false },
         countries: Vec::new(),
         downloads: Default::default(),
+        links_out: Vec::new(),
     };
 
     std::fs::write(&out, page_html("Razdor stats", &render(&sm))).expect("write the preview page");

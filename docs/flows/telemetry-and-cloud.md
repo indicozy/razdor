@@ -49,6 +49,17 @@ starts after that battle instead (unknown id 404; not together with `after`).
 
 Framed bodies (`razdor_wire::frame`): a `u32` length, a JSON header, the raw bytes.
 
+### Link-outs (`POST /v1/out`)
+
+An anonymous count of clicks on links to outside sites. No install id, no consent needed. Body: `link`
+(the target's name), `from` (where the click came from, one of `LINK_OUT_FROM`), `first` (the person's first
+click on that link that day), optional `day`. Two sources: the game's main-menu ad (`game-desktop`,
+`game-phone-upright`, `game-phone-sideways`; sent whatever the consent) and the site's four Thorny Times
+links (`site-footer`, `site-home-button`, `site-home-list`, `site-popup`; `sendBeacon`, `text/plain`).
+The server keeps no IP. A click is stored in `daily_out(day, link, src, clicks, firsts)`; `day` is clamped to
+the last 7 days; each IP counts at most 20 hits a day (`abuse::OUT_PER_IP_DAY`), the rest are dropped. The
+admin page shows them in «Links out» and `summary.json` in `links_out`.
+
 ### Gates, in order
 
 Every analytics write goes through the same gates (`server/src/analytics.rs`, `admit`):

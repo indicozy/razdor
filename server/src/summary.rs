@@ -159,6 +159,18 @@ pub struct Summary {
     pub countries: Vec<Named>,
     /// The download counters of the chart range (`downloads::downloads`).
     pub downloads: crate::downloads::Downloads,
+    /// The link-out clicks of the chart range (`/v1/out`), most clicked first.
+    pub links_out: Vec<LinkOutRow>,
+}
+
+/// One outside link's clicks over the chart range, per place it was clicked from.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct LinkOutRow {
+    pub link: String,
+    pub from: String,
+    pub clicks: i64,
+    /// The clicks that were the sender's first click on that link that day.
+    pub firsts: i64,
 }
 
 fn named(rows: Vec<(String, i64)>) -> Vec<Named> {
@@ -507,6 +519,7 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
         .await?;
     let countries = crate::downloads::countries(st, from).await?;
     let downloads = crate::downloads::downloads(st, from).await?;
+    let links_out = links_out(st, from).await?;
     Ok(Summary {
         generated_at: now,
         range_days: range,
@@ -531,7 +544,26 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
         storage: st.budget.figures(),
         countries,
         downloads,
+        links_out,
     })
+}
+
+/// The link-out clicks from `from` on (`daily_out`), most clicked first.
+async fn links_out(st: &AppState, from: i64) -> Result<Vec<LinkOutRow>, ApiError> {
+    st.stats
+        .read(move |c| {
+            let rows = c
+                .prepare(
+                    "SELECT link, src, SUM(clicks), SUM(firsts) FROM daily_out WHERE day >= ?1
+                     GROUP BY link, src ORDER BY SUM(clicks) DESC, link, src LIMIT 200",
+                )?
+                .query_map(params![from], |r| {
+                    Ok(LinkOutRow { link: r.get(0)?, from: r.get(1)?, clicks: r.get(2)?, firsts: r.get(3)? })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
 }
 
 #[cfg(test)]

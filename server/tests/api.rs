@@ -1382,3 +1382,82 @@ async fn an_unverified_verdict_is_listed_filtered_and_migrated_from_suspicious()
     assert_eq!(still["rows"].as_array().map(Vec::len), Some(1));
     assert_eq!(still["rows"][0]["id"], json!(second));
 }
+
+/// A link-out body (`/v1/out`): the link, the place it was clicked from, and whether it was the
+/// sender's first click on that link.
+fn out_body(link: &str, from: &str, first: bool) -> Value {
+    json!({ "link": link, "from": from, "first": first })
+}
+
+#[tokio::test]
+async fn a_link_out_counts_a_click_and_its_first() {
+    let h = harness("out", Limits::default());
+    let r = post_json(&h, "/v1/out", &out_body("thorny-times", "site-footer", true)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(count(&h, "SELECT COALESCE(SUM(clicks), 0) FROM daily_out").await, 1);
+    assert_eq!(count(&h, "SELECT COALESCE(SUM(firsts), 0) FROM daily_out").await, 1);
+    let again = post_json(&h, "/v1/out", &out_body("thorny-times", "site-footer", false)).await;
+    assert_eq!(again.status, StatusCode::NO_CONTENT);
+    assert_eq!(count(&h, "SELECT COALESCE(SUM(clicks), 0) FROM daily_out").await, 2);
+    assert_eq!(count(&h, "SELECT COALESCE(SUM(firsts), 0) FROM daily_out").await, 1);
+}
+
+#[tokio::test]
+async fn a_link_out_sent_as_text_plain_is_accepted() {
+    let h = harness("out-text", Limits::default());
+    let body = out_body("thorny-times", "site-home-button", true).to_string().into_bytes();
+    let r = call(&router(h.st.clone()), "POST", "/v1/out", &[("content-type", "text/plain;charset=UTF-8".into())], body)
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(count(&h, "SELECT COALESCE(SUM(clicks), 0) FROM daily_out").await, 1);
+}
+
+#[tokio::test]
+async fn a_link_out_from_an_unknown_place_is_a_400() {
+    let h = harness("out-bad", Limits::default());
+    let r = post_json(&h, "/v1/out", &out_body("thorny-times", "elsewhere", true)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(count(&h, "SELECT COUNT(*) FROM daily_out").await, 0);
+}
+
+#[tokio::test]
+async fn the_21st_link_out_from_one_ip_in_a_day_is_not_counted() {
+    let h = harness("out-cap", Limits::default());
+    for _ in 0..21 {
+        let r = post_json(&h, "/v1/out", &out_body("thorny-times", "game-desktop", false)).await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(count(&h, "SELECT COALESCE(SUM(clicks), 0) FROM daily_out").await, 20);
+}
+
+#[tokio::test]
+async fn a_link_out_day_is_clamped_to_the_last_week() {
+    let h = harness("out-day", Limits::default());
+    let today = day_of(NOW);
+    let mut body = out_body("thorny-times", "site-popup", false);
+    body["day"] = json!(today - 30);
+    assert_eq!(post_json(&h, "/v1/out", &body).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(count(&h, "SELECT MIN(day) FROM daily_out").await, today - 7);
+}
+
+#[tokio::test]
+async fn the_summary_and_the_dashboard_show_the_link_outs() {
+    let h = harness("out-summary", Limits::default());
+    let empty = summary::build(&h.st, 30).await.expect("builds");
+    assert!(empty.links_out.is_empty());
+    assert!(admin::render(&empty).contains("none yet"));
+
+    post_json(&h, "/v1/out", &out_body("thorny-times", "site-footer", true)).await;
+    post_json(&h, "/v1/out", &out_body("thorny-times", "site-footer", false)).await;
+    post_json(&h, "/v1/out", &out_body("thorny-times", "game-desktop", true)).await;
+    post_json(&h, "/v1/out", &out_body("evolution", "site-home-list", true)).await;
+    let sm = summary::build(&h.st, 30).await.expect("builds");
+    assert_eq!(sm.links_out.len(), 3);
+    assert_eq!(sm.links_out[0].link, "thorny-times");
+    assert_eq!(sm.links_out[0].from, "site-footer");
+    assert_eq!((sm.links_out[0].clicks, sm.links_out[0].firsts), (2, 1));
+    let html = admin::render(&sm);
+    assert!(html.contains("Links out"));
+    assert!(html.contains("<td>thorny-times</td><td>site-footer</td>"));
+    assert!(html.contains("<th>Total</th>"));
+}

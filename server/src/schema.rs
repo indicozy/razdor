@@ -180,7 +180,8 @@ CREATE TABLE IF NOT EXISTS daily_github (
     downloads INTEGER NOT NULL,
     PRIMARY KEY (day, repo, tag, name)
 );
--- Link-outs per UTC day, link, place (`/v1/out`): clicks, and the first clicks of a person that day.
+-- Link-outs per UTC day, link, place (`/v1/out`): clicks, and firsts = the clicks that were the
+-- sender's first click on that link (not the day's first click).
 -- No address, no install id.
 CREATE TABLE IF NOT EXISTS daily_out (
     day INTEGER NOT NULL,
