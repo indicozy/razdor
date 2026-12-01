@@ -13,7 +13,36 @@ use super::inspector_kit as kit;
 use super::story_forms;
 use super::vocab_labels;
 
+/// The menu title of a trigger template: the catalog text of its English name.
+fn template_title(name: &str) -> String {
+    match name {
+        "Hero enters an area: dialog" => tr("Hero enters an area: dialog").to_string(),
+        "Every week: message" => tr("Every week: message").to_string(),
+        "Army defeated: victory" => tr("Army defeated: victory").to_string(),
+        "Dialog choice: set a variable" => tr("Dialog choice: set a variable").to_string(),
+        other => other.to_string(),
+    }
+}
+
 impl super::Viewer<'_> {
+    /// Creates a trigger from its steps (a new triggers file first, when the map has none), as one
+    /// undo step per step, then selects it. A failure goes to the log.
+    fn create_trigger(&mut self, label: &str, made: Result<(String, Vec<st::Step>), String>) {
+        let result = made.and_then(|(id, steps)| {
+            for step in steps {
+                match step {
+                    st::Step::Create(file, text) => self.ws.create_text_file(&file, &text, label)?,
+                    st::Step::Edit(file, edits) => self.ws.apply_doc(&file, label, &edits)?,
+                }
+            }
+            Ok(id)
+        });
+        match result {
+            Ok(id) => *self.selected_trigger = Some(story_graph::trigger_id(&id)),
+            Err(e) => self.log.push(e),
+        }
+    }
+
     /// The shown map's story, if a package and a map are shown.
     fn story(&self) -> Option<Story> {
         let pkg = self.pkg.as_deref()?;
@@ -29,9 +58,24 @@ impl super::Viewer<'_> {
             return;
         };
         let _ = kit::header(ui, ic::FLAG, tr("Triggers"), &story.map);
+        let target = self.pkg.clone().zip(self.maps.map.clone());
         ui.horizontal(|ui| {
-            let _ = ui.add_enabled(false, egui::Button::new(format!("+ {}", tr("New trigger")))).on_disabled_hover_text(tr("Coming soon"));
-            let _ = ui.add_enabled(false, egui::Button::new(tr("From template"))).on_disabled_hover_text(tr("Coming soon"));
+            if ui.add_enabled(target.is_some(), egui::Button::new(format!("+ {}", tr("New trigger")))).clicked() {
+                if let Some((pkg, map)) = &target {
+                    let made = st::new_trigger_steps(pkg, map);
+                    self.create_trigger(tr("New trigger"), Ok(made));
+                }
+            }
+            egui::ComboBox::from_id_salt("studio-story-template").selected_text(tr("From template")).show_ui(ui, |ui| {
+                for t in &razdor::studio::templates::TEMPLATES {
+                    if ui.selectable_label(false, template_title(t.name)).clicked() {
+                        if let Some((pkg, map)) = &target {
+                            let made = st::template_steps(pkg, map, t.body);
+                            self.create_trigger(tr("From template"), made);
+                        }
+                    }
+                }
+            });
         });
         let query = kit::search_with(ui, "studio-story-trigger-search", tr("Search")).to_lowercase();
         for node in story.nodes.iter().filter(|n| n.kind == Kind::Trigger && n.name.to_lowercase().contains(&query)) {

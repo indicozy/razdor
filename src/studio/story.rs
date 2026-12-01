@@ -731,15 +731,31 @@ pub fn wire_trigger(pkg: &Package, text_of: &dyn Fn(&str) -> Option<String>, tri
     Ok(vec![Step::Edit(t.file.clone(), set_trigger_list(trigger, "then", &rows, false))])
 }
 
+/// The first free `trigger_N` id (N from 1) among the package's triggers.
+fn free_trigger_id(pkg: &Package) -> String {
+    let taken: Vec<&str> = pkg.triggers.iter().map(|t| t.value.id.as_str()).collect();
+    (1..).map(|n| format!("trigger_{n}")).find(|c| !taken.contains(&c.as_str())).unwrap_or_default()
+}
+
 /// The steps of a new trigger on `map`: a `game_start` with no actions, under a free id (returned).
 pub fn new_trigger_steps(pkg: &Package, map: &str) -> (String, Vec<Step>) {
-    let taken: Vec<String> = pkg.triggers.iter().map(|t| t.value.id.clone()).collect();
-    let id = free_name(&taken, "new_trigger");
+    let id = free_trigger_id(pkg);
     let when = event_row("game_start", &[]);
     let (file, create) = trigger_file(pkg, map);
     let mut steps: Vec<Step> = create.into_iter().collect();
     steps.push(Step::Edit(file, vec![new_trigger(&id, map, &when, &[])]));
     (id, steps)
+}
+
+/// The steps of a new trigger on `map` made from a template body (see `templates`), under a free id
+/// (returned). Its fields are the template's, with the new id and map.
+pub fn template_steps(pkg: &Package, map: &str, body: &str) -> Result<(String, Vec<Step>), String> {
+    let id = free_trigger_id(pkg);
+    let fields = super::templates::trigger_fields(body, &id, map)?;
+    let (file, create) = trigger_file(pkg, map);
+    let mut steps: Vec<Step> = create.into_iter().collect();
+    steps.push(Step::Edit(file, vec![DocEdit::Push { path: vec![], key: "trigger".into(), fields }]));
+    Ok((id, steps))
 }
 
 /// The steps of a new dialog on `map` (`dialogs/<map>.toml`, created when missing): its title and
