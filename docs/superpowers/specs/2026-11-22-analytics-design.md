@@ -40,6 +40,15 @@ to train the AI (backlog 1577).
    slowest frame parts, only in sessions over 5 minutes.
 Never sent: hero or save names, chat, typed text, anything outside the game.
 
+## Link-outs (added later)
+
+Not part of the consent list above. `POST /v1/out` counts clicks on links to outside sites, anonymously: no
+install id, no IP kept, no consent needed. The game's main-menu ad sends it (three `from` values, one per
+layout), and the site sends it for its four Thorny Times links (`sendBeacon`, `text/plain`). The server stores
+`daily_out(day, link, src, clicks, firsts)`, clamps `day` to the last 7 days, and counts at most 20 hits per IP
+per day. The admin «Links out» table and `summary.json` `links_out` read it. The wire format is in `crates/wire`
+(`analytics.rs`, `LinkOut`).
+
 ## Retention and the player's rights
 - Raw events and performance 180 days, raw pings 90 days, then per-day aggregates forever. Battles forever
   (training data, nothing personal). Crash reports 1 year; their saves 90 days.

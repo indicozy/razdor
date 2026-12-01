@@ -71,6 +71,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route(paths::PING, post(analytics::ping).layer(small))
+        .route(paths::OUT, post(analytics::out).layer(DefaultBodyLimit::max(512)))
         .route(paths::EVENTS, post(analytics::events).layer(DefaultBodyLimit::max(limits::MAX_EVENT_BODY)))
         .route(paths::PERF, post(analytics::perf).layer(DefaultBodyLimit::max(limits::MAX_PERF_BODY)))
         .route(paths::CRASH, post(analytics::crash).layer(DefaultBodyLimit::max(limits::MAX_CRASH_BODY)))

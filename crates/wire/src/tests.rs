@@ -441,3 +441,42 @@ fn framed_refuses_cut_and_oversized_headers() {
 fn limits_are_consistent() {
     assert_eq!(limits::LINK_ALPHABET.len(), 31, "digits 2-9 and 23 letters");
 }
+
+fn out(link: &str, from: &str) -> LinkOut {
+    LinkOut { link: link.into(), from: from.into(), first: false, day: None }
+}
+
+#[test]
+fn a_link_out_round_trips_and_validates() {
+    let v = LinkOut { first: true, day: Some(20_423), ..out("thorny-times", "game-desktop") };
+    round(&v);
+    v.validate().unwrap();
+    let text = r#"{"link":"thorny-times","from":"game-desktop","first":true,"day":20423}"#;
+    let back: LinkOut = serde_json::from_str(text).expect("the contract body");
+    assert_eq!(back, v);
+    // The website's beacon sends only link, from and first; the rest is optional.
+    let bare: LinkOut = serde_json::from_str(r#"{"link":"a1","from":"site-footer"}"#).unwrap();
+    assert!(!bare.first && bare.day.is_none());
+    bare.validate().unwrap();
+}
+
+#[test]
+fn a_link_out_refuses_bad_link_and_unknown_place() {
+    for from in LINK_OUT_FROM {
+        out("thorny-times", from).validate().unwrap();
+    }
+    refused(&out("thorny-times", "game-tablet"), "from");
+    refused(&out("", "site-home-list"), "link");
+    refused(&out("Thorny", "site-home-list"), "link");
+    refused(&out("a/b", "site-home-list"), "link");
+    refused(&out("a_b", "site-home-list"), "link");
+    refused(&out(&"a".repeat(33), "site-home-list"), "link");
+    out(&"a".repeat(32), "site-home-list").validate().unwrap();
+}
+
+#[test]
+fn a_link_out_ignores_unknown_fields() {
+    let text = r#"{"link":"x","from":"site-popup","schema":1,"install_id":"0123456789abcdef0123456789abcdef"}"#;
+    let v: LinkOut = serde_json::from_str(text).expect("extra fields");
+    v.validate().unwrap();
+}

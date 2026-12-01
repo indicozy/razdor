@@ -41,6 +41,8 @@ pub struct AdText {
 /// The ad as the menu draws it: its link, its captions and its picture, decoded once.
 pub struct Promo {
     pub url: String,
+    /// The ad's id for the link-out count (`ad_id`): its folder's name, cleaned.
+    pub id: String,
     caption_ru: String,
     caption_en: String,
     pub texture: Texture2D,
@@ -93,13 +95,30 @@ pub fn ad_folders(root: &Path) -> Vec<PathBuf> {
 }
 
 /// The first ad among `folders` (in their order) whose `ad.ini` parses and whose picture
-/// `load_image` accepts (given the picture's path). The picture is the loader's result.
-pub fn select_ad<T>(folders: &[PathBuf], load_image: impl Fn(&Path) -> Option<T>) -> Option<(AdText, T)> {
+/// `load_image` accepts (given the picture's path). The ad's folder, its text and the picture
+/// (the loader's result).
+pub fn select_ad<T>(folders: &[PathBuf], load_image: impl Fn(&Path) -> Option<T>) -> Option<(PathBuf, AdText, T)> {
     folders.iter().find_map(|dir| {
         let text = parse_ad(&std::fs::read_to_string(dir.join(AD_FILE)).ok()?)?;
         let image = load_image(&dir.join(&text.image))?;
-        Some((text, image))
+        Some((dir.clone(), text, image))
     })
+}
+
+/// The id an ad's clicks are counted under (pure): the folder's name, lowercased, a space or `_` as
+/// `-`, every other character outside `[a-z0-9-]` dropped, cut to 32 characters; `ad` when nothing is left.
+pub fn ad_id(folder: &Path) -> String {
+    let name = folder.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let id: String = name
+        .chars()
+        .filter_map(|c| match c {
+            ' ' | '_' => Some('-'),
+            'a'..='z' | '0'..='9' | '-' => Some(c),
+            _ => None,
+        })
+        .take(32)
+        .collect();
+    if id.is_empty() { "ad".to_string() } else { id }
 }
 
 /// The places to look in, in order (pure): `RAZDOR_ADS_DIR` alone when it names one; else the copy of
@@ -123,13 +142,13 @@ fn roots() -> Vec<PathBuf> {
 fn find_promo() -> Option<Promo> {
     roots().iter().find_map(|root| {
         let folders = ad_folders(root);
-        let (text, image) = select_ad(&folders, |path| {
+        let (folder, text, image) = select_ad(&folders, |path| {
             let bytes = std::fs::read(path).ok()?;
             Image::from_file_with_format(&bytes, None).ok()
         })?;
         let texture = Texture2D::from_image(&image);
         texture.set_filter(FilterMode::Linear);
-        Some(Promo { url: text.url, caption_ru: text.caption_ru, caption_en: text.caption_en, texture })
+        Some(Promo { url: text.url, id: ad_id(&folder), caption_ru: text.caption_ru, caption_en: text.caption_en, texture })
     })
 }
 
@@ -239,10 +258,21 @@ mod tests {
         write_ad(&root, "d-also-good", "url=https://second.example/\nimage=capsule.png\n", Some(png));
         let folders = ad_folders(&root);
         // The loader accepts any file that exists (no decoding in this test).
-        let (ad, bytes) = select_ad(&folders, |p| std::fs::read(p).ok()).expect("an ad");
+        let (folder, ad, bytes) = select_ad(&folders, |p| std::fs::read(p).ok()).expect("an ad");
+        assert_eq!(folder, root.join("c-good"));
         assert_eq!(ad.url, "https://good.example/");
         assert_eq!(bytes, png);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_ad_id_is_its_folder_name_cleaned_and_short() {
+        assert_eq!(ad_id(Path::new("/ads/Thorny Times_2")), "thorny-times-2");
+        assert_eq!(ad_id(Path::new("/ads/Razdor.Ad!#1")), "razdorad1");
+        assert_eq!(ad_id(Path::new("/ads/Новая")), "ad", "letters outside a-z are dropped");
+        assert_eq!(ad_id(Path::new("/")), "ad", "no file name, no id");
+        let long = format!("/ads/{}", "a".repeat(40));
+        assert_eq!(ad_id(Path::new(&long)).len(), 32);
     }
 
     #[test]

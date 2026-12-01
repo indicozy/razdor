@@ -5,7 +5,8 @@
 //!
 //! Gating, twice: an item of the `Consent` class is refused at queueing unless the consent is yes, and
 //! `worker::step` sends it only while the consent is yes. Turning the consent off purges the queued
-//! consent items. The ping and the delete request are the `Always` class.
+//! consent items. The ping, the delete request and the anonymous link-out count (a click on a promo
+//! link: the link's id and where it was clicked, no install id) are the `Always` class.
 
 pub mod battles;
 pub mod decisions;
@@ -29,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use queue::{Class, Meta, PushError, Queue};
-use razdor_wire::analytics::{InstallDelete, Ping};
+use razdor_wire::analytics::{InstallDelete, LinkOut, Ping};
 use razdor_wire::{paths, Validate};
 use state::{Consent, State};
 
@@ -179,6 +180,16 @@ impl Hub {
         };
         self.enqueue_checked(paths::PING, Class::Always, &ping)?;
         Ok(true)
+    }
+
+    /// Counts a click on a promo link (`link`, its ad's id) from `from` (`game-desktop`, …) for `today`
+    /// (days since 1970). Anonymous and always sent: no install id, only whether this is the first click
+    /// on that link from this install (`first`), kept in the state.
+    pub fn link_out(&self, link: &str, from: &str, today: u64) -> Result<(), Refused> {
+        let first = self.with_state(|s| s.links_out.insert(link.to_string()));
+        let out = LinkOut { link: link.to_string(), from: from.to_string(), first, day: i64::try_from(today).ok() };
+        self.enqueue_checked(paths::OUT, Class::Always, &out)?;
+        Ok(())
     }
 
     /// «Удалить мои данные»: the server is asked to delete the old id's data; the queue is emptied
@@ -502,6 +513,39 @@ mod tests {
         assert_ne!(hub.install_id(), before);
         let paths: Vec<String> = hub.queue().metas().map(|m| m.path.clone()).collect();
         assert_eq!(paths, [paths::INSTALL_DELETE.to_string()], "the old id's events are not sent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The queued link-out bodies (`/v1/out`), in order, as JSON.
+    fn link_outs(hub: &Hub) -> Vec<serde_json::Value> {
+        let seqs: Vec<u64> = hub.queue().metas().filter(|m| m.path == paths::OUT).map(|m| m.seq).collect();
+        seqs.into_iter().map(|seq| serde_json::from_slice(&hub.queue().body(seq).unwrap()).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_link_out_is_queued_anonymously_and_survives_saying_no() {
+        let (hub, dir) = hub("link-out");
+        hub.set_consent(Consent::No, "1.6.2");
+        assert_eq!(hub.link_out("thorny-times", "game-desktop", 20_000), Ok(()));
+        hub.set_consent(Consent::No, "1.6.2");
+        let outs = link_outs(&hub);
+        assert_eq!(outs.len(), 1, "queued with consent No, kept by the purge");
+        assert_eq!(outs[0]["link"], "thorny-times");
+        assert_eq!(outs[0]["from"], "game-desktop");
+        assert_eq!(outs[0]["first"], true);
+        assert_eq!(outs[0]["day"], 20_000);
+        assert!(outs[0].get("install_id").is_none(), "no install id in a link-out");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_first_click_on_a_link_is_first() {
+        let (hub, dir) = hub("link-out-first");
+        hub.link_out("thorny-times", "game-desktop", 20_000).unwrap();
+        hub.link_out("thorny-times", "game-phone-upright", 20_000).unwrap();
+        hub.link_out("other-ad", "game-desktop", 20_000).unwrap();
+        let firsts: Vec<bool> = link_outs(&hub).iter().map(|o| o["first"].as_bool().unwrap()).collect();
+        assert_eq!(firsts, [true, false, true]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

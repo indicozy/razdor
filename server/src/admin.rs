@@ -141,6 +141,34 @@ form.inline{display:inline}\
 .card .big{font-size:20px}svg.chart{min-width:600px}table.wide{min-width:560px}}";
 
 /// Escapes text for HTML.
+/// The «Links out» section: clicks on the outside links (`/v1/out`) over the chart range.
+pub fn links_out_section(rows: &[crate::summary::LinkOutRow]) -> String {
+    let mut b = String::from("<section id=\"links-out\"><h2>Links out</h2>");
+    b.push_str("<p class=\"muted\">Clicks on the links to outside sites, over the chart range. Anonymous: no install id, no address kept. First clicks: the sender's first click on that link that day.</p>");
+    if rows.is_empty() {
+        b.push_str("<p class=\"muted\">none yet</p></section>");
+        return b;
+    }
+    b.push_str("<table><thead><tr><th>Link</th><th>From</th><th class=\"num\">Clicks</th><th class=\"num\">First clicks</th></tr></thead><tbody>");
+    for r in rows {
+        let _ = write!(
+            b,
+            "<tr><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+            esc(&r.link),
+            esc(&r.from),
+            r.clicks,
+            r.firsts
+        );
+    }
+    let clicks: i64 = rows.iter().map(|r| r.clicks).sum();
+    let firsts: i64 = rows.iter().map(|r| r.firsts).sum();
+    let _ = write!(
+        b,
+        "<tr><th>Total</th><th></th><th class=\"num\">{clicks}</th><th class=\"num\">{firsts}</th></tr></tbody></table></section>"
+    );
+    b
+}
+
 pub fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -451,7 +479,7 @@ fn range_links(current: i64) -> String {
 const MENU: &str = "<nav class=\"menu\" aria-label=\"Sections\">\
 <a href=\"#overview\">Overview</a><a href=\"#players\">Players</a><a href=\"#adoption\">Adoption</a><a href=\"#maps\">Maps</a>\
 <a href=\"#crashes\">Crashes</a><a href=\"#performance\">Performance</a><a href=\"#cloud\">Cloud</a>\
-<a href=\"#admin\">Admin</a></nav>";
+<a href=\"#links-out\">Links out</a><a href=\"#admin\">Admin</a></nav>";
 
 /// The dashboard's HTML, from the same numbers as the JSON. Works without the script; the script
 /// only adds sorting, the filter, the tooltips and the copy buttons.
@@ -708,6 +736,7 @@ pub fn render(sm: &Summary) -> String {
 
     // Admin: storage, bans, the links and logout.
     b.push_str(&crate::downloads::section_html(&sm.countries, &sm.downloads));
+    b.push_str(&links_out_section(&sm.links_out));
     b.push_str("<section id=\"admin\"><h2>Admin</h2><h3>Storage</h3>");
     let state = if s.over {
         "<span class=\"bad\">over the budget: no new uploads</span>"
@@ -1042,6 +1071,7 @@ mod tests {
             storage: Figures { used_bytes: 850, max_bytes: 1000, free_bytes: 900, min_free_bytes: 100, over: false },
             countries: Vec::new(),
             downloads: Default::default(),
+            links_out: Vec::new(),
         }
     }
 

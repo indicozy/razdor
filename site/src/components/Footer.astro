@@ -14,7 +14,7 @@ const version = latest()?.version ?? "";
 // The award badges of the old web: the site's own 88x31 pictures (public/retro) and the game's (/art, outside git).
 const badges = [
   { src: `${B}retro/razdor-88x31.gif`, alt: "Razdor", href: href(lang, "") },
-  { src: `${B}art/thorny-88x31.png`, alt: "Thorny Times", href: "https://store.steampowered.com/app/2182610/" },
+  { src: `${B}art/thorny-88x31.png`, alt: "Thorny Times", href: "https://store.steampowered.com/app/2182610/", out: "site-footer" },
   { src: `${B}retro/discord-88x31.gif`, alt: S.common.discord, href: "https://discord.gg/wmMksmWFDM" },
   { src: `${B}retro/notepad-88x31.gif`, alt: S.common.download, href: href(lang, "download/") },
   { src: `${B}retro/browsers-88x31.gif`, alt: S.common.wiki, href: href(lang, "wiki/") },
@@ -33,7 +33,7 @@ const other = lang === "ru" ? "en" : "ru";
   </nav>
   <ul class="badges" aria-label={S.common.badges}>
     {badges.map((b) => (
-      <li><a href={b.href} target={b.href.startsWith("http") ? "_blank" : undefined} rel={b.href.startsWith("http") ? "noopener" : undefined}><img src={b.src} alt={b.alt} width="88" height="31" loading="lazy" /></a></li>
+      <li><a href={b.href} data-out={b.out} target={b.href.startsWith("http") ? "_blank" : undefined} rel={b.href.startsWith("http") ? "noopener" : undefined}><img src={b.src} alt={b.alt} width="88" height="31" loading="lazy" /></a></li>
     ))}
   </ul>
   <p class="small-print">{fill(L.footerSmall, { version })}</p>

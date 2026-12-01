@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 /// The player's answer to «Помочь Раздору?». `Unknown` until the question is answered.
@@ -37,6 +39,9 @@ pub struct State {
     /// so a restart keeps the draw.
     #[serde(default)]
     pub battle_offset: Option<SlotOffset>,
+    /// The promo links already counted (`Hub::link_out`): the first click on each one is `first`.
+    #[serde(default)]
+    pub links_out: BTreeSet<String>,
 }
 
 /// One hour slot's battle-upload offset: `secs` past the slot's boundary.
