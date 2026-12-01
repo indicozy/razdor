@@ -479,3 +479,13 @@ Drag an area on the map · Esc cancels = Обведите область на к
 Outline an area = Обвести область
 Pick on the map = Выбрать на карте
 The pick lost its row. = Строка для выбора на карте пропала.
+
+# Inspector field labels (keys of the map tables)
+Id = Идентификатор
+Max gold = Максимум золота
+Recruit = Вербовка
+Classes = Классы
+Radius = Радиус
+Active = Активна
+Kind = Вид
+Sprite = Спрайт

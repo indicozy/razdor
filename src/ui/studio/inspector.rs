@@ -31,6 +31,9 @@ impl Viewer<'_> {
         };
         let file = format!("maps/{map}/map.toml");
         let pkg = self.ws.package();
+        // A value that is a text key shows its text in the UI language (as `story_dialogs` does).
+        let lang = super::lang();
+        let resolve = |key: &str| pkg.as_deref().and_then(|p| p.texts.get(lang)).and_then(|m| m.get(key)).cloned();
         let Some(spec) = pkg.as_deref().and_then(|p| p.maps.get(&map)).and_then(|m| m.spec.as_ref()) else {
             kit::note(ui, tr("The map has no build yet: wait for it"));
             return;
@@ -59,7 +62,7 @@ impl Viewer<'_> {
         let mut asks: Vec<(&'static str, Ask)> = Vec::new();
         kit::section(ui, "inspector-fields", &id, tr("Fields"), true, &query, |ui| {
             for field in &fields {
-                draw_field(ui, &query, field, &mut asks);
+                draw_field(ui, &query, field, &resolve, &mut asks);
             }
         });
 
@@ -79,27 +82,63 @@ impl Viewer<'_> {
 /// One field's row: its editor by type. A text or number is typed into a buffer that is written
 /// when the field loses focus; a flag is written when it changes; an array is shown, not edited
 /// here (the Script tab edits it).
-fn draw_field(ui: &mut Ui, query: &str, field: &Field, asks: &mut Vec<(&'static str, Ask)>) {
+/// The label of a field's row: the key's name in the UI language, the key itself when unknown.
+fn field_label(key: &str) -> String {
+    match key {
+        "id" => tr("Id"),
+        "type" => tr("Type"),
+        "name" => tr("Name"),
+        "description" => tr("Description"),
+        "cell" => tr("Cell"),
+        "size" => tr("Size"),
+        "faction" => tr("Faction"),
+        "income" => tr("Income"),
+        "gold_max" => tr("Max gold"),
+        "garrison" => tr("Garrison"),
+        "recruit" => tr("Recruit"),
+        "classes" => tr("Classes"),
+        "mana" => tr("Mana"),
+        "troops" => tr("Troops"),
+        "model" => tr("Model"),
+        "ship" => tr("Ship"),
+        "gold" => tr("Gold"),
+        "leader" => tr("Leader"),
+        "battle" => tr("Battle"),
+        "radius" => tr("Radius"),
+        "active" => tr("Active"),
+        "kind" => tr("Kind"),
+        "sprite" => tr("Sprite"),
+        other => other,
+    }
+    .to_string()
+}
+
+fn draw_field(ui: &mut Ui, query: &str, field: &Field, resolve: &dyn Fn(&str) -> Option<String>, asks: &mut Vec<(&'static str, Ask)>) {
     let key = field.key;
+    let label = field_label(key);
     let shown = field.value.clone().unwrap_or_default();
     let changed = Some(field.value.is_some());
     let out = match field.ty {
         FieldTy::Text | FieldTy::Integer | FieldTy::Cell => {
             let id = Id::new(("inspect-field", key, shown.as_str()));
-            kit::row(ui, query, key, key, changed, |ui| {
+            kit::row(ui, query, &label, key, changed, |ui| {
                 let mut buf: String = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.clone());
                 let r = ui.add(TextEdit::singleline(&mut buf).id(id).desired_width(f32::INFINITY));
+                // A text key shows its text beside the editor; the key stays the value and the hover.
+                if let Some(text) = resolve(&shown) {
+                    ui.label(RichText::new(text).weak()).on_hover_text(shown.as_str());
+                }
                 let commit = (r.lost_focus() && buf != shown).then(|| buf.clone());
                 ui.data_mut(|d| d.insert_temp(id, buf));
                 commit.map(Ask::Set)
             })
         }
-        FieldTy::Bool => kit::row(ui, query, key, key, changed, |ui| {
+        FieldTy::Bool => kit::row(ui, query, &label, key, changed, |ui| {
             let mut on = shown == "true";
             let r = ui.checkbox(&mut on, "");
             r.changed().then(|| Ask::Set(on.to_string()))
         }),
-        FieldTy::Array => kit::row(ui, query, key, key, changed, |ui| {
+        FieldTy::Array => kit::row(ui, query, &label, key, changed, |ui| {
             ui.label(RichText::new(if shown.is_empty() { "—" } else { shown.as_str() }).monospace());
             kit::note(ui, tr("Edit in the Script tab"));
             None::<Ask>
