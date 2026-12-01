@@ -64,7 +64,7 @@ inference in pure Rust (bit-identical to the Python reference on 200/200 positio
   (15 flips), S64 -0.52 pp. The net does not beat the rollout as a judge of strong play.
 - Headroom: the rollout is wrong on 4.6% of held-out positions (12,218), and they sit in only 72 battles (the top 10 hold
   66%, the top one 22%). The game is decided early in most battles; few positions are contested.
-- Fixed bug for the search: training features are always from the side to move, but the search leaf asked the net from
+- Bug found for the search (not fixed yet): training features are always from the side to move, but the search leaf asked the net from
   the searching side also where the opponent moves (out of distribution at about half the leaves; the pilot M2 ran so).
 - `search_value` scoring 7.6% in eval.py is an artifact (unlabelled searches count as misses), not an inverted label.
 
