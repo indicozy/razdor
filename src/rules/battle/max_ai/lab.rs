@@ -13,6 +13,8 @@
 //! - `h2h` ([`head_to_head`]): each start is played to its end from the start, configuration `a`
 //!   on one side and `b` on the other, one game per orientation. `orig` is the original AI's
 //!   `auto_step`; `max:N` is «Максимум» at a node budget of N.
+//! - `diverge` ([`diverge`]): per side, the first decision where `a` and `b` choose differently,
+//!   in lockstep from the start (game A is `a` on both sides), with the winners of A and of B.
 //!
 //! Budgets are node limits at the game's depth ([`budget`]), no clock and one thread, so the rows
 //! repeat exactly on every machine.
@@ -329,6 +331,110 @@ pub fn head_to_head(fetched: &[u8], content: &Arc<Content>, a: Config, other: Co
         }));
     }
     Ok(rows)
+}
+
+/// The `diverge` diagnostic for one battle file, one row per side `s`: the first decision of `s`
+/// at which `a` and `b` choose differently. Game A plays `a` on both sides, in lockstep from the
+/// start; at each decision of `s` both configurations choose from game A's position, and the
+/// first different choice ends the scan. The winners of game A and of game B (`b` on `s`, `a` on
+/// the other side) come with it.
+pub fn diverge(fetched: &[u8], content: &Arc<Content>, a: Config, b: Config) -> Result<Vec<Value>, String> {
+    let o = open(fetched, content)?;
+    let battle_id = o.meta.get("id").cloned().unwrap_or(Value::Null);
+    let mut rows = Vec::with_capacity(2);
+    for side in [Team::Enemy, Team::Player] {
+        let side_name = if side == Team::Player { "player" } else { "enemy" };
+        let mut row = json!({
+            "battle": battle_id,
+            "side": side_name,
+            "config_a": a.label(),
+            "config_b": b.label(),
+            "winner_a": play_game(&o, side, a, a).winner,
+            "winner_b": play_game(&o, side, b, a).winner,
+        });
+        let found = first_divergence(&o, side, a, b).unwrap_or_else(|| json!({"divergence": "none"}));
+        if let (Some(map), Value::Object(fields)) = (row.as_object_mut(), found) {
+            map.extend(fields);
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// The first decision of `side` in game A (`a` on both sides) at which `a` and `b` choose
+/// differently, as the row's fields; `None` when the game ends or stops first with no difference.
+fn first_divergence(o: &Opened, side: Team, a: Config, b: Config) -> Option<Value> {
+    let mut g = o.start.rebuild(o.content.clone());
+    if g.is_deploying() {
+        g.begin();
+    }
+    let tables = MaxTables::default();
+    let mut k = 0usize;
+    for _ in 0..AUTO_PLAY_STEPS {
+        if g.outcome() != Outcome::Ongoing {
+            break;
+        }
+        let Some(id) = g.active() else { break };
+        let mover = g.fighters[id].team;
+        let Some(da) = decide(&g, a, &tables) else { break };
+        if mover == side {
+            let db = decide(&g, b, &tables);
+            if Some(da.0) != db.as_ref().map(|m| m.0) {
+                let f = &g.fighters[id];
+                let b_desc = match &db {
+                    Some(m) => describe(&g, m.0),
+                    None => json!({"kind": "no choice"}),
+                };
+                return Some(json!({
+                    "divergence": "at",
+                    "decision": k,
+                    "round": g.round,
+                    "unit": {
+                        "name": f.name,
+                        "level": f.level,
+                        "hp": f.hp,
+                        "max_hp": f.max_hp(),
+                        "unit": f.unit.0,
+                        "team": format!("{:?}", f.team),
+                    },
+                    "a": describe(&g, da.0),
+                    "b": b_desc,
+                }));
+            }
+            k += 1;
+        }
+        g.play_max_move(da);
+    }
+    None
+}
+
+/// The choice `cfg` makes in `g`: the original AI's plan, or «Максимум»'s search at its budget
+/// (`None` when the search gives no choice).
+fn decide(g: &Battle, cfg: Config, tables: &MaxTables) -> Option<MaxMove> {
+    match cfg.budget() {
+        Some(budget) => g.max_choice_with(budget, Some(tables), None).map(|r| r.choice),
+        None => Some(MaxMove(g.plan(false))),
+    }
+}
+
+/// A plan as the row shows it: the target and its state, the cell, or the pass.
+fn describe(g: &Battle, plan: Option<Plan>) -> Value {
+    match plan {
+        None => json!({"kind": "skip"}),
+        Some(Plan::Act(t, kind)) => {
+            let f = &g.fighters[t];
+            json!({
+                "kind": format!("{kind:?}"),
+                "target": f.name,
+                "target_team": format!("{:?}", f.team),
+                "target_cell": format!("{:?}/{}", f.slot.row, f.slot.col),
+                "target_hp": f.hp,
+                "target_max_hp": f.max_hp(),
+            })
+        }
+        Some(Plan::Move(s)) => json!({"kind": "move", "cell": format!("{:?}/{}", s.row, s.col)}),
+        Some(Plan::Pass) => json!({"kind": "pass"}),
+    }
 }
 
 /// The `choices` diagnostic for one battle file, the data of the human rollout rules

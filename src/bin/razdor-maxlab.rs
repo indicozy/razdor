@@ -9,6 +9,8 @@
 //!   print nothing (counted on stderr).
 //! - `razdor-maxlab h2h --a CONFIG --b CONFIG <battle file>...`: each battle played to its end, two
 //!   games (both orientations). CONFIG is `orig` or `max:<nodes>`.
+//! - `razdor-maxlab diverge --a CONFIG --b CONFIG <battle file>...`: per side, the first decision
+//!   where the two configurations choose differently (lockstep, game A is `a` on both sides).
 //!
 //! Each battle file is what `GET /v1/battles/{id}` returns (the metadata, then the record, framed).
 //! Exit 0 when the run went through; exit 2 on a usage error or when the install cannot be loaded.
@@ -21,7 +23,7 @@ use razdor::rules::battle::lab::{self, Config, DEFAULT_NODES};
 use razdor::rules::content::Content;
 use serde_json::json;
 
-const USAGE: &str = "usage: razdor-maxlab fallback [--nodes N] <battle file>...\n       razdor-maxlab h2h --a CONFIG --b CONFIG <battle file>...\n       razdor-maxlab choices <battle file>...";
+const USAGE: &str = "usage: razdor-maxlab fallback [--nodes N] <battle file>...\n       razdor-maxlab h2h --a CONFIG --b CONFIG <battle file>...\n       razdor-maxlab diverge --a CONFIG --b CONFIG <battle file>...\n       razdor-maxlab choices <battle file>...";
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
@@ -57,7 +59,7 @@ fn main() -> ExitCode {
             };
             (nodes, None, None)
         }
-        "h2h" => {
+        "h2h" | "diverge" => {
             let mut parse = |name: &str| match take_option(&mut args, name) {
                 Some(Some(c)) => Config::parse(&c).ok(),
                 _ => None,
@@ -103,7 +105,7 @@ fn main() -> ExitCode {
             continue;
         }
         match (a, b) {
-            (Some(a), Some(b)) => match lab::head_to_head(&bytes, &content, a, b) {
+            (Some(a), Some(b)) => match if mode == "diverge" { lab::diverge(&bytes, &content, a, b) } else { lab::head_to_head(&bytes, &content, a, b) } {
                 Ok(rows) => rows.iter().for_each(|r| println!("{r}")),
                 Err(reason) => println!("{}", json!({"battle": name, "error": reason})),
             },
