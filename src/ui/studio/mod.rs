@@ -29,6 +29,8 @@ mod grid;
 mod inspector_kit;
 mod inspector;
 mod story_ws;
+mod forms;
+mod story_forms;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -374,7 +376,7 @@ impl StudioScreen {
                         _ => return Err(format!("unknown workspace {v}")),
                     });
                 }
-                Some(("trigger", v)) => self.selected_trigger = Some(v.to_string()),
+                Some(("trigger", v)) => self.selected_trigger = Some(razdor::studio::story_graph::trigger_id(v)),
                 _ => return Err(format!("unknown studio option {opt}")),
             }
         }

@@ -1,14 +1,16 @@
-//! The Story workspace's tabs (S5.1 shell): the shown map's triggers and dialogs and variables, read from
-//! the package through `razdor::studio::story_graph`, and the DT events of the map (read only). The
-//! trigger form, the dialogs and the variables only show what is there; editing comes in S5.2 and later.
+//! The Story workspace's tabs: the shown map's triggers, the selected trigger's form (when, if, then,
+//! through `story_forms`), the dialogs and variables (read only), and the DT events of the map (read
+//! only). The trigger form's edits go through `Workspace::apply_doc`, one undo step each.
 
 use egui_macroquad::egui;
 use egui::Ui;
 use egui_phosphor::regular as ic;
 use razdor::i18n::tr;
+use razdor::studio::story as st;
 use razdor::studio::story_graph::{self, Kind, Story};
 
 use super::inspector_kit as kit;
+use super::story_forms;
 
 impl super::Viewer<'_> {
     /// The shown map's story, if a package and a map are shown.
@@ -49,9 +51,65 @@ impl super::Viewer<'_> {
         }
     }
 
-    /// The selected trigger's form (its when, if and then come in S5.2).
+    /// The selected trigger's form: its when, its if (conditions) and its then (actions). Each edit
+    /// goes to the trigger's file as one undo step (`Workspace::apply_doc`).
     pub(super) fn story_trigger_form(&mut self, ui: &mut Ui) {
-        self.story_selection(ui, tr("Trigger"));
+        let Some(story) = self.story() else {
+            kit::note(ui, tr("Open a map to see its triggers."));
+            return;
+        };
+        let Some(node) = self.selected_trigger.as_deref().and_then(|id| story.nodes.iter().find(|n| n.id == id)) else {
+            kit::note(ui, tr("Select a trigger in the list."));
+            return;
+        };
+        let _ = kit::header(ui, ic::FLAG, &node.name, tr("Trigger"));
+        let (name, file) = (node.name.clone(), node.file.clone());
+        let Some(pkg) = self.pkg.clone() else {
+            return;
+        };
+        let text = match self.ws.text_of(&file) {
+            Ok(text) => text,
+            Err(e) => {
+                kit::note(ui, e.as_str());
+                return;
+            }
+        };
+        let Some(draft) = st::trigger_draft(&text, &name) else {
+            kit::note(ui, tr("The trigger's text is not readable."));
+            return;
+        };
+        let opts = st::Options::of(&pkg, &story.map);
+        let texts = pkg.texts.get(razdor::pack::open::lang()).cloned().unwrap_or_default();
+        let cx = story_forms::Cx { opts: &opts, texts: &texts };
+        let mut edits = Vec::new();
+        kit::section(ui, "story-trigger", "when", tr("When"), true, "", |ui| {
+            match story_forms::row_editor(ui, "trigger-when", st::Section::Event, &draft.when, &cx, false, false) {
+                Ok(story_forms::RowAct::Changed(row)) => edits.push(st::set_when(&name, &row)),
+                Ok(_) => {}
+                Err(e) => self.log.push(e),
+            }
+        });
+        kit::section(ui, "story-trigger", "if", tr("If"), true, "", |ui| match story_forms::list_editor(ui, "trigger-if", st::Section::Cond, &draft.cond, &cx) {
+            Ok(Some(rows)) => {
+                let present = !rows.is_empty();
+                edits.extend(st::set_trigger_list(&name, "if", &rows, present));
+            }
+            Ok(None) => {}
+            Err(e) => self.log.push(e),
+        });
+        kit::section(ui, "story-trigger", "then", tr("Then"), true, "", |ui| match story_forms::list_editor(ui, "trigger-then", st::Section::Action, &draft.then, &cx) {
+            Ok(Some(rows)) => {
+                let present = !rows.is_empty();
+                edits.extend(st::set_trigger_list(&name, "then", &rows, present));
+            }
+            Ok(None) => {}
+            Err(e) => self.log.push(e),
+        });
+        if !edits.is_empty() {
+            if let Err(e) = self.ws.apply_doc(&file, "trigger form", &edits) {
+                self.log.push(e);
+            }
+        }
     }
 
     /// The map's dialogs, read only.
@@ -74,20 +132,5 @@ impl super::Viewer<'_> {
         for node in story.nodes.iter().filter(|n| n.kind == Kind::Var) {
             ui.label(format!("{}   {}", node.name, node.detail));
         }
-    }
-
-    /// The header of the selected node, or a hint to select one.
-    fn story_selection(&self, ui: &mut Ui, title: &str) {
-        let Some(story) = self.story() else {
-            kit::note(ui, tr("Open a map to see its triggers."));
-            return;
-        };
-        let Some(node) = self.selected_trigger.as_deref().and_then(|id| story.nodes.iter().find(|n| n.id == id)) else {
-            kit::note(ui, tr("Select a trigger in the list."));
-            return;
-        };
-        let _ = kit::header(ui, ic::FLAG, &node.name, title);
-        kit::note(ui, &node.detail);
-        kit::note(ui, tr("Editing comes in the next steps."));
     }
 }
