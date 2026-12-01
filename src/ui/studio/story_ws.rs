@@ -116,15 +116,4 @@ impl super::Viewer<'_> {
     pub(super) fn story_dialogs(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().id_salt("studio-story-dialogs").auto_shrink([false, false]).show(ui, |ui| self.story_dialog_panel(ui));
     }
-
-    /// The map's variables, read only.
-    pub(super) fn story_variables(&mut self, ui: &mut Ui) {
-        let Some(story) = self.story() else {
-            kit::note(ui, tr("Open a map to see its variables."));
-            return;
-        };
-        for node in story.nodes.iter().filter(|n| n.kind == Kind::Var) {
-            ui.label(format!("{}   {}", node.name, node.detail));
-        }
-    }
 }

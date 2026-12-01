@@ -10,6 +10,8 @@
 
 use toml_edit::{DocumentMut, InlineTable, Item, Value};
 
+use super::doc::{self, DocEdit};
+
 use crate::pack::load::Package;
 use crate::pack::triggers::{Action, Cond, Event};
 
@@ -111,6 +113,12 @@ fn scan(name: &str, site: &Site, conds: &[Cond], actions: &[Action], out: &mut V
 /// The text of a story file with the variable renamed: its `[vars]` key, the `var` of a condition
 /// and of a `var_changed` event, and the `set`, `add` and `random_var` of an action, in its triggers
 /// and in its dialogs' choices. `None` when nothing in it names `old`.
+/// The edit that declares a new variable `name` (starting at 0) in the `[vars]` table of a triggers
+/// file. The caller picks the file and checks the name is free.
+pub fn declare_edit(name: &str) -> DocEdit {
+    DocEdit::Set { path: vec![doc::table("vars")], key: name.to_string(), value: Value::from(0_i64) }
+}
+
 pub fn rename_in_story(text: &str, old: &str, new: &str) -> Result<Option<String>, String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut changed = false;
@@ -246,5 +254,19 @@ mod tests {
         let oath = variable_uses(&pkg, "oath");
         assert_eq!((oath.len(), oath[0].role, oath[0].line), (1, Role::Write, 4));
         assert!(variable_uses(&pkg, "nothing").is_empty());
+    }
+
+    #[test]
+    fn declare_edit_adds_the_variable_to_vars_table() {
+        let out = super::super::doc::apply_all("[vars]\nmet = 0\n", &[declare_edit("relic")]).unwrap();
+        assert!(out.contains("relic = 0"), "{out}");
+        assert!(out.contains("met = 0"), "{out}");
+    }
+
+    #[test]
+    fn declare_edit_creates_vars_table_when_missing() {
+        let out = super::super::doc::apply_all("", &[declare_edit("relic")]).unwrap();
+        assert!(out.contains("[vars]"), "{out}");
+        assert!(out.contains("relic = 0"), "{out}");
     }
 }

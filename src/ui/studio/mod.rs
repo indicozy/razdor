@@ -29,6 +29,7 @@ mod grid;
 mod inspector_kit;
 mod inspector;
 mod story_ws;
+mod story_vars;
 mod forms;
 mod story_forms;
 mod story_dialogs;
@@ -124,7 +125,7 @@ pub enum Tab {
     /// The Story's dialogs (`story_ws::Viewer::story_dialogs`).
     #[serde(rename = "dialogs")]
     Dialogs,
-    /// The Story's variables (`story_ws::Viewer::story_variables`).
+    /// The Story's variables (`story_vars::Viewer::story_variables`).
     #[serde(rename = "variables")]
     Variables,
 }

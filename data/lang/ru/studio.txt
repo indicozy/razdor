@@ -377,3 +377,17 @@ conditions use the variables' starting values = условия — по нача
 end = конец
 This map has no dialogs. = На этой карте нет диалогов.
 Dialog = Диалог
+
+# Variables tab: the table of the package's story variables
+Variable name = Имя
+Type and start = Тип и начало
+Used = Используется
+Not used = Не используется
+New variable = Новая
+number = число
+flag = флаг
+yes = да
+no = нет
+Show the trigger = Показать триггер
+No triggers file in the package = В пакете нет файла триггеров
+Show the dialog = Показать диалог
