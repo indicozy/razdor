@@ -92,6 +92,8 @@ const SHORT_MARGIN: i64 = 4;
 const SHORT_SALT: StateKey = 0x5348_4f52_5420_524f_4c4c_4f55_5420_2020;
 /// Tells the table entries of the player model's searches from the original's ([`MaxBudget::key_salt`]).
 const MODEL_SALT: StateKey = 0x4d4f_4445_4c20_4f50_504f_4e45_4e54_2020;
+/// Tells the table entries of the human rollouts' searches apart ([`MaxBudget::key_salt`]).
+const HUMAN_SALT: StateKey = 0x4855_4d41_4e20_524f_4c4c_4f55_5453_0001;
 /// A quick fight's proof of a win ([`Search::forced_win`], [`MaxStakes::Quick`]): at most
 /// this many actions ahead and this many positions, or `FORCED_SHARE` times a node budget's
 /// (no rollouts: about 25 ms at most on a loaded E-core, 3 ms for the quick battle's
@@ -126,6 +128,25 @@ pub enum MaxStakes {
     Quick,
 }
 
+/// What «Максимум» plays on a lost position under `MaxStakes::Campaign` (the lab's
+/// `max:<nodes>:lost`; the game keeps `Original`): the original's choice (the game's rule), or
+/// the root move whose exact depth-1 rollout scores best (ties: the original's order first).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LostPlay {
+    #[default]
+    Original,
+    BestRollout,
+}
+
+/// The moves of the rollouts (the lab's `max:<nodes>:human`; the game keeps `Original`): the
+/// original AI's plan, except where [`Battle::human_plan`] changes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RolloutPolicy {
+    #[default]
+    Original,
+    Human,
+}
+
 /// How long a decision may search: a time limit (the game's), or none and a node limit
 /// (deterministic, for tests); both stop at `max_depth` actions ahead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,21 +175,27 @@ pub struct MaxBudget {
     /// The experimental «Максимум бережёт магов» at the root ([`Battle::guard_moves`]); the
     /// battle's own switch ([`Battle::set_max_guard`]) turns it on as well.
     pub guard: bool,
+    /// The choice on a lost position under `MaxStakes::Campaign` ([`LostPlay`]).
+    pub lost_play: LostPlay,
+    /// The rollouts' moves ([`RolloutPolicy`]); the table keys are salted apart from the original's.
+    pub rollout: RolloutPolicy,
 }
 
 impl MaxBudget {
     /// The salt of this budget's table keys: 0 without the player model.
     fn key_salt(&self) -> StateKey {
-        if self.player_model { MODEL_SALT } else { 0 }
+        let model = if self.player_model { MODEL_SALT } else { 0 };
+        let human = if self.rollout == RolloutPolicy::Human { HUMAN_SALT } else { 0 };
+        model ^ human
     }
 
     /// The battle on screen: [`MAX_AI_BUDGET`] per decision.
-    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false };
+    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original };
 
     /// No clock: at most `max_depth` actions ahead and `max_nodes` positions, the same
     /// choice on any machine.
     pub const fn fixed(max_depth: u32, max_nodes: u64) -> MaxBudget {
-        MaxBudget { time: None, max_depth, max_nodes, short_rollouts: false, parallel: false, prefetch: false, player_model: false, guard: false }
+        MaxBudget { time: None, max_depth, max_nodes, short_rollouts: false, parallel: false, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original }
     }
 }
 
@@ -420,7 +447,7 @@ impl Battle {
 
     /// One step of a rollout: the original's AI (`auto_step`) for every unit, except that with
     /// `model` the units not on `side` play [`Battle::greedy_move`].
-    fn rollout_step(&mut self, side: Team, model: bool) {
+    fn rollout_step(&mut self, side: Team, model: bool, human: bool) {
         if model {
             if let Some(id) = self.active() {
                 if self.fighters[id].team != side {
@@ -430,7 +457,31 @@ impl Battle {
                 }
             }
         }
-        self.auto_step();
+        if human {
+            self.rollout_step_human();
+        } else {
+            self.auto_step();
+        }
+    }
+
+    /// The human-like rollout step (the lab's `max:<nodes>:human`): [`Battle::human_plan`] for the
+    /// active unit, carried out as `auto_step` carries out the original's plan (a refused plan
+    /// ends the turn as a wait). `plan` and `auto_step` are unchanged.
+    fn rollout_step_human(&mut self) {
+        if self.active().is_none() {
+            return;
+        }
+        if self.human_plan().and_then(|p| self.step_plan(p)).is_none() {
+            self.skip();
+        }
+    }
+
+    /// The human rollout's plan for the active unit: the original AI's plan ([`Battle::plan`]),
+    /// changed where the rules derived from the recorded human decisions say otherwise (heal and
+    /// curse targets, passes; `max_ai/human.rs`).
+    fn human_plan(&self) -> Option<Plan> {
+        let plan = self.plan(false)?;
+        Some(human::human_rules(self, plan).unwrap_or(plan))
     }
 
     /// Carries out the enemy's «Максимум» decision `r` for the active unit, the one the battle
@@ -675,9 +726,12 @@ impl Battle {
             open_strike: root.damaging_open(id),
             salt: budget.key_salt(),
             model: budget.player_model,
+            human: budget.rollout == RolloutPolicy::Human,
         };
         let all_moves = root.max_order(id, false);
         let mut done = None;
+        // The depth-1 scores with their moves, before the filter below (`LostPlay::BestRollout`).
+        let mut first: Option<(Vec<MaxMove>, Vec<i64>)> = None;
         // A single action (a pass): nothing to weigh.
         let mut settled = moves.len() == 1;
         for depth in 1..=budget.max_depth.max(1) {
@@ -690,6 +744,7 @@ impl Battle {
             let Some((best, value, original_value, values)) = found else { break };
             done = Some((best, value, original_value, depth));
             if depth == 1 {
+                first = Some((moves.clone(), values.clone()));
                 // Only the actions whose rollout does at least as well as the original's
                 // choice's stay in the deeper search: against the original's AI, whose next
                 // moves the rollout plays, every decision then keeps at least the score the
@@ -721,7 +776,12 @@ impl Battle {
             // original's choice, not the line with the most worth left. (A proof of the loss
             // by a search with no rollouts would cost too much: the 2026-10-18 report's needs
             // 8 actions and half a million positions.)
-            MaxStakes::Campaign if value <= -WIN / 2 => (choice, value) = (original, original_value),
+            MaxStakes::Campaign if value <= -WIN / 2 => {
+                (choice, value) = match (budget.lost_play, &first) {
+                    (LostPlay::BestRollout, Some((moves, values))) => best_rollout(moves, values).unwrap_or((original, original_value)),
+                    _ => (original, original_value),
+                }
+            }
             _ => {}
         }
         set_patch_globals(saved);
@@ -740,6 +800,18 @@ impl Battle {
             elapsed: t0.elapsed(),
         })
     }
+}
+
+/// The move of a depth-1 search with the highest exact rollout score, and that score: the first of
+/// the equal ones, so the original's order decides ties (`moves[0]` is the original's choice).
+fn best_rollout(moves: &[MaxMove], values: &[i64]) -> Option<(MaxMove, i64)> {
+    let mut best: Option<(MaxMove, i64)> = None;
+    for (&m, &v) in moves.iter().zip(values) {
+        if best.is_none_or(|(_, b)| v > b) {
+            best = Some((m, v));
+        }
+    }
+    best
 }
 
 /// A search on a worker thread steered from outside: stopped (its answer no longer wanted),
@@ -809,6 +881,8 @@ struct Search<'a> {
     /// The table key salt and the player model of the budget ([`MaxBudget`]).
     salt: StateKey,
     model: bool,
+    /// The rollouts' moves are the human policy's ([`RolloutPolicy::Human`]).
+    human: bool,
 }
 
 /// The rollouts of one node's leaves played ahead on other threads ([`MaxBudget::prefetch`],
@@ -826,6 +900,7 @@ struct Prefetch<'t> {
     tables: &'t MaxTables,
     salt: StateKey,
     model: bool,
+    human: bool,
     batch: std::sync::Mutex<Batch>,
     changed: std::sync::Condvar,
 }
@@ -863,7 +938,7 @@ enum Job {
 
 impl<'t> Prefetch<'t> {
     fn new(side: Team, tables: &'t MaxTables, budget: MaxBudget) -> Prefetch<'t> {
-        Prefetch { side, tables, salt: budget.key_salt(), model: budget.player_model, batch: Default::default(), changed: Default::default() }
+        Prefetch { side, tables, salt: budget.key_salt(), model: budget.player_model, human: budget.rollout == RolloutPolicy::Human, batch: Default::default(), changed: Default::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Batch> {
@@ -930,7 +1005,7 @@ impl<'t> Prefetch<'t> {
             if c.outcome() == Outcome::Ongoing {
                 let k = c.max_key(self.side) ^ self.salt;
                 if self.tables.rollout_get(k).is_none() {
-                    rollout(Some(self.tables), self.side, &c, k, roll, (self.salt, self.model), &mut || false);
+                    rollout(Some(self.tables), self.side, &c, k, roll, (self.salt, self.model, self.human), &mut || false);
                 }
             }
         }));
@@ -990,9 +1065,10 @@ impl<'t> Prefetch<'t> {
 /// under the key of its start and of its first positions, and cut short by a position found
 /// there. `None` when `stop` says so (asked every [`CLOCK_EVERY`] steps). `roll` is the buffer
 /// it plays in.
-fn rollout(tables: Option<&MaxTables>, side: Team, b: &Battle, key: StateKey, roll: &mut Option<Battle>, model: (StateKey, bool), stop: &mut dyn FnMut() -> bool) -> Option<i64> {
-    // `model`: the table key salt and the player model's switch (`MaxBudget::player_model`).
-    let (salt, model) = model;
+fn rollout(tables: Option<&MaxTables>, side: Team, b: &Battle, key: StateKey, roll: &mut Option<Battle>, model: (StateKey, bool, bool), stop: &mut dyn FnMut() -> bool) -> Option<i64> {
+    // `model`: the table key salt, the player model's switch (`MaxBudget::player_model`) and the
+    // human rollout policy's (`MaxBudget::rollout`).
+    let (salt, model, human) = model;
     let mut chain: [StateKey; ROLLOUT_KEYS] = [0; ROLLOUT_KEYS];
     let mut keyed = 0;
     if tables.is_some() {
@@ -1010,7 +1086,7 @@ fn rollout(tables: Option<&MaxTables>, side: Team, b: &Battle, key: StateKey, ro
             stopped = true;
             break;
         }
-        r.rollout_step(side, model);
+        r.rollout_step(side, model, human);
         if let Some(t) = tables.filter(|_| keyed == i + 1 && keyed < ROLLOUT_KEYS) {
             let k = r.max_key(side) ^ salt;
             if let Some(v) = t.rollout_get(k) {
@@ -1156,6 +1232,7 @@ impl<'a> Search<'a> {
             open_strike: self.open_strike,
             salt: self.salt,
             model: self.model,
+            human: self.human,
         }
     }
 
@@ -1424,7 +1501,7 @@ impl<'a> Search<'a> {
             }
             self.rollouts += 1;
             let mut roll = self.roll.take();
-            let v = rollout(self.tables, self.side, b, key, &mut roll, (self.salt, self.model), &mut || self.time_up());
+            let v = rollout(self.tables, self.side, b, key, &mut roll, (self.salt, self.model, self.human), &mut || self.time_up());
             self.roll = roll;
             return v.unwrap_or_else(|| {
                 self.aborted = true;
@@ -1470,7 +1547,7 @@ impl<'a> Search<'a> {
                 self.aborted = true;
                 return None;
             }
-            r.rollout_step(self.side, self.model);
+            r.rollout_step(self.side, self.model, self.human);
             if short && r.round >= r0 + SHORT_ROUNDS && r.outcome() == Outcome::Ongoing {
                 if let Some(v) = r.max_static(self.side) {
                     known = Some(v);
@@ -1490,6 +1567,11 @@ impl<'a> Search<'a> {
         Some(known.unwrap_or_else(|| r.max_eval(self.side)))
     }
 }
+
+/// The «Максимум» lab (`razdor-maxlab`): recorded battle starts replayed with the search at a node budget.
+pub mod lab;
+/// The human rollout policy's rules (`max:<nodes>:human`), derived from the recorded decisions.
+mod human;
 
 #[cfg(test)]
 mod tests;
