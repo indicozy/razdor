@@ -219,7 +219,7 @@ impl MaxMoves {
                 _ => None,
             })
             .collect();
-        let on = start.max_ai || !codes.is_empty();
+        let on = start.max_ai;
         MaxMoves { codes, on }
     }
 }
@@ -229,6 +229,9 @@ impl MaxMoves {
 /// moves (the search is not run again: its result depends on the time it had).
 fn replay(start: &BattleStart, content: Arc<Content>, entries: &[Entry]) -> Result<Battle, Verdict> {
     let max = MaxMoves::of(start, entries);
+    if !max.on && !max.codes.is_empty() {
+        return Err(Verdict::Unverified("«Максимум» moves recorded in a battle whose start has no «Максимум»".into()));
+    }
     let acts: Vec<&BattleAct> = entries
         .iter()
         .filter_map(|e| match &e.input {
@@ -602,6 +605,20 @@ mod tests {
             other => panic!("another install's record is unverified, got {other:?}"),
         }
         assert!(matches!(verify(&bytes, c, 7), Verdict::Suspicious(_)));
+    }
+
+    #[test]
+    fn a_max_move_in_a_battle_that_started_without_max_is_unverified() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let (mut start, acts, max, result) = played_max(&c, &dt).expect("a «Максимум» battle of the biggest map ends");
+        start.max_ai = false;
+        let mut all = entries(&acts);
+        all.extend(max);
+        match check(&fetched_entries(&header(), &start, &all, result, "dt", None), c) {
+            Verdict::Unverified(r) => assert!(r.contains("whose start has no"), "{r}"),
+            other => panic!("a «Максимум» move without «Максимум» at the start is unverified, got {other:?}"),
+        }
     }
 
     #[test]
