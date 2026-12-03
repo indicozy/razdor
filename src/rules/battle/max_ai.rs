@@ -497,6 +497,18 @@ impl Battle {
         self.play_max_move(r.choice)
     }
 
+    /// Whether `m` is a decision the rules let the active unit make now: a skip always is, an action
+    /// or a step only when it is among the moves of the unit (`max_moves`, the searching side's
+    /// full list). The verifier checks a recorded move with it before [`Battle::play_max_move`],
+    /// which would end the turn silently on a refused plan.
+    pub(crate) fn max_move_is_legal(&self, m: MaxMove) -> bool {
+        let Some(id) = self.active() else { return false };
+        match m.0 {
+            None => true,
+            Some(p) => self.max_moves(id, false).contains(&p),
+        }
+    }
+
     /// Carries out a decision for the active unit; a refused action ends its turn, as the
     /// auto-battle's (`auto_step`).
     pub fn play_max_move(&mut self, m: MaxMove) -> Option<Step> {

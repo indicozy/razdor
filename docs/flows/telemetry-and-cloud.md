@@ -278,8 +278,11 @@ side (`try_apply_battle`; the other acts still need the player's turn). The repl
 experimental rules (`header.experimental`, applied to the install's content), not the install's defaults. The
 formation is the record's (`BattleStart::formation_cols`, recorded from 2026-12); a record from before it has none,
 and the adapter (`formations_to_try`) tries the install's formation and then the other one, or wide alone when a
-player's unit or bench cell is in column 4 or 5. A battle that has a unit the verifier's install lacks (a mod not
-identified as one) is `unverified`, not suspicious. `tools/stats/verify_battles.py` runs it
+player's unit or bench cell is in column 4 or 5. The verifier loads the install of the battle's game (`razdor-verify --installs DIR`, folders made by
+`razdor-verify-installs`); with no install for that game the battle is `unverified`. A «Максимум» enemy's turns
+replay their recorded moves after a legality check (`max_move_is_legal`); a «Максимум» turn with no recorded move
+is `unverified`. A replay that does not match, where the record's install hash differs from the verifier's, is
+`unverified` (another version), not suspicious. `tools/stats/verify_battles.py` runs it
 on the pending battles (all pages of `GET /v1/battles?pending=1`, or `--limit N`) and posts the `ok` verdicts;
 a `suspicious` verdict is printed and left pending unless `--post-suspicious` is given; an `unverified` one is posted.
 

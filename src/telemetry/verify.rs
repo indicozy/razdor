@@ -12,12 +12,13 @@
 //! failed. `unverified`: a battle this verifier cannot replay (a mod's battle, «Максимум» on the enemy
 //! side, whose recorded moves are not replayed here); such a battle is not training data either.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use razdor_wire::analytics::{BattleOutcome, Side};
 use razdor_wire::frame;
 
-use crate::rules::battle::{Battle, Outcome, Team};
+use crate::rules::battle::{Battle, MaxMove, Outcome, Team};
 use crate::rules::content::Content;
 use crate::rules::formation::Formation;
 use crate::rules::recording::actions::{try_apply_battle, BattleAct};
@@ -25,7 +26,7 @@ use crate::rules::recording::battle_start::{formation_of_cols, BattleStart};
 use crate::rules::recording::file::read_cut;
 use crate::rules::recording::header::ReplayHeader;
 use crate::rules::recording::play::plays_turn;
-use crate::rules::recording::stream::{Entry, EngineInput, Input, PlayerAction};
+use crate::rules::recording::stream::{Entry, EngineInput, Input, MaxCode, PlayerAction};
 
 /// The most battle AI steps one enemy run may take (a battle ends long before this).
 const MAX_ENEMY_STEPS: usize = 10_000;
@@ -91,7 +92,7 @@ impl Claim {
 }
 
 /// Verifies one battle as the server returns it: the framed metadata and the record.
-pub fn verify(fetched: &[u8], content: Arc<Content>) -> Verdict {
+pub fn verify(fetched: &[u8], content: Arc<Content>, install: u64) -> Verdict {
     let (meta, record) = match frame::decode::<serde_json::Value>(fetched) {
         Ok(x) => x,
         Err(e) => return Verdict::Suspicious(format!("not a battle: {e:?}")),
@@ -100,9 +101,8 @@ pub fn verify(fetched: &[u8], content: Arc<Content>) -> Verdict {
         Ok(c) => c,
         Err(e) => return Verdict::Suspicious(e),
     };
-    if claim.game != "dt" || claim.mod_hash.is_some() {
-        return Verdict::Unverified("a mod's battle: the verifier replays the base game only".into());
-    }
+    // A mod's battle is replayed too: the caller gives the content of the install the battle's game
+    // names (`razdor-verify --installs`).
     let (header, start, entries) = match read_cut(record) {
         Ok(x) => x,
         Err(e) => return Verdict::Suspicious(format!("the record does not read: {e}")),
@@ -110,7 +110,7 @@ pub fn verify(fetched: &[u8], content: Arc<Content>) -> Verdict {
     if header.rules != claim.rules {
         return Verdict::Suspicious("the record's rules are not the metadata's".into());
     }
-    let setups = match replay_setups(&header, &start, &entries, &content) {
+    let setups = match candidate_setups(&header, &start, &content) {
         Ok(s) => s,
         Err(verdict) => return verdict,
     };
@@ -122,7 +122,14 @@ pub fn verify(fetched: &[u8], content: Arc<Content>) -> Verdict {
         }
         first.get_or_insert(verdict);
     }
-    first.expect("at least one formation is tried")
+    match first.expect("at least one formation is tried") {
+        // The player's install is another one (another version of the mod or of the game's data): a
+        // replay that does not match says nothing about the record.
+        Verdict::Suspicious(r) if header.install != install => {
+            Verdict::Unverified(format!("the player's install is not the verifier's (another version or data set): {r}"))
+        }
+        v => v,
+    }
 }
 
 /// The contents a record is replayed with, shared by the verifier and the decision analysis: the
@@ -186,7 +193,7 @@ fn replay_verdict(start: &BattleStart, content: Arc<Content>, entries: &[Entry],
     let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(start, content, entries)));
     let battle = match played {
         Ok(Ok(b)) => b,
-        Ok(Err(e)) => return Verdict::Suspicious(e),
+        Ok(Err(v)) => return v,
         Err(_) => return Verdict::Suspicious("the replay panicked: the record is not one the engine plays".into()),
     };
     match result_of(&battle) {
@@ -196,9 +203,32 @@ fn replay_verdict(start: &BattleStart, content: Arc<Content>, entries: &[Entry],
     }
 }
 
+/// The record's «Максимум» moves on the enemy side, keyed by (battle ordinal, decision), and whether
+/// the record has «Максимум» on the enemy side at all (its start says so, or a move is recorded).
+struct MaxMoves {
+    codes: HashMap<(u32, u32), MaxCode>,
+    on: bool,
+}
+
+impl MaxMoves {
+    fn of(start: &BattleStart, entries: &[Entry]) -> MaxMoves {
+        let codes: HashMap<(u32, u32), MaxCode> = entries
+            .iter()
+            .filter_map(|e| match &e.input {
+                Input::Engine(EngineInput::Max { battle, decision, code }) => Some(((*battle, *decision), *code)),
+                _ => None,
+            })
+            .collect();
+        let on = start.max_ai || !codes.is_empty();
+        MaxMoves { codes, on }
+    }
+}
+
 /// The battle rebuilt from its start, with each recorded player act applied in order and the
-/// enemy's turns between them (`play.rs`'s `battle_act`, without the «Максимум» moves).
-fn replay(start: &BattleStart, content: Arc<Content>, entries: &[Entry]) -> Result<Battle, String> {
+/// enemy's turns between them (`play.rs`'s `battle_act`). A «Максимум» enemy plays its recorded
+/// moves (the search is not run again: its result depends on the time it had).
+fn replay(start: &BattleStart, content: Arc<Content>, entries: &[Entry]) -> Result<Battle, Verdict> {
+    let max = MaxMoves::of(start, entries);
     let acts: Vec<&BattleAct> = entries
         .iter()
         .filter_map(|e| match &e.input {
@@ -212,29 +242,44 @@ fn replay(start: &BattleStart, content: Arc<Content>, entries: &[Entry]) -> Resu
         let legacy = b.is_deploying() && !matches!(act, BattleAct::Begin | BattleAct::MoveCard { .. } | BattleAct::SitOut { .. });
         if legacy {
             b.begin();
-            run_enemy(&mut b, Some(act))?;
+            run_enemy(&mut b, Some(act), &max)?;
         }
-        try_apply_battle(&mut b, act).map_err(|e| format!("act {} ({act:?}) is illegal: {e}", i + 1))?;
-        run_enemy(&mut b, acts.get(i + 1).copied())?;
+        try_apply_battle(&mut b, act).map_err(|e| Verdict::Suspicious(format!("act {} ({act:?}) is illegal: {e}", i + 1)))?;
+        run_enemy(&mut b, acts.get(i + 1).copied(), &max)?;
     }
     Ok(b)
 }
 
 /// The enemy's turns up to the player's turn or the end. Stops at a turn the next recorded act
-/// plays itself (`plays_turn`), as the playback does.
-fn run_enemy(b: &mut Battle, next: Option<&BattleAct>) -> Result<(), String> {
+/// plays itself (`plays_turn`), as the playback does. A «Максимум» turn plays its recorded move,
+/// checked against the rules first; a «Максимум» turn with no recorded move cannot be replayed.
+fn run_enemy(b: &mut Battle, next: Option<&BattleAct>, max: &MaxMoves) -> Result<(), Verdict> {
     let claimed = next.is_some_and(plays_turn);
     for _ in 0..MAX_ENEMY_STEPS {
         if b.outcome() != Outcome::Ongoing {
             return Ok(());
         }
         let Some(id) = b.active() else { return Ok(()) };
-        if b.fighters[id].team != Team::Enemy || claimed {
+        if b.fighters[id].team != Team::Enemy {
             return Ok(());
         }
-        b.ai_step();
+        match max.codes.get(&(b.ordinal, b.decisions)).copied() {
+            Some(code) => {
+                let m = MaxMove::from_code(code).ok_or_else(|| Verdict::Suspicious("a recorded «Максимум» move this build does not know".into()))?;
+                if !b.max_move_is_legal(m) {
+                    return Err(Verdict::Suspicious(format!("a recorded «Максимум» move ({code:?}) is not legal at its moment")));
+                }
+                b.decisions += 1;
+                b.play_max_move(m);
+            }
+            None if claimed => return Ok(()),
+            None if max.on => return Err(Verdict::Unverified("a «Максимум» turn has no recorded move (an older build)".into())),
+            None => {
+                b.ai_step();
+            }
+        }
     }
-    Err("the battle does not end".into())
+    Err(Verdict::Suspicious("the battle does not end".into()))
 }
 
 #[cfg(test)]
@@ -242,6 +287,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::rules::battle::MaxBudget;
     use crate::rules::content::Content;
     use crate::rules::game::Game;
     use crate::rules::recording::battle_start::tests::{base, biggest, fresh};
@@ -327,6 +373,56 @@ mod tests {
         None
     }
 
+    /// A battle of the biggest map's first army fight that ends, the enemy playing by «Максимум»
+    /// (`max_choice` with a small fixed budget) as the battle screen does: each enemy decision is
+    /// recorded as the engine records it. Returns the start, the player's acts, the enemy's
+    /// recorded moves and the result.
+    fn played_max(c: &Arc<Content>, dt: &crate::dt::install::DtInstall) -> Option<(BattleStart, Vec<BattleAct>, Vec<Entry>, BattleOutcome)> {
+        let (m, s) = biggest(dt);
+        for i in 0..8.min(s.armies.len()) {
+            let mut g0: Game = fresh(c, &m, &s);
+            g0.max_ai = true;
+            g0.foe = Some(Foe::Army(i));
+            let start = g0.battle_start();
+            let mut live = g0.start_battle();
+            live.set_max_ai(true);
+            let mut acts = Vec::new();
+            let mut max = Vec::new();
+            if live.is_deploying() {
+                live.begin();
+                acts.push(BattleAct::Begin);
+            }
+            for _ in 0..2000 {
+                if live.outcome() != Outcome::Ongoing {
+                    break;
+                }
+                let Some(id) = live.active() else { break };
+                if live.fighters[id].team == Team::Enemy {
+                    let Some(report) = live.max_choice(MaxBudget::fixed(4, 600)) else { break };
+                    let at = Stamp { stretch: max.len() as u64, ask: 0 };
+                    let code = report.choice.code();
+                    max.push(Entry { at, input: Input::Engine(EngineInput::Max { battle: live.ordinal, decision: live.decisions, code }) });
+                    live.decisions += 1;
+                    live.play_max_move(report.choice);
+                    continue;
+                }
+                let target = (0..live.fighters.len()).find(|&t| live.act(t).is_ok());
+                match target {
+                    Some(t) => acts.push(BattleAct::Act { target: t as u32 }),
+                    None => {
+                        live.pass();
+                        acts.push(BattleAct::Pass);
+                    }
+                }
+            }
+            if live.outcome() != Outcome::Ongoing {
+                let result = result_of(&live).unwrap();
+                return Some((start, acts, max, result));
+            }
+        }
+        None
+    }
+
     fn entries(acts: &[BattleAct]) -> Vec<Entry> {
         acts.iter().enumerate().map(|(i, a)| Entry { at: Stamp { stretch: i as u64, ask: 0 }, input: Input::Player(PlayerAction::Battle(a.clone())) }).collect()
     }
@@ -337,10 +433,20 @@ mod tests {
     }
 
     fn fetched_with(header: &ReplayHeader, start: &BattleStart, acts: &[BattleAct], outcome: BattleOutcome) -> Vec<u8> {
-        let record = cut_bytes(header, start, &entries(acts)).unwrap();
+        fetched_entries(header, start, &entries(acts), outcome, "dt", None)
+    }
+
+    /// The verifier with the install of the test's own header (`header().install`).
+    fn check(fetched: &[u8], c: Arc<Content>) -> Verdict {
+        verify(fetched, c, header().install)
+    }
+
+    /// The fetched frame of a record of `entries` with its metadata's game and mod hash.
+    fn fetched_entries(header: &ReplayHeader, start: &BattleStart, entries: &[Entry], outcome: BattleOutcome, game: &str, mod_hash: Option<&str>) -> Vec<u8> {
+        let record = cut_bytes(header, start, entries).unwrap();
         let meta = serde_json::json!({
-            "game": "dt",
-            "mod_hash": null,
+            "game": game,
+            "mod_hash": mod_hash,
             "rules": header.rules,
             "winner": outcome.winner,
             "turns": outcome.turns,
@@ -358,11 +464,11 @@ mod tests {
         assert!(!acts.is_empty());
 
         // The honest record: every act legal, the result the battle's own.
-        assert_eq!(verify(&fetched(&start, &acts, result), c.clone()), Verdict::Ok);
+        assert_eq!(check(&fetched(&start, &acts, result), c.clone()), Verdict::Ok);
 
         // A changed result: the metadata claims a turn more than the battle had.
         let claimed = BattleOutcome { turns: result.turns + 1, ..result };
-        match verify(&fetched(&start, &acts, claimed), c.clone()) {
+        match check(&fetched(&start, &acts, claimed), c.clone()) {
             Verdict::Suspicious(r) => assert!(r.contains("the result is"), "{r}"),
             other => panic!("a changed result must be suspicious, got {other:?}"),
         }
@@ -370,7 +476,7 @@ mod tests {
         // An illegal act: a target outside the battle, placed where the battle has begun.
         let mut bad = acts.clone();
         bad.insert(usize::from(matches!(bad.first(), Some(BattleAct::Begin))), BattleAct::Act { target: 9_999 });
-        match verify(&fetched(&start, &bad, result), c.clone()) {
+        match check(&fetched(&start, &bad, result), c.clone()) {
             Verdict::Suspicious(r) => assert!(r.contains("illegal"), "{r}"),
             other => panic!("an illegal act must be suspicious, got {other:?}"),
         }
@@ -383,7 +489,7 @@ mod tests {
         let (start, acts, result) = played(&c, &dt, true, ExperimentalRules::default()).expect("a battle of the biggest map ends");
         // The screen's shape: the computer's turns are HeroAutoStep entries among the player's acts.
         assert!(acts.iter().any(|a| matches!(a, BattleAct::HeroAutoStep)), "the enemy's turns are recorded");
-        assert_eq!(verify(&fetched(&start, &acts, result), c), Verdict::Ok);
+        assert_eq!(check(&fetched(&start, &acts, result), c), Verdict::Ok);
     }
 
     /// A record made under the vanilla formation verifies on an install whose default is wide: by its
@@ -396,16 +502,16 @@ mod tests {
         let vanilla = Arc::new(c.with_formation(Formation::VANILLA));
         let (start, acts, result) = played(&vanilla, &dt, false, ExperimentalRules::default()).expect("a battle of the biggest map ends");
         assert_eq!(start.formation_cols, Some(4), "the vanilla battle records its formation");
-        assert_eq!(verify(&fetched(&start, &acts, result), wide.clone()), Verdict::Ok);
+        assert_eq!(check(&fetched(&start, &acts, result), wide.clone()), Verdict::Ok);
         let mut old = start.clone();
         old.formation_cols = None;
-        assert_eq!(verify(&fetched(&old, &acts, result), wide.clone()), Verdict::Ok, "the adapter tries the other formation");
+        assert_eq!(check(&fetched(&old, &acts, result), wide.clone()), Verdict::Ok, "the adapter tries the other formation");
 
         // A wide record without the field: its cells are in columns 4 and 5, so the adapter tries wide alone.
         let (wstart, wacts, wresult) = played(&wide, &dt, false, ExperimentalRules::default()).expect("a battle of the biggest map ends");
         let mut wold = wstart.clone();
         wold.formation_cols = None;
-        assert_eq!(verify(&fetched(&wold, &wacts, wresult), c.clone()), Verdict::Ok, "a wide record reads wide by its cells");
+        assert_eq!(check(&fetched(&wold, &wacts, wresult), c.clone()), Verdict::Ok, "a wide record reads wide by its cells");
     }
 
     /// A record played under an experimental rule verifies with that rule applied, though the
@@ -419,7 +525,7 @@ mod tests {
         let rules = ExperimentalRules { strict_initiative: true, ..Default::default() };
         let on = Arc::new(c.with_experimental(rules));
         let (start, acts, result) = played(&on, &dt, false, rules).expect("a battle of the biggest map ends");
-        assert_eq!(verify(&fetched_with(&header_with(rules), &start, &acts, result), c), Verdict::Ok);
+        assert_eq!(check(&fetched_with(&header_with(rules), &start, &acts, result), c), Verdict::Ok);
     }
 
     #[test]
@@ -428,7 +534,7 @@ mod tests {
         let c = Arc::new(Content::from_dt(&dt));
         let (mut start, acts, result) = played(&c, &dt, false, ExperimentalRules::default()).expect("a battle of the biggest map ends");
         start.player[0].1.def = crate::rules::content::UnitId(u32::MAX);
-        match verify(&fetched(&start, &acts, result), c) {
+        match check(&fetched(&start, &acts, result), c) {
             Verdict::Unverified(r) => assert!(r.contains("units this install does not (1)"), "{r}"),
             other => panic!("an unknown unit is unverified, got {other:?}"),
         }
@@ -438,7 +544,7 @@ mod tests {
     fn a_frame_that_is_not_a_battle_is_suspicious() {
         let Some(dt) = base() else { return };
         let c = Arc::new(Content::from_dt(&dt));
-        assert!(matches!(verify(&[1, 0, 0], c), Verdict::Suspicious(_)));
+        assert!(matches!(check(&[1, 0, 0], c), Verdict::Suspicious(_)));
     }
 
     #[test]
@@ -458,5 +564,52 @@ mod tests {
         rules.bless_once = !rules.bless_once;
         assert_ne!(c.experimental, rules);
         assert_eq!(replay_content(&header_with(rules), &c).experimental, rules);
+    }
+
+    #[test]
+    fn a_max_battle_with_its_recorded_moves_verifies() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let (start, acts, max, result) = played_max(&c, &dt).expect("a «Максимум» battle of the biggest map ends");
+        let mut all = entries(&acts);
+        all.extend(max);
+        assert_eq!(check(&fetched_entries(&header(), &start, &all, result, "dt", None), c), Verdict::Ok);
+    }
+
+    #[test]
+    fn a_max_turn_without_its_recorded_move_is_unverified() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let (start, acts, max, result) = played_max(&c, &dt).expect("a «Максимум» battle of the biggest map ends");
+        let mut all = entries(&acts);
+        all.extend(max.into_iter().skip(1));
+        match check(&fetched_entries(&header(), &start, &all, result, "dt", None), c) {
+            Verdict::Unverified(r) => assert!(r.contains("no recorded move"), "{r}"),
+            other => panic!("a «Максимум» turn with no recorded move is unverified, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_tampered_result_is_unverified_on_another_install_and_suspicious_on_the_same_one() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let (start, acts, result) = played(&c, &dt, false, ExperimentalRules::default()).expect("a battle of the biggest map ends");
+        let claimed = BattleOutcome { turns: result.turns + 1, ..result };
+        let bytes = fetched(&start, &acts, claimed);
+        // The record's install is the test header's (7): another install is only unverified.
+        match verify(&bytes, c.clone(), 8) {
+            Verdict::Unverified(r) => assert!(r.contains("not the verifier's"), "{r}"),
+            other => panic!("another install's record is unverified, got {other:?}"),
+        }
+        assert!(matches!(verify(&bytes, c, 7), Verdict::Suspicious(_)));
+    }
+
+    #[test]
+    fn an_honest_record_of_a_mod_game_verifies_against_its_install() {
+        let Some(dt) = base() else { return };
+        let c = Arc::new(Content::from_dt(&dt));
+        let (start, acts, result) = played(&c, &dt, false, ExperimentalRules::default()).expect("a battle of the biggest map ends");
+        let bytes = fetched_entries(&header(), &start, &entries(&acts), result, "some-mod", Some("abc"));
+        assert_eq!(check(&bytes, c), Verdict::Ok);
     }
 }
