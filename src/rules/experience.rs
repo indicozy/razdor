@@ -104,6 +104,17 @@ pub enum Role {
 /// reaches two thirds of that score is a shooter, one whose magic does a mage, the rest
 /// fight in melee.
 pub fn role(s: &Stats) -> Role {
+    role_with(s, true)
+}
+
+/// The role without the bonus terms (the plain-roles lab variant, `Config::OrigPlain`): the
+/// same thresholds as `role` with no bonus adds. Dropping the adds only lowers the score,
+/// so a unit's role can only move up: melee to shooter or mage, shooter to mage.
+pub fn role_plain(s: &Stats) -> Role {
+    role_with(s, false)
+}
+
+fn role_with(s: &Stats, bonuses: bool) -> Role {
     let (ab, sh, mp) = (s[Stat::AttackBlow], s[Stat::AttackShot], s[Stat::MagicPower]);
     let mut score = 0;
     if ab >= sh && ab >= mp {
@@ -115,13 +126,15 @@ pub fn role(s: &Stats) -> Role {
     if mp >= ab && mp >= sh {
         score = (ab + sh) / 3 + mp;
     }
-    for (b, add) in [(Bonus::GodAnger, 10), (Bonus::ArmorIgnore, 15), (Bonus::GodStrike, 20), (Bonus::FlankStrike, 10)] {
-        if s.has(&b) {
-            score += add;
+    if bonuses {
+        for (b, add) in [(Bonus::GodAnger, 10), (Bonus::ArmorIgnore, 15), (Bonus::GodStrike, 20), (Bonus::FlankStrike, 10)] {
+            if s.has(&b) {
+                score += add;
+            }
         }
-    }
-    if s.has(&Bonus::Counterblow) {
-        score += ab;
+        if s.has(&Bonus::Counterblow) {
+            score += ab;
+        }
     }
     let reach = score as f64 / 1.5;
     if mp as f64 >= reach {
@@ -417,6 +430,55 @@ mod tests {
         assert_eq!(role(&stats_of(u.clone())), Role::Melee);
         u.attack_shot = 26;
         assert_eq!(role(&stats_of(u)), Role::Shooter);
+    }
+
+    #[test]
+    fn plain_role_drops_the_bonus_adds() {
+        // A shooter with GodStrike: the add lifts its score to 40 and its reach to 26.7, so
+        // the bow of 20 is a melee role; without the add the score is 20 and it shoots.
+        let mut u = shooter(1, 20);
+        u.bonus = Some(Bonus::GodStrike);
+        let s = stats_of(u);
+        assert_eq!(role(&s), Role::Melee);
+        assert_eq!(role_plain(&s), Role::Shooter);
+        // A warrior with a counterblow gets its blow added again: plain it is a melee role
+        // still, and the same unit without the bonus agrees.
+        let mut w = warrior(1, 20, 5);
+        w.bonus = Some(Bonus::Counterblow);
+        assert_eq!(role(&stats_of(w.clone())), Role::Melee);
+        assert_eq!(role_plain(&stats_of(w)), Role::Melee);
+    }
+
+    #[test]
+    fn plain_role_only_lowers_thresholds() {
+        // Over a grid of attack triples and every bonus, the plain role never moves down:
+        // Melee may become Shooter or Mage, Shooter may become Mage, nothing else changes.
+        let bonuses = [None, Some(Bonus::GodAnger), Some(Bonus::ArmorIgnore), Some(Bonus::GodStrike), Some(Bonus::FlankStrike), Some(Bonus::Counterblow)];
+        let rank = |r: Role| match r {
+            Role::Melee => 0,
+            Role::Shooter => 1,
+            Role::Mage => 2,
+        };
+        let mut flips = 0;
+        for ab in (0..=30).step_by(3) {
+            for sh in (0..=30).step_by(3) {
+                for mp in (0..=30).step_by(3) {
+                    for b in bonuses.iter() {
+                        let mut u = warrior(1, ab, 5);
+                        u.attack_shot = sh;
+                        u.magic_power = mp;
+                        u.bonus = b.clone();
+                        let s = stats_of(u);
+                        let (full, plain) = (role(&s), role_plain(&s));
+                        assert!(rank(plain) >= rank(full), "ab {ab} sh {sh} mp {mp} {b:?}: {full:?} -> {plain:?}");
+                        if plain != full {
+                            flips += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(flips > 0, "the grid should contain flips");
     }
 
     #[test]
