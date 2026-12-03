@@ -280,6 +280,13 @@ identified as one) is `unverified`, not suspicious. `tools/stats/verify_battles.
 on the pending battles (all pages of `GET /v1/battles?pending=1`, or `--limit N`) and posts the `ok` verdicts;
 a `suspicious` verdict is printed and left pending unless `--post-suspicious` is given; an `unverified` one is posted.
 
+The verifier's installs (`razdor-verify-installs --hub DIR --installs DIR [--only id,…]`): it fetches the Hub
+catalog the way the game does, installs every mod (kind `mod`) into its own hub folder (never the game's), builds
+each mod's merged game folder (`hub::prepare_mod`, over `RAZDOR_DT_DIR`) and links it as `<installs>/<id>`;
+`<installs>/dt` links the base install. A mod already installed is installed again only when its version changed.
+One line per mod (`<id>: ok <version>` or `<id>: failed <reason>`); exit 1 when any failed. On the owner's PC the
+folders are `/mnt/ai_models/razdor-stats/battles/hub` and `.../installs`.
+
 Verdict kinds (`VerdictKind`, wire): `ok`, `suspicious` (the replay did not match) and `unverified` (the verifier
 cannot replay the battle). `suspicious` and `unverified` need a `reason`. `verdict IS NULL` is "not judged yet"
 (`pending=1`). `GET /v1/battles?verdict=<kind>` lists one kind (bound parameter; any other value is 400).
