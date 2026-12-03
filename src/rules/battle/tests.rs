@@ -5,10 +5,10 @@ use crate::rules::content::testkit::*;
 use crate::rules::content::{ArtefactType, ItemId, MagicDirection, UnitDef};
 use Row::*;
 
-const fn f(col: u8) -> Slot {
+pub(super) const fn f(col: u8) -> Slot {
     Slot::new(Front, col)
 }
-const fn b(col: u8) -> Slot {
+pub(super) const fn b(col: u8) -> Slot {
     Slot::new(Back, col)
 }
 const fn r(col: u8) -> Slot {
@@ -65,7 +65,7 @@ fn battle(player: &[(u32, Slot)], enemies: &[(u32, Slot)]) -> Battle {
     battle_in(&content_with(vec![], Formation::WIDE), player, enemies)
 }
 
-fn with(extra: Vec<UnitDef>, player: &[(u32, Slot)], enemies: &[(u32, Slot)]) -> Battle {
+pub(super) fn with(extra: Vec<UnitDef>, player: &[(u32, Slot)], enemies: &[(u32, Slot)]) -> Battle {
     battle_in(&content_with(extra, Formation::WIDE), player, enemies)
 }
 
@@ -90,7 +90,7 @@ fn in_building(extra: Vec<UnitDef>, player: &[(u32, Slot)], enemies: &[(u32, Slo
 }
 
 /// Makes `id` the active fighter by skipping others (fails after a while).
-fn turn_of(bt: &mut Battle, id: usize) {
+pub(super) fn turn_of(bt: &mut Battle, id: usize) {
     for _ in 0..200 {
         if bt.active() == Some(id) {
             return;
@@ -121,7 +121,7 @@ fn cripple(bt: &mut Battle, i: usize) {
 }
 
 /// 69: a heavy hitter, attack 100.
-fn hammer() -> UnitDef {
+pub(super) fn hammer() -> UnitDef {
     warrior(69, 100, 0)
 }
 

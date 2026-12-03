@@ -31,7 +31,7 @@ pub(super) fn human_rules(b: &Battle, plan: Plan) -> Option<Plan> {
 }
 
 /// The heal target: the ally with the lowest share of its HP left.
-fn heal_target(b: &Battle, opts: &[(usize, ActionKind)]) -> Option<usize> {
+pub(super) fn heal_target(b: &Battle, opts: &[(usize, ActionKind)]) -> Option<usize> {
     let mut best: Option<(usize, f64)> = None;
     for &(t, k) in opts {
         if !matches!(k, ActionKind::Heal) {

@@ -1102,3 +1102,93 @@ fn max_guard_keeps_casters_out_of_a_lethal_hit() {
         }
     }
 }
+
+// --- the mop-up heal (mopup.rs; Razdor's own rule, backlog 1716) -----------------------------
+
+use super::mopup::{mopup_plan, MOPUP_OFF};
+use crate::rules::battle::tests::{b, f, hammer, turn_of, with};
+use crate::rules::content::UnitDef;
+
+/// Our warrior 10 (hurt to 20 of 50, index 0), healer 13 (index 1) and hero warrior 1 (hurt to
+/// 10, index 2) against the enemy's punching bag 18 alone (index 3): the mop-up state.
+fn mopup_state(foe: Option<UnitDef>) -> Battle {
+    let id = foe.as_ref().map_or(18, |u| u.id);
+    let mut bt = with(foe.into_iter().collect(), &[(10, f(0)), (13, b(1)), (1, f(1))], &[(id, f(0))]);
+    bt.fighters[0].hp = 20;
+    bt.fighters[2].hp = 10;
+    bt
+}
+
+#[test]
+fn mopup_healer_heals_the_most_hurt_and_the_rest_pass() {
+    let mut bt = mopup_state(None);
+    turn_of(&mut bt, 1);
+    let plan = bt.max_choice(TEST_BUDGET).unwrap().choice.plan();
+    assert!(matches!(plan, Some(Plan::Act(2, ActionKind::Heal))), "the healer heals the lowest share: {plan:?}");
+    turn_of(&mut bt, 0);
+    let plan = bt.max_choice(TEST_BUDGET).unwrap().choice.plan();
+    assert!(matches!(plan, Some(Plan::Pass)), "a non-healer passes: {plan:?}");
+}
+
+#[test]
+fn mopup_to_the_end_wins_with_more_hp_left_than_without() {
+    let play = |off: bool| {
+        MOPUP_OFF.with(|o| o.set(off));
+        let mut bt = mopup_state(None);
+        let outcome = bt.max_play_to_end(MAX_QUICK_BUDGET);
+        MOPUP_OFF.with(|o| o.set(false));
+        let hp: i32 = bt.fighters.iter().filter(|f| f.team == Team::Player).map(|f| f.hp.max(0)).sum();
+        (outcome, hp)
+    };
+    let (on, on_hp) = play(false);
+    let (off, off_hp) = play(true);
+    assert_eq!(on, Outcome::Victory);
+    assert_eq!(off, Outcome::Victory);
+    assert!(on_hp > off_hp, "the rule on keeps {on_hp} HP, off {off_hp}");
+}
+
+#[test]
+fn mopup_holds_only_in_a_campaign() {
+    let mut bt = mopup_state(None);
+    turn_of(&mut bt, 1);
+    assert!(mopup_plan(&bt, Team::Player).is_some());
+    bt.set_max_stakes(MaxStakes::Quick);
+    assert!(mopup_plan(&bt, Team::Player).is_none(), "a quick fight keeps its quick finish");
+    bt.set_max_stakes(MaxStakes::Campaign);
+    assert!(mopup_plan(&bt, Team::Player).is_some());
+}
+
+#[test]
+fn mopup_holds_near_the_turn_limit_for_the_player() {
+    let mut bt = mopup_state(None);
+    turn_of(&mut bt, 1);
+    let limit = bt.turn_limit();
+    bt.round = limit - 1;
+    assert!(mopup_plan(&bt, Team::Player).is_some(), "no round cap: the rule holds at the last round");
+}
+
+#[test]
+fn mopup_for_the_enemy_keeps_three_rounds_before_the_limit() {
+    // Mirror of mopup_state: the enemy's healer 13 and hurt units against the player's lone unit.
+    let mut bt = with(vec![], &[(18, f(0))], &[(10, f(0)), (13, b(1)), (1, f(1))]);
+    bt.fighters[1].hp = 20;
+    bt.fighters[3].hp = 10;
+    turn_of(&mut bt, 2);
+    assert!(mopup_plan(&bt, Team::Enemy).is_some());
+    let limit = bt.turn_limit();
+    bt.round = limit - 2;
+    assert!(mopup_plan(&bt, Team::Enemy).is_none(), "the enemy does not hold into the turn limit");
+    bt.round = limit - 3;
+    assert!(mopup_plan(&bt, Team::Enemy).is_some());
+}
+
+#[test]
+fn mopup_does_not_hold_when_the_last_enemy_can_kill_or_outhit_the_heal() {
+    let mut bt = mopup_state(Some(hammer()));
+    turn_of(&mut bt, 1);
+    assert!(mopup_plan(&bt, Team::Player).is_none(), "a hit above the heal");
+    let mut bt = mopup_state(None);
+    bt.fighters[2].hp = 1;
+    turn_of(&mut bt, 1);
+    assert!(mopup_plan(&bt, Team::Player).is_none(), "a hit that can kill one of ours");
+}
