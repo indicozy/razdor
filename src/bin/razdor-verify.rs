@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use razdor::dt::install::{load_dotenv, DtInstall, ENV_VAR};
+use razdor::dt::install::{load_dotenv, set_overlay, DtInstall, ENV_VAR};
 use razdor::rules::content::Content;
 use razdor::rules::recording::header::install_hash;
 use razdor::telemetry::verify::{verify, Verdict};
@@ -80,6 +80,13 @@ fn load(game: &str, installs: Option<&Path>, base: Option<&Path>) -> Loaded {
         None if game == "dt" => base.ok_or(format!("{ENV_VAR} is not set: no install of the base game on the verifier"))?.to_path_buf(),
         None => return Err(format!("no install of the game {game} on the verifier")),
     };
+    // A mod's merged folder on another file system than the base has no links to the base's files
+    // (`hub::mods::prepare_mod`): its lookups fall back to the base, as in the game.
+    if game != "dt" {
+        if let Some(base) = base {
+            set_overlay(&dir, base);
+        }
+    }
     let dt = DtInstall::load(&dir).map_err(|e| format!("the install of {game} does not load: {e:?}"))?;
     let hash = install_hash(&dir).map_err(|e| format!("the install of {game}: {e}"))?;
     Ok((Arc::new(Content::from_dt(&dt)), hash))
