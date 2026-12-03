@@ -225,14 +225,14 @@ pub fn tick(install: Option<&Path>, loaded: bool) -> bool {
         }
     }
     let changed = finish_job();
-    auto_tick(loaded);
+    let auto = auto_tick(loaded);
     match poll_picker() {
         Poll::Nothing | Poll::Cancelled => {}
         #[cfg(target_os = "android")]
         Poll::Failed(why) => notice(vec![why]),
         Poll::Got(picked) => picked_archive(picked),
     }
-    changed
+    changed || auto
 }
 
 /// The picked archive: examined (nothing is written), then either started, or asked about when it
@@ -355,7 +355,9 @@ pub fn should_auto(loaded: bool, allowed: bool) -> bool {
 /// (`start_auto`). Anything else (no game in it, the catalog unreadable, the download or the import
 /// failing) leaves the no-install screen as it is, with the failure's one line where there is one.
 /// Every branch is logged (`razdor::diag`), so a player's log says why the download did or did not start.
-fn auto_tick(loaded: bool) {
+/// Returns true when the player's copy became allowed by this tick (the caller reloads the install).
+fn auto_tick(loaded: bool) -> bool {
+    let before = razdor::dt::install::player_copy_allowed();
     let state = AUTO.with_borrow_mut(|a| std::mem::replace(a, Auto::Done));
     let next = match state {
         Auto::Done => Auto::Done,
@@ -367,6 +369,7 @@ fn auto_tick(loaded: bool) {
         Auto::Idle => match auto_refusal() {
             Some(why) => {
                 razdor::diag!("game download: no start ({why})");
+                razdor::dt::install::allow_player_copy();
                 Auto::Done
             }
             None => {
@@ -385,13 +388,17 @@ fn auto_tick(loaded: bool) {
                 let folder = matches!(Source::from_env(), Source::Dir(_) | Source::Mock);
                 match auto_archive(folder, read) {
                     Some(archive) => start_auto(archive),
-                    None => razdor::diag!("game download: a folder hub offers no download"),
+                    None => {
+                        razdor::diag!("game download: a folder hub offers no download");
+                        razdor::dt::install::allow_player_copy();
+                    }
                 }
                 Auto::Done
             }
         },
     };
     AUTO.with_borrow_mut(|a| *a = next);
+    !before && razdor::dt::install::player_copy_allowed()
 }
 
 /// Why the automatic start may not run in this process, or None when it may: a download is offered
@@ -433,6 +440,7 @@ fn auto_archive(folder_hub: bool, catalog: &Result<hub::Catalog, String>) -> Opt
 fn start_auto(archive: gdrive::Archive) {
     if TARGET.with_borrow(|t| t.is_none()) || busy() {
         razdor::diag!("game download: not started (no folder for it, or something runs)");
+        razdor::dt::install::allow_player_copy();
         return;
     }
     razdor::diag!("game download: the catalog offers {} ({} bytes)", archive.name, archive.size);
@@ -540,6 +548,10 @@ fn finish_job() -> bool {
             _ => "the thread stopped".to_string(),
         };
         razdor::diag!("game download: ended: {outcome}");
+    }
+    // The start's own download gave no game: a player's own copy may be used now (`dt::install::locate`).
+    if job.auto && !matches!(result, Some(Ok(Ok(Done::Replaced)))) {
+        razdor::dt::install::allow_player_copy();
     }
     if downloading {
         match result {

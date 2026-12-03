@@ -48,9 +48,7 @@ except what the screen value, the `App` fields and a few `thread_local!`s hold.
    and the process ends at once (no teardown of the C libraries). Nothing after `App::shutdown` writes a save. Under `RAZDOR_PROFILE` each step
    is logged as `exit timing` (on Android its hide is logged as ~0 ms: it ran before the timer). Every step also writes an `exit:` line to `razdor.log` (the path the exit took, each step's start and end, the exit pictures' bytes and sync), flushed as it is written, so a crash at exit leaves its last line behind; a clean exit ends with `exit: ending the process now`.
 
-Install lookup order (`src/dt/install.rs` `locate_with`): `RAZDOR_DT_DIR`, the program's own
-folder when it is an install, the remembered folder (`config_file`), then a search under
-`search_roots`. Without an install Razdor runs the built-in demo.
+Install lookup order (`src/dt/install.rs` `locate`): on the desktop `desktop_lookup` (`pick_install`): `RAZDOR_DT_DIR` when it is an install; else Razdor's own folder (`platform::unpack_dir`) when complete (`guard_game_files`); else none, so the start's download (`game_import::auto_tick`) fills Razdor's own folder; a player's copy (the old lookup `locate_with`: the program's own folder, the remembered folder, a search under `search_roots`) only after that download failed, was cancelled or was refused (`allow_player_copy`). The phones keep `locate_with`. Without an install Razdor runs the built-in demo.
 
 Other builds of the game: the Community Update Evolution Mod (`docs/reference/original-mechanics/evolution-mod.md`)
 loads with the same readers (`DtInstall::load`); its data differs in counts only, and its

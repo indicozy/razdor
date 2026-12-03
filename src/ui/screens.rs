@@ -571,7 +571,7 @@ fn not_found_rows(manual: bool) -> Vec<Vec<NotFoundButton>> {
     let damaged = matches!(razdor::dt::install::problem(), Some(Problem::Missing { .. }));
     // Razdor's guard (backlog 1642): only Razdor's own game folder is repaired from the archive. Any
     // other damaged folder gets the download instead, into Razdor's own folder (the lookup then
-    // prefers that complete copy over the broken one, see `dt::install::prefer_complete`).
+    // prefers that complete copy over the broken one, see `dt::install::locate`).
     if damaged && game_import::repair_offered() {
         rows.push(vec![(restore_label(), game_import::request_repair as fn())]);
     } else if game_import::download_available() {
