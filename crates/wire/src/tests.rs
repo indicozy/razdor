@@ -86,6 +86,8 @@ fn battle() -> BattleUpload {
         ended_at: 1_700_000_100,
         record_sha256: SHA.into(),
         record_len: 2048,
+        commit: None,
+        ai: None,
     }
 }
 
@@ -332,6 +334,37 @@ fn perf_and_crash_limits() {
     let mut long = crash.clone();
     long.log = vec!["x".repeat(limits::MAX_LOG_LINE_CHARS + 1)];
     refused(&long, "log line");
+}
+
+#[test]
+fn battle_commit_and_ai_round_trip_and_validate() {
+    let mut b = battle();
+    b.commit = Some("0e0e460e1234".into());
+    b.ai = Some(BattleAi { improved: true, max: false, max_guard: true });
+    b.validate().unwrap();
+    let json = serde_json::to_string(&b).unwrap();
+    assert!(json.contains("\"commit\":\"0e0e460e1234\"") && json.contains("\"max_guard\":true"));
+    assert_eq!(serde_json::from_str::<BattleUpload>(&json).unwrap(), b);
+
+    // "unknown" is a valid commit (a build without git); a short hex is 7 to 40 digits.
+    b.commit = Some("unknown".into());
+    b.validate().unwrap();
+    b.commit = Some("0e0e460".into());
+    b.validate().unwrap();
+    for bad in ["0E0E460E1234", "0e0e46", "not-a-hash", "0e0e460e1234 "] {
+        let mut b = battle();
+        b.commit = Some(bad.into());
+        refused(&b, "commit");
+    }
+}
+
+#[test]
+fn an_old_battle_upload_without_commit_or_ai_still_validates() {
+    let json = serde_json::to_string(&battle()).unwrap();
+    assert!(!json.contains("commit") && !json.contains("\"ai\""));
+    let old: BattleUpload = serde_json::from_str(&json).unwrap();
+    assert!(old.commit.is_none() && old.ai.is_none());
+    old.validate().unwrap();
 }
 
 #[test]

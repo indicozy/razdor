@@ -8,7 +8,7 @@
 //! Pure: nothing here reads the clock, the install or the queue's folder. The caller passes the
 //! time; [`submit`] queues through the hub and keeps the hour's cadence and cap.
 
-use razdor_wire::analytics::{BattleOutcome, BattleTag, BattleUpload};
+use razdor_wire::analytics::{BattleAi, BattleOutcome, BattleTag, BattleUpload};
 use razdor_wire::{limits, paths, InstallId, Validate, SCHEMA};
 use sha2::{Digest, Sha256};
 
@@ -70,6 +70,12 @@ pub fn pack(header: &ReplayHeader, start: &BattleStart, entries: &[Entry], facts
         ended_at: facts.ended_at,
         record_sha256,
         record_len: record.len() as u64,
+        commit: Some(env!("RAZDOR_COMMIT").to_string()),
+        ai: Some(BattleAi {
+            improved: header.settings.improved_ai,
+            max: header.settings.max_ai,
+            max_guard: header.settings.max_guard,
+        }),
     };
     upload.validate().map_err(|e| e.to_string())?;
     Ok(Packed { upload, record })
