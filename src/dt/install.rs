@@ -490,6 +490,73 @@ pub fn exe_dir() -> Option<PathBuf> {
     is_install(&dir).then_some(dir)
 }
 
+/// Remembers `dir` in the config file `config` (for the next start's lookup).
+fn remember(config: Option<&Path>, dir: &Path) {
+    if let Some(c) = config {
+        let _ = c.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(c, dir.to_string_lossy().as_bytes());
+    }
+}
+
+/// Set once a download of the game into Razdor's own folder has failed, was cancelled or was not
+/// offered: from then on a player's own copy of the game may be used (see [`pick_install`]).
+static PLAYER_COPY_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets a player's own copy of the game be used on the desktop (the download did not give a game).
+pub fn allow_player_copy() {
+    PLAYER_COPY_ALLOWED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether [`allow_player_copy`] was called in this process.
+pub fn player_copy_allowed() -> bool {
+    PLAYER_COPY_ALLOWED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The desktop's choice of install, as pure logic: `env` (`RAZDOR_DT_DIR`) when it is an install
+/// (else `player()`, the old lookup); else `own` (Razdor's unpack folder) when it is complete; else,
+/// only once `allowed`, `player()`; else none. Razdor's own folder is downloaded into, so a
+/// player's copy is never used before the download has been tried.
+fn pick_install(
+    env: Option<PathBuf>,
+    own: Option<PathBuf>,
+    allowed: bool,
+    install: &dyn Fn(&Path) -> bool,
+    complete: &dyn Fn(&Path) -> bool,
+    player: &dyn Fn() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = env {
+        return if install(dir.as_path()) { Some(dir) } else { player() };
+    }
+    if let Some(dir) = own.filter(|d| complete(d.as_path())) {
+        return Some(dir);
+    }
+    if !allowed {
+        return None;
+    }
+    player()
+}
+
+/// The desktop lookup: [`pick_install`] with the real folders. A folder picked by `RAZDOR_DT_DIR` is
+/// remembered as before.
+fn desktop_lookup() -> Option<PathBuf> {
+    let env = std::env::var_os(ENV_VAR).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let own = crate::platform::unpack_dir();
+    let complete = |d: &Path| is_install(d) && guard_game_files(d).is_ok();
+    let picked = pick_install(env.clone(), own, player_copy_allowed(), &is_install, &complete, &|| locate_player(exe_dir()));
+    if let (Some(env), Some(dir)) = (&env, &picked) {
+        if env == dir {
+            remember(config_file().as_deref(), dir);
+        }
+    }
+    picked
+}
+
+/// The old lookup (phones, and the desktop's player copy): [`locate_with`] with the real environment,
+/// config file and search folders.
+fn locate_player(exe: Option<PathBuf>) -> Option<PathBuf> {
+    locate_with(std::env::var_os(ENV_VAR), exe, config_file().as_deref(), &search_roots())
+}
+
 /// The install folder: `RAZDOR_DT_DIR` when set (also from a `.env` file, see
 /// [`load_dotenv`]), else the program's own folder when it is an install, else the remembered
 /// one, else the first install found under `roots` (3 levels deep, hidden folders skipped).
@@ -500,15 +567,9 @@ pub fn locate_with(
     config: Option<&Path>,
     roots: &[PathBuf],
 ) -> Option<PathBuf> {
-    let remember = |dir: &Path| {
-        if let Some(c) = config {
-            let _ = c.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(c, dir.to_string_lossy().as_bytes());
-        }
-    };
     if let Some(dir) = env.map(PathBuf::from) {
         if is_install(&dir) {
-            remember(&dir);
+            remember(config, &dir);
             return Some(dir);
         }
         crate::diag!("install: {ENV_VAR}={} is not an install ({})", dir.display(), why_not_install(&dir));
@@ -541,11 +602,12 @@ pub fn locate_with(
         subdirs.iter().find_map(|d| search(d, depth - 1))
     }
     let found = roots.iter().find_map(|r| search(r, 3))?;
-    remember(&found);
+    remember(config, &found);
     Some(found)
 }
 
-/// [`locate_with`] with the real environment, config file and search folders.
+/// The install Razdor plays: on a desktop [`desktop_lookup`] (Razdor's own complete folder first, a
+/// player's copy only after the download was tried), on phones the old lookup ([`locate_player`]).
 pub fn locate() -> Option<PathBuf> {
     let exe = exe_dir();
     if exe.is_none() {
@@ -553,7 +615,7 @@ pub fn locate() -> Option<PathBuf> {
             crate::diag!("install: the program's folder {} is not an install ({})", dir.display(), why_not_install(&dir));
         }
     }
-    let found = locate_with(std::env::var_os(ENV_VAR), exe, config_file().as_deref(), &search_roots());
+    let found = if cfg!(any(target_os = "android", target_os = "ios")) { locate_player(exe) } else { desktop_lookup() };
     match &found {
         Some(dir) => crate::diag!("install: {}", dir.display()),
         None => crate::diag!("install: none found (set {ENV_VAR}, or put Razdor into the game folder)"),
@@ -710,6 +772,61 @@ mod tests {
     fn fake_install(dir: &Path) {
         std::fs::create_dir_all(dir.join(MAPS_DIR)).unwrap();
         std::fs::write(dir.join(UNITS_FILE), b"").unwrap();
+    }
+
+    fn pick_path(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+    fn yes_path(_: &Path) -> bool {
+        true
+    }
+    fn no_path(_: &Path) -> bool {
+        false
+    }
+    fn player_copy() -> Option<PathBuf> {
+        Some(pick_path("/player"))
+    }
+    fn no_player() -> Option<PathBuf> {
+        None
+    }
+
+    #[test]
+    fn the_env_install_wins_over_own_and_player() {
+        let env_ok = |d: &Path| d == Path::new("/env");
+        for allowed in [false, true] {
+            let picked = pick_install(Some(pick_path("/env")), Some(pick_path("/own")), allowed, &env_ok, &yes_path, &player_copy);
+            assert_eq!(picked, Some(pick_path("/env")), "allowed {allowed}");
+        }
+    }
+
+    #[test]
+    fn a_complete_own_folder_is_used_before_the_player_copy() {
+        let own_ok = |d: &Path| d == Path::new("/own");
+        for allowed in [false, true] {
+            let picked = pick_install(None, Some(pick_path("/own")), allowed, &yes_path, &own_ok, &player_copy);
+            assert_eq!(picked, Some(pick_path("/own")), "allowed {allowed}");
+        }
+    }
+
+    #[test]
+    fn no_player_copy_before_the_download_fails() {
+        // Own folder absent or broken, and the download not tried yet: nothing is picked.
+        assert_eq!(pick_install(None, Some(pick_path("/own")), false, &yes_path, &no_path, &player_copy), None);
+        assert_eq!(pick_install(None, None, false, &yes_path, &no_path, &player_copy), None);
+    }
+
+    #[test]
+    fn the_player_copy_is_the_fallback_after_the_download_failed() {
+        assert_eq!(pick_install(None, None, true, &yes_path, &no_path, &player_copy), Some(pick_path("/player")));
+        assert_eq!(pick_install(None, Some(pick_path("/own")), true, &yes_path, &no_path, &player_copy), Some(pick_path("/player")));
+        assert_eq!(pick_install(None, None, true, &yes_path, &no_path, &no_player), None);
+    }
+
+    #[test]
+    fn a_broken_env_folder_keeps_the_old_lookup() {
+        let picked = pick_install(Some(pick_path("/broken")), Some(pick_path("/own")), false, &no_path, &yes_path, &player_copy);
+        assert_eq!(picked, Some(pick_path("/player")));
+        assert_eq!(pick_install(Some(pick_path("/broken")), None, true, &no_path, &no_path, &no_player), None);
     }
 
     #[test]
