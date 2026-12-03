@@ -1148,18 +1148,38 @@ fn mopup_to_the_end_wins_with_more_hp_left_than_without() {
 }
 
 #[test]
-fn mopup_holds_only_in_a_campaign_with_three_rounds_to_spare() {
+fn mopup_holds_only_in_a_campaign() {
     let mut bt = mopup_state(None);
     turn_of(&mut bt, 1);
     assert!(mopup_plan(&bt, Team::Player).is_some());
     bt.set_max_stakes(MaxStakes::Quick);
     assert!(mopup_plan(&bt, Team::Player).is_none(), "a quick fight keeps its quick finish");
     bt.set_max_stakes(MaxStakes::Campaign);
+    assert!(mopup_plan(&bt, Team::Player).is_some());
+}
+
+#[test]
+fn mopup_holds_near_the_turn_limit_for_the_player() {
+    let mut bt = mopup_state(None);
+    turn_of(&mut bt, 1);
+    let limit = bt.turn_limit();
+    bt.round = limit - 1;
+    assert!(mopup_plan(&bt, Team::Player).is_some(), "no round cap: the rule holds at the last round");
+}
+
+#[test]
+fn mopup_for_the_enemy_keeps_three_rounds_before_the_limit() {
+    // Mirror of mopup_state: the enemy's healer 13 and hurt units against the player's lone unit.
+    let mut bt = with(vec![], &[(18, f(0))], &[(10, f(0)), (13, b(1)), (1, f(1))]);
+    bt.fighters[1].hp = 20;
+    bt.fighters[3].hp = 10;
+    turn_of(&mut bt, 2);
+    assert!(mopup_plan(&bt, Team::Enemy).is_some());
     let limit = bt.turn_limit();
     bt.round = limit - 2;
-    assert!(mopup_plan(&bt, Team::Player).is_none(), "fewer than three rounds left");
+    assert!(mopup_plan(&bt, Team::Enemy).is_none(), "the enemy does not hold into the turn limit");
     bt.round = limit - 3;
-    assert!(mopup_plan(&bt, Team::Player).is_some());
+    assert!(mopup_plan(&bt, Team::Enemy).is_some());
 }
 
 #[test]

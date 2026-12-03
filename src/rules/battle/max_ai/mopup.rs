@@ -5,8 +5,11 @@
 //! not from the original's addresses. It applies only when every condition holds: the
 //! campaign stakes (a quick fight keeps its quick finish), exactly one standing enemy unit
 //! with no heal, that unit cannot kill any of ours this round and each of its hits is below
-//! the heal our healer gives, a standing healer can heal a wounded ally, and at least three
-//! rounds are left before the battle's turn limit.
+//! the heal our healer gives, and a standing healer can heal a wounded ally. For the player's
+//! side the rule has no round limit: the owner's decision (2026-12-04), "no cap; if the game
+//! lasts longer than 25 rounds they will still win". For the enemy's side it keeps three rounds
+//! before the turn limit: reaching the limit alive is the player's win (battle.md §5), so an
+//! enemy that holds into the limit would turn its own win into a loss.
 
 use super::*;
 
@@ -23,11 +26,16 @@ pub(super) fn mopup_plan(b: &Battle, side: Team) -> Option<MaxMove> {
     if MOPUP_OFF.with(|o| o.get()) {
         return None;
     }
-    if b.max_stakes() != MaxStakes::Campaign || b.turn_limit() < b.round + 3 {
+    if b.max_stakes() != MaxStakes::Campaign {
         return None;
     }
     let id = b.active()?;
     if b.fighters[id].team != side {
+        return None;
+    }
+    // The enemy's side only: at the turn limit the player wins (battle.md §5), so an enemy
+    // that holds into the limit would lose a battle it could win.
+    if side == Team::Enemy && b.turn_limit() < b.round + 3 {
         return None;
     }
     let standing = |team: Team| -> Vec<usize> { b.living_ids(team).into_iter().filter(|&i| b.fighters[i].alive()).collect() };

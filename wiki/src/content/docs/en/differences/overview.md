@@ -90,7 +90,7 @@ For automatic updates on Windows, macOS, and Linux, the `curl` program is requir
 ## Game AI
 
 * **Improved enemy intelligence** in combat, as found in the original settings.
-* **"Maximum (Razdor)"** — an experimental mode: the enemy calculates moves and responses several actions ahead. Selected on the "Game and battle" tab → "Battle AI strength".
+* **"Maximum (Razdor)"** — an experimental mode: the enemy calculates moves and responses several actions ahead. Selected on the "Game and battle" tab → "Battle AI strength". When the battle is won and one enemy is left, the fighters hold off the last blow until the healer has healed the wounded.
 
 :::caution
 After using the cheat console, a save file will be marked with "(cheats)" in the load list.

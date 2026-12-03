@@ -496,8 +496,11 @@ BattleView::ai_move (computer's turn) → max_move → MaxThinker::poll(battle)
   **Mop-up heal** (`max_ai/mopup.rs`, backlog 1716, Razdor's own rule): in a Campaign battle, when
   one enemy is left and no enemy heals, Max holds its last hit if the enemy's hit is below our
   healer's heal and not lethal, so a healer with a heal above 0 gets the turns it needs to heal the
-  hurt units first. The rule applies only with at least 3 rounds left. It shows as idle passes in the
-  bench (idle with a damaging strike); the baseline is not updated for it until the owner decides.
+  hurt units first. For the player's side there is no round limit: the owner's decision (2026-12-04),
+  "no cap; if the game lasts longer than 25 rounds they will still win". The enemy's side keeps three
+  rounds before the turn limit, because reaching the limit alive is the player's win (battle.md §5),
+  so an enemy that holds into the limit would lose. It shows as idle passes in the bench (idle with a
+  damaging strike); the baseline was updated for it on 2026-12-04, as the owner approved.
 
   **Long quick battles** (#18, 2026-10-19: a lone level-13 knight against a 12-unit peasant
   gang with healers, to the turn limit, the window stood still for 10 s on a 7800X3D). The
