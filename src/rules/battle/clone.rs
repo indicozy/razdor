@@ -145,6 +145,7 @@ impl Clone for Battle {
             strength_defence: [None; 2],
             bare_strengths: [false; 2],
             knight: [false; 2],
+            plain_roles: [false; 2],
             cells: self.cells,
             mean_initiative: [1.0; 2],
             deploying: false,
@@ -195,6 +196,7 @@ impl Clone for Battle {
             strength_defence,
             bare_strengths,
             knight,
+            plain_roles,
             cells,
             mean_initiative,
             deploying,
@@ -241,6 +243,7 @@ impl Clone for Battle {
         self.strength_defence = *strength_defence;
         self.bare_strengths = *bare_strengths;
         self.knight = *knight;
+        self.plain_roles = *plain_roles;
         self.cells = *cells;
         self.mean_initiative = *mean_initiative;
         self.deploying = *deploying;

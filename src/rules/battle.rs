@@ -660,6 +660,10 @@ pub struct Battle {
     /// A side whose army's first unit is of the Knight type (49855c): it takes
     /// [`KNIGHT_PERCENT`] of physical damage, an AI lord's army as well as the player's.
     knight: [bool; 2],
+    /// Lab only (`Config::OrigPlain`, [`Battle::use_plain_roles`]): a side whose battle AI
+    /// roles are worked out without the bonus adds ([`experience::role_plain`]). Never set in
+    /// a real battle, so it is not saved or recorded.
+    plain_roles: [bool; 2],
     /// Each side's grid cells that exist (not blocked, −1 in the original), by row and
     /// column. The enemy keeps the wide row's blocks (48395c); the player's grid is rebuilt
     /// from his army's formation, which turns its blocked cells into open ones (4d2233). A
@@ -853,6 +857,7 @@ impl Battle {
             strength_defence: [None; 2],
             bare_strengths: [false; 2],
             knight,
+            plain_roles: [false; 2],
             cells,
             mean_initiative: [1.0; 2],
             deploying: true,
@@ -1023,7 +1028,8 @@ impl Battle {
                 s
             })
             .collect();
-        let roles: Vec<AiRole> = built.iter().map(|s| ai_power_role(s).1).collect();
+        let plain = self.plain_roles[team.index()];
+        let roles: Vec<AiRole> = built.iter().map(|s| ai_power_role(s, plain).1).collect();
         let strength: Vec<i64> = ids.iter().map(|&i| experience::tactical(&self.content, self.fighters[i].unit, &self.fighters[i].base, building) as i64).collect();
         let mut cell: Vec<Option<Slot>> = vec![None; ids.len()];
         let order = formation.col_order();
@@ -1191,6 +1197,20 @@ impl Battle {
         &self.deployed
     }
 
+    /// Lab only (`Config::OrigPlain`): the side's battle AI roles come from
+    /// [`experience::role_plain`] from now on. A side still deploying is arranged again with
+    /// the new roles; `begin` then works its roles out the same way. Call after the rebuild,
+    /// before `begin`.
+    pub fn use_plain_roles(&mut self, team: Team) {
+        self.plain_roles[team.index()] = true;
+        for f in self.fighters.iter_mut().filter(|f| f.team == team) {
+            (f.ai_power, f.ai_role) = ai_power_role(&f.base, true);
+        }
+        if self.deploying {
+            self.auto_arrange(team);
+        }
+    }
+
     /// End deployment and start turn 1.
     pub fn begin(&mut self) {
         if !self.deploying {
@@ -1235,6 +1255,7 @@ impl Battle {
         }
         for i in 0..self.fighters.len() {
             let building = self.building_defence[self.fighters[i].team.index()];
+            let plain = self.plain_roles[self.fighters[i].team.index()];
             let f = &mut self.fighters[i];
             // Garrison in a strong building: AB, DB and DS ×2; not AS (49861d).
             if f.has(Bonus::Garrison) && building >= 10 {
@@ -1247,7 +1268,7 @@ impl Battle {
                 f.base[Stat::Initiative] += 1;
             }
             // The battle AI's roles, from the setup's stats (483ecc → 4836cc).
-            (f.ai_power, f.ai_role) = ai_power_role(&f.base);
+            (f.ai_power, f.ai_role) = ai_power_role(&f.base, plain);
         }
         // The battle on screen is built from its two side blocks, whose living counts Flock
         // reads until the first action refreshes them.
@@ -3814,7 +3835,9 @@ impl Battle {
 /// The battle AI's strength and role of a unit (4836cc): the best of AB, AS and MP plus a
 /// third of the other two, with the bonus additions; a mage if its MP reaches two thirds of
 /// that, else a shooter if its AS does, else a warrior (no attack at all makes a mage).
-fn ai_power_role(s: &Stats) -> (i32, AiRole) {
+/// `plain` takes the roles without the bonus adds (the lab's plain-roles side, see
+/// [`Battle::use_plain_roles`]); the power keeps its adds either way.
+fn ai_power_role(s: &Stats, plain: bool) -> (i32, AiRole) {
     let (ab, sh, mp) = (s[Stat::AttackBlow], s[Stat::AttackShot], s[Stat::MagicPower]);
     let top = ab.max(sh).max(mp);
     let mut power = top + (ab + sh + mp - top) / 3;
@@ -3823,7 +3846,7 @@ fn ai_power_role(s: &Stats) -> (i32, AiRole) {
         .filter(|(b, _)| s.has(b))
         .map(|(_, v)| v)
         .sum::<i32>();
-    let role = match experience::role(s) {
+    let role = match if plain { experience::role_plain(s) } else { experience::role(s) } {
         Role::Mage => AiRole::Mage,
         Role::Shooter => AiRole::Shooter,
         Role::Melee => AiRole::Warrior,

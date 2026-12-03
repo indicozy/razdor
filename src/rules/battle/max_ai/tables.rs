@@ -119,6 +119,7 @@ impl Battle {
             strength_defence,
             bare_strengths,
             knight,
+            plain_roles,
             cells,
             mean_initiative,
             deploying,
@@ -167,6 +168,7 @@ impl Battle {
         strength_defence.hash(h);
         bare_strengths.hash(h);
         knight.hash(h);
+        plain_roles.hash(h);
         cells.hash(h);
         for m in mean_initiative {
             m.to_bits().hash(h);

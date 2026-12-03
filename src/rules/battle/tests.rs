@@ -3947,3 +3947,29 @@ fn a_unit_sitting_out_counts_as_somebody_in_the_front_row_fix() {
     none.begin();
     assert_eq!(none.fighters[0].slot, f(1), "the start fix moves the back row forward");
 }
+
+// --- plain roles (lab only, `Config::OrigPlain`) -------------------------------------------
+
+/// The enemy's battle AI role after `begin`, with the plain roles on `plain` or not at all.
+fn enemy_ai_role(plain: Option<Team>) -> AiRole {
+    let c = content_with(vec![bonus(90, Bonus::GodStrike, shooter(90, 20))], Formation::WIDE);
+    let mut bt = prepared(&c, &[(10, f(1))], &[(90, f(1))], Team::Player);
+    if let Some(team) = plain {
+        bt.use_plain_roles(team);
+    }
+    bt.begin();
+    bt.fighters.iter().find(|f| f.team == Team::Enemy).expect("an enemy").ai_role
+}
+
+#[test]
+fn plain_roles_flip_a_god_strike_shooter_after_begin() {
+    // With its GodStrike add the shooter is a warrior to the battle AI; without the add it
+    // shoots, so the plain side's roles differ after `begin`.
+    assert_eq!(enemy_ai_role(None), AiRole::Warrior);
+    assert_eq!(enemy_ai_role(Some(Team::Enemy)), AiRole::Shooter);
+}
+
+#[test]
+fn plain_roles_on_the_other_side_leave_the_roles_alone() {
+    assert_eq!(enemy_ai_role(Some(Team::Player)), AiRole::Warrior);
+}
