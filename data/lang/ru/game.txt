@@ -16,6 +16,7 @@ Download the game with «Download the game», or choose its archive (.zip or .7z
 1. Copy the game folder to the Files app: On My iPhone (or iPad) > Razdor, in a folder named DiscordTimes. = 1. Скопируйте папку игры в «Файлы»: На iPhone (или iPad) > Раздор, в папку DiscordTimes.
 2. From a computer: Finder (or iTunes) > the device > Files > Razdor. = 2. С компьютера: Finder (или iTunes) > устройство > Файлы > Раздор.
 Download the game = Скачать игру
+Download again = Скачать заново
 Open the link = Открыть ссылку
 Copy the link = Копировать ссылку
 Download it by hand: = Скачайте её вручную:
