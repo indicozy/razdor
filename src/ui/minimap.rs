@@ -1193,6 +1193,12 @@ fn ground(game: &Game, art: Option<&super::dt_art::DtArt>, surface_color: fn(u8)
         if art.is_some() {
             rgb.iter_mut().for_each(|p| *p = p.map(|v| (v as u32 * 85 / 100) as u8));
         }
+        // The average colour of the ground (once per map, here): the mist's colour is matched to its luma
+        // (`mist::matched`), so the mist is as bright as the land it covers.
+        let n = rgb.len().max(1) as f32;
+        let sum = rgb.iter().fold([0f32; 3], |s, p| [s[0] + p[0] as f32, s[1] + p[1] as f32, s[2] + p[2] as f32]);
+        let avg = sum.map(|v| v / n / 255.0);
+        super::mist::set_ground_luma(Some(super::mist::luma(avg)));
         for l in game.world.locations.iter().filter(|l| l.kind.is_bridge()) {
             for t in l.cells() {
                 if t.0 >= 0 && t.1 >= 0 && (t.0 as usize) < w && (t.1 as usize) < h {
