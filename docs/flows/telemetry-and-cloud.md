@@ -202,7 +202,10 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   captured start and entries into the record (`rules::recording::file::cut_bytes`: the replay file's magic and
   format, a header block, the battle's start block and an entries block, the stream's encoding) and the
   `BattleUpload` header (schema, install id, game, map and its hash, rules, experiments, tags, outcome, times,
-  the record's SHA-256 and length), validated before it is returned. `submit` queues it at `paths::BATTLES` with
+  the record's SHA-256 and length, and two optional fields: `commit`, the build's commit (`RAZDOR_COMMIT`, set
+  by `build.rs`: short hex or `unknown`), and `ai`, the AI switches of the header's settings (`improved`, `max`,
+  `max_guard`)), validated before it is returned. The server keeps both in nullable columns of `battles` (the
+  migration `migrate_battle_meta` in `server/src/schema.rs`); a record from an older build reads null for both. `submit` queues it at `paths::BATTLES` with
   `Class::Consent` and `not_before` = the next UTC hour (`send_at`: 10:59:59 waits for 11:00:00) plus the
   slot's offset: 0 to 900 s (`jitter::slot_offset_secs`, drawn from the install's seed and the hour's index).
   The offset is kept in `state.json` (`battle_offset`, one slot, a serde default), so a restart keeps it.

@@ -460,6 +460,61 @@ async fn a_battle_is_stored_checked_and_judged() {
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
 
+/// A battle frame as `battle_frame_tagged` builds it, with `extra` fields merged into the header.
+fn battle_frame_with(id: &str, started: u64, ended: u64, record: &[u8], extra: Value) -> Vec<u8> {
+    let mut header = json!({
+        "schema": 1, "install_id": id, "razdor": "1.6.2", "platform": "linux x86_64 64", "game": "dt",
+        "map": "map01.dtm", "map_hash": "0123456789abcdef", "rules": 42, "experiments": [], "tags": [],
+        "outcome": { "winner": "player", "turns": 3, "player_losses": 1, "foe_losses": 2 },
+        "started_at": started, "ended_at": ended,
+        "record_sha256": sha256_hex(&[record]), "record_len": record.len()
+    });
+    header.as_object_mut().expect("an object").extend(extra.as_object().expect("an object").clone());
+    frame::encode(&header, record).expect("frames")
+}
+
+#[tokio::test]
+async fn a_battle_upload_with_and_without_the_commit_and_ai_settings() {
+    let h = harness("battle-meta", Limits::default());
+    let app = router(h.st.clone());
+    let token = vec![("x-razdor-admin", TOKEN.to_string())];
+    let id = install(30);
+    let record = b"the record's bytes".to_vec();
+
+    // With both: the commit and the AI switches come back in the battle's metadata.
+    let with = json!({ "commit": "9f2c1ab7d3e4", "ai": { "improved": true, "max": false, "max_guard": true } });
+    let r = call(&app, "POST", "/v1/battles", &[], battle_frame_with(&id, 100, 200, &record, with)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let with_id = r.json()["id"].as_str().expect("an id").to_string();
+
+    // Without either (a build from before them): both read null, the upload is still accepted.
+    let r = call(&app, "POST", "/v1/battles", &[], battle_frame_with(&id, 300, 400, b"another record", json!({}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let without_id = r.json()["id"].as_str().expect("an id").to_string();
+
+    // A commit that is not short hex (or "unknown") is refused.
+    let bad = json!({ "commit": "not a commit" });
+    let r = call(&app, "POST", "/v1/battles", &[], battle_frame_with(&id, 500, 600, b"a third record", bad)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let one = call(&app, "GET", &format!("/v1/battles/{with_id}"), &token, vec![]).await;
+    let (meta, _): (Value, &[u8]) = frame::decode(&one.body).expect("framed");
+    assert_eq!(meta["commit"], json!("9f2c1ab7d3e4"));
+    assert_eq!(meta["ai"], json!({ "improved": true, "max": false, "max_guard": true }));
+
+    let one = call(&app, "GET", &format!("/v1/battles/{without_id}"), &token, vec![]).await;
+    let (meta, _): (Value, &[u8]) = frame::decode(&one.body).expect("framed");
+    assert!(meta["commit"].is_null());
+    assert!(meta["ai"].is_null());
+
+    // The pending list carries the same fields.
+    let pending = call(&app, "GET", "/v1/battles/pending", &token, vec![]).await;
+    let rows = pending.json();
+    let row = rows.as_array().expect("a list").iter().find(|r| r["id"] == json!(with_id)).expect("the battle").clone();
+    assert_eq!(row["commit"], json!("9f2c1ab7d3e4"));
+    assert_eq!(row["ai"]["max_guard"], json!(true));
+}
+
 #[tokio::test]
 async fn the_battle_list_pages_filters_and_refuses_bad_input() {
     let h = harness("battle-list", Limits::default());

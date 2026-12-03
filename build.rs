@@ -33,7 +33,7 @@ fn main() {
     // The commit the battle records carry (`telemetry::battles::pack`): `RAZDOR_COMMIT` if set (a
     // release build may pin it), else the short HEAD, else "unknown". Never a failure without `.git`.
     println!("cargo:rerun-if-env-changed=RAZDOR_COMMIT");
-    for path in [".git/HEAD", ".git/index"] {
+    for path in [".git/HEAD"] {
         if Path::new(path).exists() {
             println!("cargo:rerun-if-changed={path}");
         }
