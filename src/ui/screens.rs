@@ -327,7 +327,7 @@ fn block(k: f32, w: f32, bottom: f32, sh: f32, phone: Option<f32>) -> Block {
     let text_h = title_size + 10.0 * k * tf + body_lines.len() as f32 * lead;
     // The rows of buttons, from the top: the tutorial's (the download, the picker, the repair),
     // then the two links.
-    let (how, there) = ((tr("How to install"), open_guide as fn()), (tr("Help on Discord"), open_discord as fn()));
+    let (how, there) = ((tr("How to install"), open_guide as fn(), true), (tr("Help on Discord"), open_discord as fn(), true));
     let mut rows = not_found_rows(manual_block(game_import::download_failure().as_deref(), game_import::download_available()));
     let stack_of = |n: usize| n as f32 * btn_h + (n as f32 - 1.0).max(0.0) * gap;
     let stacked = stack_of(rows.len() + 2);
@@ -446,11 +446,11 @@ fn draw_not_found() {
         let y = buttons_top + i as f32 * (b.btn_h + b.gap);
         let n = row.len() as f32;
         let bw = b.btn_w.min((w - b.gap * (n - 1.0)) / n);
-        for (j, (label, action)) in row.iter().enumerate() {
+        for (j, (label, action, enabled)) in row.iter().enumerate() {
             let bx = x + j as f32 * (bw + b.gap);
             let pressed = match phone {
-                Some(_) => button_sized(bx, y, bw, b.btn_h, label, true, b.label_px),
-                None => button(bx, y, bw, b.btn_h, label, true),
+                Some(_) => button_sized(bx, y, bw, b.btn_h, label, *enabled, b.label_px),
+                None => button(bx, y, bw, b.btn_h, label, *enabled),
             };
             if pressed {
                 action();
@@ -481,7 +481,7 @@ fn break_wide(line: &str, w: f32, size: f32) -> Vec<String> {
 }
 
 /// A button of the not-found block: its label and what it does.
-type NotFoundButton = (&'static str, fn());
+type NotFoundButton = (&'static str, fn(), bool);
 
 /// A button's height on the menu's not-found block: a finger's size on the phones, a desktop
 /// button's on the desktop.
@@ -501,7 +501,7 @@ fn download_lines() -> Vec<String> {
     // Missing files in Razdor's own folder: the block offers the repair, not the download, so no
     // download text. A folder Razdor does not own gets the download's text (its row is offered).
     if matches!(razdor::dt::install::problem(), Some(Problem::Missing { .. })) && game_import::repair_offered() {
-        return Vec::new();
+        return game_import::download_failure().map(|why| trf!("Download failed: {why}.", why = why)).into_iter().collect();
     }
     let failure = game_import::download_failure();
     if !manual_block(failure.as_deref(), game_import::download_available()) {
@@ -572,25 +572,38 @@ fn not_found_rows(manual: bool) -> Vec<Vec<NotFoundButton>> {
     // Razdor's guard (backlog 1642): only Razdor's own game folder is repaired from the archive. Any
     // other damaged folder gets the download instead, into Razdor's own folder (the lookup then
     // prefers that complete copy over the broken one, see `dt::install::locate`).
-    if damaged && game_import::repair_offered() {
-        rows.push(vec![(restore_label(), game_import::request_repair as fn())]);
-    } else if game_import::download_available() {
-        rows.push(vec![(tr("Download the game"), game_import::request_download as fn())]);
-    }
+    rows.extend(repair_rows(damaged && game_import::repair_offered(), game_import::repair_failed(), game_import::download_available()));
     if game_import::pick_available() {
-        rows.push(vec![(picker_label(), game_import::request as fn())]);
+        rows.push(vec![(picker_label(), game_import::request as fn(), true)]);
     }
     if manual {
-        rows.push(vec![(tr("Open the link"), open_folder_link as fn())]);
-        rows.push(vec![(tr("Copy the link"), copy_folder_link as fn())]);
+        rows.push(vec![(tr("Open the link"), open_folder_link as fn(), true)]);
+        rows.push(vec![(tr("Copy the link"), copy_folder_link as fn(), true)]);
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if mobile::unpack_offered() {
-        rows.push(vec![(tr("Unpack the game archive"), mobile::start_unpack as fn())]);
+        rows.push(vec![(tr("Unpack the game archive"), mobile::start_unpack as fn(), true)]);
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    rows.push(vec![(tr("Check again"), super::mobile::ask_recheck as fn())]);
+    rows.push(vec![(tr("Check again"), super::mobile::ask_recheck as fn(), true)]);
     rows
+}
+
+/// The first rows of the not-found block for the game folder: when Razdor's own folder is damaged
+/// (`offered`), the repair, disabled after a failed one (`failed`), and under it «Скачать заново»
+/// (when the download is available); else the download alone, when available.
+fn repair_rows(offered: bool, failed: bool, download: bool) -> Vec<Vec<NotFoundButton>> {
+    if offered {
+        let mut rows = vec![vec![(restore_label(), game_import::request_repair as fn(), !failed)]];
+        if download {
+            rows.push(vec![(tr("Download again"), game_import::request_download as fn(), true)]);
+        }
+        rows
+    } else if download {
+        vec![vec![(tr("Download the game"), game_import::request_download as fn(), true)]]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The repair button's label: a phone's is short (two buttons a row, no ellipsis).
@@ -724,8 +737,21 @@ mod not_found_tests {
     }
 
     #[test]
+    fn the_repair_rows_offer_the_repair_then_download_again() {
+        let rows = |offered, failed, download| -> Vec<Vec<(&'static str, bool)>> {
+            repair_rows(offered, failed, download).into_iter().map(|r| r.into_iter().map(|(l, _, e)| (l, e)).collect()).collect()
+        };
+        let (restore, again, download) = (restore_label(), tr("Download again"), tr("Download the game"));
+        assert_eq!(rows(true, false, true), vec![vec![(restore, true)], vec![(again, true)]]);
+        assert_eq!(rows(true, true, true), vec![vec![(restore, false)], vec![(again, true)]]);
+        assert_eq!(rows(true, false, false), vec![vec![(restore, true)]]);
+        assert_eq!(rows(false, false, true), vec![vec![(download, true)]]);
+        assert!(rows(false, false, false).is_empty());
+    }
+
+    #[test]
     fn the_block_has_the_download_then_the_picker_then_the_manual_links() {
-        let labels = |manual: bool| -> Vec<&'static str> { not_found_rows(manual).iter().flatten().map(|(label, _)| *label).collect() };
+        let labels = |manual: bool| -> Vec<&'static str> { not_found_rows(manual).iter().flatten().map(|(label, _, _)| *label).collect() };
         // The picker is a secondary option right after the download, with or without the manual path.
         for manual in [false, true] {
             let labels = labels(manual);

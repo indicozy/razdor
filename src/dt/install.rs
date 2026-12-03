@@ -513,21 +513,22 @@ pub fn player_copy_allowed() -> bool {
 }
 
 /// The desktop's choice of install, as pure logic: `env` (`RAZDOR_DT_DIR`) when it is an install
-/// (else `player()`, the old lookup); else `own` (Razdor's unpack folder) when it is complete; else,
-/// only once `allowed`, `player()`; else none. Razdor's own folder is downloaded into, so a
-/// player's copy is never used before the download has been tried.
+/// (else `player()`, the old lookup); else `own` (Razdor's unpack folder) when it is an install, even
+/// with files missing (the screen repairs or re-downloads it); else, only once `allowed`, `player()`;
+/// else none. Razdor's own folder is downloaded into, so a player's copy is never used before the
+/// download has been tried.
 fn pick_install(
     env: Option<PathBuf>,
     own: Option<PathBuf>,
     allowed: bool,
     install: &dyn Fn(&Path) -> bool,
-    complete: &dyn Fn(&Path) -> bool,
+    usable: &dyn Fn(&Path) -> bool,
     player: &dyn Fn() -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     if let Some(dir) = env {
         return if install(dir.as_path()) { Some(dir) } else { player() };
     }
-    if let Some(dir) = own.filter(|d| complete(d.as_path())) {
+    if let Some(dir) = own.filter(|d| usable(d.as_path())) {
         return Some(dir);
     }
     if !allowed {
@@ -541,8 +542,7 @@ fn pick_install(
 fn desktop_lookup() -> Option<PathBuf> {
     let env = std::env::var_os(ENV_VAR).filter(|v| !v.is_empty()).map(PathBuf::from);
     let own = crate::platform::unpack_dir();
-    let complete = |d: &Path| is_install(d) && guard_game_files(d).is_ok();
-    let picked = pick_install(env.clone(), own, player_copy_allowed(), &is_install, &complete, &|| locate_player(exe_dir()));
+    let picked = pick_install(env.clone(), own, player_copy_allowed(), &is_install, &is_install, &|| locate_player(exe_dir()));
     if let (Some(env), Some(dir)) = (&env, &picked) {
         if env == dir {
             remember(config_file().as_deref(), dir);
@@ -806,6 +806,14 @@ mod tests {
             let picked = pick_install(None, Some(pick_path("/own")), allowed, &yes_path, &own_ok, &player_copy);
             assert_eq!(picked, Some(pick_path("/own")), "allowed {allowed}");
         }
+    }
+
+    #[test]
+    fn a_broken_own_folder_is_still_used() {
+        // An install with files missing: the screen repairs or re-downloads it, the player's copy is not tried.
+        let own_install = |d: &Path| d == Path::new("/own");
+        let picked = pick_install(None, Some(pick_path("/own")), false, &own_install, &own_install, &player_copy);
+        assert_eq!(picked, Some(pick_path("/own")));
     }
 
     #[test]

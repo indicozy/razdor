@@ -110,6 +110,8 @@ struct Job {
     title: &'static str,
     /// The automatic download at start (`auto_tick`): its end shows no notice.
     auto: bool,
+    /// The repair of Razdor's own folder (`start_repair`): its failure disables the repair button.
+    repair: bool,
     /// The archive's size, for the download's window (0 for an unpacking).
     size: u64,
 }
@@ -136,6 +138,8 @@ local! {
     static REPAIR_REQUESTED: Cell<bool> = const { Cell::new(false) };
     /// The last game download's failure, one line, for the no-install screen (None: none).
     static DOWNLOAD_FAILURE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The last repair of Razdor's own folder failed: its button stays disabled until the next start.
+    static REPAIR_FAILED: Cell<bool> = const { Cell::new(false) };
     static AUTO: RefCell<Auto> = const { RefCell::new(Auto::Idle) };
 }
 
@@ -160,6 +164,12 @@ pub fn pick_available() -> bool {
 /// (`dt::integrity`), at the next frame (`tick`), unless an import or a download runs.
 pub(super) fn request_repair() {
     REPAIR_REQUESTED.with(|r| r.set(true));
+}
+
+/// Whether the last repair of Razdor's own folder failed (the repair button is then disabled, and its
+/// error is on the screen).
+pub fn repair_failed() -> bool {
+    REPAIR_FAILED.with(|f| f.get())
 }
 
 /// Whether the repair of missing game files is offered and may run (backlog 1642): the install is
@@ -293,7 +303,7 @@ fn start(pending: Pending) {
         result
     });
     match spawned {
-        Ok(handle) => JOB.with_borrow_mut(|j| *j = Some(Job { name, handle: Some(handle), done, total, progress: None, title: title(), auto: false, size: 0 })),
+        Ok(handle) => JOB.with_borrow_mut(|j| *j = Some(Job { name, handle: Some(handle), done, total, progress: None, title: title(), auto: false, size: 0, repair: false })),
         Err(e) => notice(vec![trf!("The import cannot start: {e}.", e = e)]),
     }
 }
@@ -324,7 +334,7 @@ fn start_archive(archive: gdrive::Archive, auto: bool) {
     let spawned = std::thread::Builder::new().name("game-download".into()).spawn(move || download_and_import(&archive, &dest, &target, &p, &d, &t));
     match spawned {
         Ok(handle) => JOB.with_borrow_mut(|j| {
-            *j = Some(Job { name: "Discord Times".into(), handle: Some(handle), done, total, progress: Some(progress), title: tr("Loading the game"), auto, size })
+            *j = Some(Job { name: "Discord Times".into(), handle: Some(handle), done, total, progress: Some(progress), title: tr("Loading the game"), auto, size, repair: false })
         }),
         Err(e) => DOWNLOAD_FAILURE.with_borrow_mut(|f| *f = Some(trf!("The download cannot start: {e}.", e = e))),
     }
@@ -366,6 +376,11 @@ fn auto_tick(loaded: bool) -> bool {
             Auto::Done
         }
         Auto::Idle if snapshot_checking() => Auto::Checking(true),
+        // Razdor's own folder is damaged: the no-install screen offers the repair, and a player's copy is not used.
+        Auto::Idle if repair_offered() && matches!(razdor::dt::install::problem(), Some(razdor::dt::install::Problem::Missing { .. })) => {
+            razdor::diag!("game download: no start, Razdor's own folder is damaged (the repair is offered)");
+            Auto::Done
+        }
         Auto::Idle => match auto_refusal() {
             Some(why) => {
                 razdor::diag!("game download: no start ({why})");
@@ -462,7 +477,7 @@ fn archive_file() -> Option<PathBuf> {
 fn start_repair() {
     // Razdor's guard (backlog 1642): the archive writes only into a game folder Razdor owns. The button
     // is not offered for another install either (`repair_offered`); this is the same check at the start.
-    if !repair_offered() {
+    if !repair_offered() || repair_failed() {
         return;
     }
     let Some(base) = razdor::dt::install::base_dir() else {
@@ -479,7 +494,7 @@ fn start_repair() {
     let spawned = std::thread::Builder::new().name("game-repair".into()).spawn(move || repair_from_archive(&base, &dest, &p, &d, &t));
     match spawned {
         Ok(handle) => JOB.with_borrow_mut(|j| {
-            *j = Some(Job { name: "Discord Times".into(), handle: Some(handle), done, total, progress: Some(progress), title: tr("Restoring the game files"), auto: false, size: gdrive::game().size })
+            *j = Some(Job { name: "Discord Times".into(), handle: Some(handle), done, total, progress: Some(progress), title: tr("Restoring the game files"), auto: false, size: gdrive::game().size, repair: true })
         }),
         Err(e) => DOWNLOAD_FAILURE.with_borrow_mut(|f| *f = Some(trf!("The download cannot start: {e}.", e = e))),
     }
@@ -554,6 +569,9 @@ fn finish_job() -> bool {
         razdor::dt::install::allow_player_copy();
     }
     if downloading {
+        if job.repair && !matches!(result, Some(Ok(Ok(_))) | Some(Ok(Err(Error::Cancelled)))) {
+            REPAIR_FAILED.with(|f| f.set(true));
+        }
         match result {
             Some(Ok(Ok(Done::Replaced))) if job.auto => {}
             Some(Ok(Ok(Done::Replaced))) => notice(vec![trf!("The game is updated: «{name}». The saves stay.", name = job.name.clone())]),
