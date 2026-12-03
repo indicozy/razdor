@@ -75,7 +75,11 @@ committed.
 ## Analytics scripts
 
 - `verify_battles.py`: pages through the pending battles (`GET /v1/battles?pending=1&limit=1000`, following
-  `next` to the end), runs `razdor-verify` on each and posts the verdict. `--limit N` caps how many are
+  `next` to the end), runs `razdor-verify` on them in batches of up to 100 per process and posts each
+  verdict. `RAZDOR_VERIFY_INSTALLS` (optional) is the folder of per-game installs, passed as `--installs`
+  (made by `razdor-verify-installs`). `--recheck-unverified` lists the battles already marked `unverified`
+  instead and posts `ok` or a changed reason. The run prints an `unverified reasons:` tally (digits as #)
+  before the final `verdicts:` line. `--limit N` caps how many are
   processed (default: all). The server takes `ok`, `suspicious` and `unverified`. A `suspicious` verdict from
   the verifier is printed (id and reason) and left pending unless `--post-suspicious` is given. An `unverified`
   battle (a mod's, or «Максимум» on the enemy side) is posted as `unverified` with its reason. The server
