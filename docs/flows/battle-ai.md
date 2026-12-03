@@ -493,6 +493,12 @@ BattleView::ai_move (computer's turn) → max_move → MaxThinker::poll(battle)
   p<0.0001 (the lab's `lost` candidate). `MaxBudget::fixed` keeps the original's pick, so the benchmark
   is unchanged.
 
+  **Mop-up heal** (`max_ai/mopup.rs`, backlog 1716, Razdor's own rule): in a Campaign battle, when
+  one enemy is left and no enemy heals, Max holds its last hit if the enemy's hit is below our
+  healer's heal and not lethal, so a healer with a heal above 0 gets the turns it needs to heal the
+  hurt units first. The rule applies only with at least 3 rounds left. It shows as idle passes in the
+  bench (idle with a damaging strike); the baseline is not updated for it until the owner decides.
+
   **Long quick battles** (#18, 2026-10-19: a lone level-13 knight against a 12-unit peasant
   gang with healers, to the turn limit, the window stood still for 10 s on a 7800X3D). The
   cost is decisions × 600 positions × rollouts, and a rollout plays the rest of the battle:

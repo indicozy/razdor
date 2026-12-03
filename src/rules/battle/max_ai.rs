@@ -44,6 +44,7 @@ use super::*;
 use crate::rules::recording::hook;
 use crate::rules::recording::stream::{EngineInput, MaxCode};
 
+mod mopup;
 mod ponder;
 mod tables;
 
@@ -675,6 +676,9 @@ impl Battle {
         let id = self.active()?;
         let threads = max_threads();
         let side = self.fighters[id].team;
+        if let Some(m) = mopup::mopup_plan(self, side) {
+            return Some(MaxReport::recorded(m));
+        }
         let prefetch = match tables {
             Some(t) if budget.prefetch && !budget.short_rollouts && threads > 1 => Some(Prefetch::new(side, t, budget)),
             _ => None,
