@@ -1206,7 +1206,9 @@ impl Battle {
         for f in self.fighters.iter_mut().filter(|f| f.team == team) {
             (f.ai_power, f.ai_role) = ai_power_role(&f.base, true);
         }
-        if self.deploying {
+        // Only the enemy's cells are re-arranged: the player's cells are the recorded human
+        // placement; only the enemy's were placed by the AI.
+        if self.deploying && team == Team::Enemy {
             self.auto_arrange(team);
         }
     }

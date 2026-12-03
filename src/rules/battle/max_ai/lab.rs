@@ -52,6 +52,9 @@ pub fn budget(nodes: u64) -> MaxBudget {
 pub enum Config {
     Original,
     Max { nodes: u64, lost: bool, human: bool },
+    /// The original AI with the plain roles (`experience::role_plain`, no bonus adds) on both
+    /// sides' battle roles, for the sides it plays (`play_game`).
+    OrigPlain,
 }
 
 impl Config {
@@ -61,6 +64,9 @@ impl Config {
         let bad = || format!("a configuration is `orig` or `max:<nodes>[:lost][:human]`, not `{s}`");
         if s == "orig" {
             return Ok(Config::Original);
+        }
+        if s == "origplain" {
+            return Ok(Config::OrigPlain);
         }
         let mut parts = s.strip_prefix("max:").ok_or_else(bad)?.split(':');
         let nodes = parts.next().and_then(|n| n.parse::<u64>().ok()).filter(|&n| n > 0).ok_or_else(bad)?;
@@ -81,6 +87,7 @@ impl Config {
     pub fn label(self) -> String {
         match self {
             Config::Original => "orig".into(),
+            Config::OrigPlain => "origplain".into(),
             Config::Max { nodes, lost, human } => {
                 let mut label = format!("max:{nodes}");
                 if lost {
@@ -97,7 +104,7 @@ impl Config {
     /// The search's budget for this configuration (`Original` has none).
     fn budget(self) -> Option<MaxBudget> {
         match self {
-            Config::Original => None,
+            Config::Original | Config::OrigPlain => None,
             Config::Max { nodes, lost, human } => Some(MaxBudget {
                 lost_play: if lost { LostPlay::BestRollout } else { LostPlay::Original },
                 rollout: if human { RolloutPolicy::Human } else { RolloutPolicy::Original },
@@ -298,6 +305,39 @@ pub fn head_to_head(fetched: &[u8], content: &Arc<Content>, a: Config, other: Co
     Ok(rows)
 }
 
+/// The plain-roles diagnostic for one battle file: per team (player, enemy), how many fighters
+/// change role under `experience::role_plain` (melee to shooter, melee to mage, shooter to mage).
+/// Plain roles only lower a score, so no other change can happen; any other one panics.
+fn role_flips(o: &Opened) -> [(u32, u32, u32); 2] {
+    let mut b = o.start.rebuild(o.content.clone());
+    if b.is_deploying() {
+        b.begin();
+    }
+    let mut out = [(0u32, 0u32, 0u32); 2];
+    for team in Team::BOTH {
+        let counts = &mut out[team.index()];
+        for f in b.fighters.iter().filter(|f| f.team == team) {
+            match (experience::role(&f.base), experience::role_plain(&f.base)) {
+                (x, y) if x == y => {}
+                (experience::Role::Melee, experience::Role::Shooter) => counts.0 += 1,
+                (experience::Role::Melee, experience::Role::Mage) => counts.1 += 1,
+                (experience::Role::Shooter, experience::Role::Mage) => counts.2 += 1,
+                (x, y) => panic!("a role change {x:?} to {y:?} cannot happen with plain roles"),
+            }
+        }
+    }
+    out
+}
+
+/// The `roles` diagnostic for one battle file: one row, `role_flips` per team.
+pub fn roles(fetched: &[u8], content: &Arc<Content>) -> Result<Vec<Value>, String> {
+    let o = open(fetched, content)?;
+    let battle_id = o.meta.get("id").cloned().unwrap_or(Value::Null);
+    let [player, enemy] = role_flips(&o);
+    let row = |(a, b, c): (u32, u32, u32)| json!([a, b, c]);
+    Ok(vec![json!({"battle": battle_id, "player": row(player), "enemy": row(enemy)})])
+}
+
 /// The `choices` diagnostic for one battle file, the data of the human rollout rules
 /// (`max_ai/human.rs`): every hand decision of a player's unit that is a heal, a curse or a pass,
 /// with the unit, the player's act, the original AI's plan, the human rule's plan, and every
@@ -408,6 +448,12 @@ struct Game {
 /// One game from the start: `a` plays `side`, `other` the opposite side.
 fn play_game(o: &Opened, side: Team, a: Config, other: Config) -> Game {
     let mut b = o.start.rebuild(o.content.clone());
+    let other_side = if side == Team::Player { Team::Enemy } else { Team::Player };
+    for (team, config) in [(side, a), (other_side, other)] {
+        if config == Config::OrigPlain {
+            b.use_plain_roles(team);
+        }
+    }
     if b.is_deploying() {
         b.begin();
     }
@@ -435,7 +481,6 @@ fn play_game(o: &Opened, side: Team, a: Config, other: Config) -> Game {
         Outcome::Defeat => "enemy",
         Outcome::Ongoing => "none",
     };
-    let other_side = if side == Team::Player { Team::Enemy } else { Team::Player };
     Game {
         winner,
         turns: b.round,
@@ -475,6 +520,9 @@ mod tests {
     fn configurations_parse_and_name_themselves() {
         assert_eq!(Config::parse("orig"), Ok(Config::Original));
         assert_eq!(Config::parse("max:600"), Ok(Config::Max { nodes: 600, lost: false, human: false }));
+        assert_eq!(Config::parse("origplain"), Ok(Config::OrigPlain));
+        assert_eq!(Config::OrigPlain.label(), "origplain");
+        assert_eq!(Config::OrigPlain.budget(), None);
         assert_eq!(Config::parse("max:600:human:lost").map(Config::label), Ok("max:600:lost:human".into()));
         assert_eq!(Config::Max { nodes: 4800, lost: false, human: false }.label(), "max:4800");
         assert!(Config::parse("max:0").is_err());
