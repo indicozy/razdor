@@ -243,7 +243,8 @@ pub fn edge_fog_colour() -> [f32; 3] {
 /// [`edge_fog_colour`] for the mist setting `mist`.
 pub fn edge_fog_colour_for(mist: bool) -> [f32; 3] {
     if mist {
-        return crate::ui::mist::MIST_RGB;
+        // The mist's colour matched to the ground (`mist::matched`), as the mist draws it.
+        return crate::ui::mist::matched(crate::ui::mist::MIST_RGB, crate::ui::mist::ground_luma());
     }
     let c = crate::ui::minimap::FOG_RGB;
     [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]

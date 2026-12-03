@@ -81,6 +81,8 @@ The **"Mist instead of black"** setting replaces the black of unexplored land an
 
 The mist hides exactly what the black hid: it opens where the black opened, and explored land stays fully visible.
 
+The mist's brightness follows the map. When a map loads, the game measures the average brightness of its ground once, and the mist gets the same brightness. The mist keeps its own hue. Night and «Ровная яркость» (Steady brightness) change the mist the same way as the rest of the map.
+
 The mist opens at once, as in the original: when the hero walks, and when an event shows a place, the land is clear in the same moment.
 
 In every view of the map the mist lies on the ground itself, with no layers; there is no wall at the edge of the explored land. Past the edges of the map the mist goes on too, instead of black.

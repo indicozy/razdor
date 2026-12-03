@@ -27,6 +27,38 @@ pub const MIST_RGB: [f32; 3] = [0.74, 0.77, 0.82];
 /// it after the fog, so dawn, dusk and night tint it).
 pub const CLOUD_RGB: [f32; 3] = [0.93, 0.94, 0.96];
 
+/// Rec.709 luma of a colour (`0..1` channels).
+pub fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// The mist's base colour `base` scaled to the ground's brightness `ground_luma` (its Rec.709 luma):
+/// the hue is kept, each channel is clamped to `0..1`. None (no ground known yet) gives `base` as it is.
+pub fn matched(base: [f32; 3], ground_luma: Option<f32>) -> [f32; 3] {
+    let Some(target) = ground_luma else { return base };
+    let l = luma(base);
+    if l <= 0.0 {
+        return base;
+    }
+    let k = target.clamp(0.0, 1.0) / l;
+    base.map(|c| (c * k).clamp(0.0, 1.0))
+}
+
+// The average ground's luma of the map being played, set once per map (`minimap`'s ground picture).
+local! {
+    static GROUND_LUMA: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets the luma of the map's average ground colour (None until it is known).
+pub fn set_ground_luma(luma: Option<f32>) {
+    GROUND_LUMA.with(|g| g.set(luma));
+}
+
+/// The ground's luma the mist is matched to ([`matched`]).
+pub fn ground_luma() -> Option<f32> {
+    GROUND_LUMA.with(|g| g.get())
+}
+
 /// The look of the unexplored land (`Settings::map_mist`, «Туман вместо черноты»).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MistMode {
@@ -305,6 +337,13 @@ void main() {
 }
 "#;
 
+/// A mist base colour as the shader's `MistRgb`, matched to the map's ground ([`matched`]). Razdor's own look
+/// (not the original's): the mist reads as bright as the ground, so the fog is no black hole on a light map.
+fn mist_rgb(base: [f32; 3]) -> Vec3 {
+    let c = matched(base, ground_luma());
+    vec3(c[0], c[1], c[2])
+}
+
 /// 1 when a draw runs past the fog texture (the extended pass: the off-map area, unexplored), else 0.
 fn beyond(tex: &Texture2D, src: Option<Rect>) -> f32 {
     let past = src.is_some_and(|s| s.x < 0.0 || s.y < 0.0 || s.x + s.w > tex.width() || s.y + s.h > tex.height());
@@ -361,7 +400,7 @@ fn draw_cloud(tex: &Texture2D, dest: Rect, src: Option<Rect>, light: [f32; 3]) {
                 gl_use_material(m);
                 m.set_uniform("FogSize", vec2(tex.width(), tex.height()));
                 m.set_uniform("Clock", clock());
-                m.set_uniform("MistRgb", vec3(CLOUD_RGB[0], CLOUD_RGB[1], CLOUD_RGB[2]));
+                m.set_uniform("MistRgb", mist_rgb(CLOUD_RGB));
                 m.set_uniform("Light", vec3(light[0], light[1], light[2]));
                 m.set_uniform("Open", beyond(tex, src));
                 draw_texture_ex(tex, dest.x, dest.y, WHITE, params.clone());
@@ -636,7 +675,7 @@ fn with_billows(tex: &Texture2D, sheets: f32, sheet: f32, lift: f32, light: [f32
                 m.set_uniform("Sheets", sheets);
                 m.set_uniform("Sheet", sheet);
                 m.set_uniform("Lift", lift);
-                m.set_uniform("MistRgb", vec3(MIST_RGB[0], MIST_RGB[1], MIST_RGB[2]));
+                m.set_uniform("MistRgb", mist_rgb(MIST_RGB));
                 m.set_uniform("Light", vec3(light[0], light[1], light[2]));
                 m.set_uniform("Open", open);
                 draw();
@@ -739,7 +778,7 @@ fn draw_plain(tex: &Texture2D, dest: Rect, src: Option<Rect>, light: [f32; 3]) {
         match cell.get_or_insert_with(load_plain).as_ref() {
             Some(m) => {
                 gl_use_material(m);
-                m.set_uniform("MistRgb", vec3(MIST_RGB[0], MIST_RGB[1], MIST_RGB[2]));
+                m.set_uniform("MistRgb", mist_rgb(MIST_RGB));
                 m.set_uniform("Light", vec3(light[0], light[1], light[2]));
                 m.set_uniform("Open", beyond(tex, src));
                 draw_texture_ex(tex, dest.x, dest.y, WHITE, params.clone());
@@ -777,6 +816,37 @@ pub fn draw(tex: &Texture2D, dest: Rect, src: Option<Rect>, light: [f32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matched_hits_the_ground_luma_and_keeps_the_hue() {
+        for target in [0.2f32, 0.4, 0.6] {
+            for base in [MIST_RGB, CLOUD_RGB] {
+                let m = matched(base, Some(target));
+                assert!((luma(m) - target).abs() < 1e-4, "target {target}: {}", luma(m));
+                // Uniform scaling keeps the channel ratios (no clamp at these targets).
+                assert!((m[0] / m[2] - base[0] / base[2]).abs() < 1e-4);
+                assert!((m[1] / m[2] - base[1] / base[2]).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn matched_clamps_each_channel_to_the_unit_range() {
+        // A bright ground asks more than the cloud's near-white can give: its channels stop at 1.
+        let m = matched(CLOUD_RGB, Some(1.0));
+        assert!(m.iter().all(|c| (0.0..=1.0).contains(c)), "{m:?}");
+        assert_eq!(m[1], 1.0, "the green channel clamps");
+        // A dark ground gives a dark mist, never a negative channel.
+        let d = matched(MIST_RGB, Some(0.0));
+        assert!(d.iter().all(|c| (0.0..=1.0).contains(c)), "{d:?}");
+        assert_eq!(d, [0.0; 3]);
+    }
+
+    #[test]
+    fn matched_without_a_ground_is_the_base_as_it_is() {
+        assert_eq!(matched(MIST_RGB, None), MIST_RGB);
+        assert_eq!(matched(CLOUD_RGB, None), CLOUD_RGB);
+    }
 
     #[test]
     fn unexplored_is_opaque_and_lit_is_clear_whatever_the_wisp() {
