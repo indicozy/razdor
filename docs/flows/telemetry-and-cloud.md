@@ -202,7 +202,10 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   captured start and entries into the record (`rules::recording::file::cut_bytes`: the replay file's magic and
   format, a header block, the battle's start block and an entries block, the stream's encoding) and the
   `BattleUpload` header (schema, install id, game, map and its hash, rules, experiments, tags, outcome, times,
-  the record's SHA-256 and length), validated before it is returned. `submit` queues it at `paths::BATTLES` with
+  the record's SHA-256 and length, and two optional fields: `commit`, the build's commit (`RAZDOR_COMMIT`, set
+  by `build.rs`: short hex or `unknown`), and `ai`, the AI switches of the header's settings (`improved`, `max`,
+  `max_guard`)), validated before it is returned. The server keeps both in nullable columns of `battles` (the
+  migration `migrate_battle_meta` in `server/src/schema.rs`); a record from an older build reads null for both. `submit` queues it at `paths::BATTLES` with
   `Class::Consent` and `not_before` = the next UTC hour (`send_at`: 10:59:59 waits for 11:00:00) plus the
   slot's offset: 0 to 900 s (`jitter::slot_offset_secs`, drawn from the install's seed and the hour's index).
   The offset is kept in `state.json` (`battle_offset`, one slot, a serde default), so a restart keeps it.
@@ -275,10 +278,20 @@ side (`try_apply_battle`; the other acts still need the player's turn). The repl
 experimental rules (`header.experimental`, applied to the install's content), not the install's defaults. The
 formation is the record's (`BattleStart::formation_cols`, recorded from 2026-12); a record from before it has none,
 and the adapter (`formations_to_try`) tries the install's formation and then the other one, or wide alone when a
-player's unit or bench cell is in column 4 or 5. A battle that has a unit the verifier's install lacks (a mod not
-identified as one) is `unverified`, not suspicious. `tools/stats/verify_battles.py` runs it
+player's unit or bench cell is in column 4 or 5. The verifier loads the install of the battle's game (`razdor-verify --installs DIR`, folders made by
+`razdor-verify-installs`); with no install for that game the battle is `unverified`. A «Максимум» enemy's turns
+replay their recorded moves after a legality check (`max_move_is_legal`); a «Максимум» turn with no recorded move
+is `unverified`. A replay that does not match, where the record's install hash differs from the verifier's, is
+`unverified` (another version), not suspicious. `tools/stats/verify_battles.py` runs it
 on the pending battles (all pages of `GET /v1/battles?pending=1`, or `--limit N`) and posts the `ok` verdicts;
 a `suspicious` verdict is printed and left pending unless `--post-suspicious` is given; an `unverified` one is posted.
+
+The verifier's installs (`razdor-verify-installs --hub DIR --installs DIR [--only id,…]`): it fetches the Hub
+catalog the way the game does, installs every mod (kind `mod`) into its own hub folder (never the game's), builds
+each mod's merged game folder (`hub::prepare_mod`, over `RAZDOR_DT_DIR`) and links it as `<installs>/<id>`;
+`<installs>/dt` links the base install. A mod already installed is installed again only when its version changed.
+One line per mod (`<id>: ok <version>` or `<id>: failed <reason>`); exit 1 when any failed. On the owner's PC the
+folders are `/mnt/ai_models/razdor-stats/battles/hub` and `.../installs`.
 
 Verdict kinds (`VerdictKind`, wire): `ok`, `suspicious` (the replay did not match) and `unverified` (the verifier
 cannot replay the battle). `suspicious` and `unverified` need a `reason`. `verdict IS NULL` is "not judged yet"

@@ -30,6 +30,35 @@ fn main() {
         let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
         println!("cargo:rustc-env=RAZDOR_GIT={hash}{}", if dirty { "-dirty" } else { "" });
     }
+    // The commit the battle records carry (`telemetry::battles::pack`): `RAZDOR_COMMIT` if set (a
+    // release build may pin it), else the short HEAD, else "unknown". Never a failure without `.git`.
+    println!("cargo:rerun-if-env-changed=RAZDOR_COMMIT");
+    for path in [".git/HEAD"] {
+        if Path::new(path).exists() {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    if let Ok(head) = std::fs::read_to_string(".git/HEAD") {
+        if let Some(r) = head.trim().strip_prefix("ref: ") {
+            let path = format!(".git/{r}");
+            if Path::new(&path).exists() {
+                println!("cargo:rerun-if-changed={path}");
+            }
+        }
+    }
+    let commit = std::env::var("RAZDOR_COMMIT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| git(&["rev-parse", "--short=12", "HEAD"]))
+        .unwrap_or_else(|| "unknown".to_string());
+    let commit = if commit == "unknown" || (commit.len() >= 7 && commit.len() <= 40 && commit.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+        commit
+    } else {
+        println!("cargo:warning=RAZDOR_COMMIT is not a short hex commit: the battle records say unknown");
+        "unknown".to_string()
+    };
+    println!("cargo:rustc-env=RAZDOR_COMMIT={commit}");
     if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
         windows_resources();
     }

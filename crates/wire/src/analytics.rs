@@ -472,6 +472,21 @@ pub struct BattleUpload {
     pub record_sha256: String,
     /// The record's length in bytes; must equal the body's.
     pub record_len: u64,
+    /// The build's commit (short hex, or "unknown"). Absent in uploads from builds before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The AI settings the battle was fought under. Absent in uploads from builds before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<BattleAi>,
+}
+
+/// The AI switches of a battle (the rule settings of the record's header: `Settings` in
+/// `rules::recording::snapshot`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattleAi {
+    pub improved: bool,
+    pub max: bool,
+    pub max_guard: bool,
 }
 
 impl Validate for BattleUpload {
@@ -495,7 +510,13 @@ impl Validate for BattleUpload {
             return Err(crate::WireError::Invalid { field: "ended_at", reason: "before the start" });
         }
         check::sha256("record_sha256", &self.record_sha256)?;
-        check::number("record_len", self.record_len, limits::MAX_BATTLE_BODY as u64)
+        check::number("record_len", self.record_len, limits::MAX_BATTLE_BODY as u64)?;
+        if let Some(c) = &self.commit {
+            if c != "unknown" {
+                check::hex("commit", c, 7, 40)?;
+            }
+        }
+        Ok(())
     }
 }
 

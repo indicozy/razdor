@@ -602,9 +602,9 @@ pub async fn battles(
                 c.execute(
                     "INSERT INTO battles (id, install_id, received_at, day, started_at, ended_at, razdor, platform, game,
                      map, map_hash, mod_hash, rules, experiments, tags, winner, turns, player_losses, foe_losses,
-                     record_sha256, record_len, file)
+                     record_sha256, record_len, file, \"commit\", ai_improved, ai_max, ai_max_guard)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                     ?20, ?21, ?22)",
+                     ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
                     params![
                         row,
                         install,
@@ -627,7 +627,11 @@ pub async fn battles(
                         b.outcome.foe_losses,
                         b.record_sha256,
                         b.record_len as i64,
-                        file
+                        file,
+                        b.commit,
+                        b.ai.map(|a| i64::from(a.improved)),
+                        b.ai.map(|a| i64::from(a.max)),
+                        b.ai.map(|a| i64::from(a.max_guard))
                     ],
                 )?;
                 Ok(())
@@ -684,11 +688,20 @@ fn battle_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "started_at": row.get::<_, i64>(12)?,
         "ended_at": row.get::<_, i64>(13)?,
         "received_at": row.get::<_, i64>(14)?,
+        "commit": row.get::<_, Option<String>>(15)?,
+        "ai": match row.get::<_, Option<i64>>(16)? {
+            Some(improved) => serde_json::json!({
+                "improved": improved != 0,
+                "max": row.get::<_, Option<i64>>(17)?.unwrap_or(0) != 0,
+                "max_guard": row.get::<_, Option<i64>>(18)?.unwrap_or(0) != 0,
+            }),
+            None => Value::Null,
+        },
     }))
 }
 
 const BATTLE_COLUMNS: &str = "id, game, map, map_hash, mod_hash, rules, experiments, tags, winner, turns,
-     player_losses, foe_losses, started_at, ended_at, received_at";
+     player_losses, foe_losses, started_at, ended_at, received_at, \"commit\", ai_improved, ai_max, ai_max_guard";
 
 /// `GET /v1/battles/pending` (admin token): the battles the verifier has not judged yet.
 pub async fn battles_pending(State(st): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
@@ -714,11 +727,11 @@ pub async fn battles_pending(State(st): State<AppState>, headers: HeaderMap) -> 
 fn battle_list_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let mut meta = battle_meta(row)?;
     if let Some(o) = meta.as_object_mut() {
-        o.insert("install_id".into(), row.get::<_, String>(15)?.into());
-        o.insert("razdor".into(), row.get::<_, String>(16)?.into());
-        o.insert("platform".into(), row.get::<_, String>(17)?.into());
-        o.insert("verdict".into(), row.get::<_, Option<String>>(18)?.into());
-        o.insert("record_len".into(), row.get::<_, i64>(19)?.into());
+        o.insert("install_id".into(), row.get::<_, String>(19)?.into());
+        o.insert("razdor".into(), row.get::<_, String>(20)?.into());
+        o.insert("platform".into(), row.get::<_, String>(21)?.into());
+        o.insert("verdict".into(), row.get::<_, Option<String>>(22)?.into());
+        o.insert("record_len".into(), row.get::<_, i64>(23)?.into());
     }
     Ok(meta)
 }
@@ -840,7 +853,7 @@ pub async fn battle_get(
                     .query_row(
                         &format!("SELECT {BATTLE_COLUMNS}, file FROM battles WHERE id = ?1"),
                         params![id],
-                        |r| Ok((battle_meta(r)?, r.get::<_, String>(15)?)),
+                        |r| Ok((battle_meta(r)?, r.get::<_, String>(19)?)),
                     )
                     .optional()?;
                 Ok(found)

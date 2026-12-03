@@ -203,7 +203,23 @@ pub fn migrate_stats(c: &rusqlite::Connection) -> rusqlite::Result<()> {
         c.execute_batch("ALTER TABLE pings ADD COLUMN country TEXT NOT NULL DEFAULT 'unknown';")?;
     }
     c.execute_batch("CREATE INDEX IF NOT EXISTS pings_country ON pings(day, country);")?;
+    migrate_battle_meta(c)?;
     migrate_unverified(c)
+}
+
+/// The battle records' build commit and AI settings (`battles`): nullable columns, so a record from a build
+/// before them reads NULL (`battle_meta` gives null for both). Idempotent: a column that exists is kept.
+fn migrate_battle_meta(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    for (column, ty) in [("commit", "TEXT"), ("ai_improved", "INTEGER"), ("ai_max", "INTEGER"), ("ai_max_guard", "INTEGER")] {
+        let has: bool = c
+            .prepare("SELECT 1 FROM pragma_table_info('battles') WHERE name = ?1")?
+            .exists([column])?;
+        if !has {
+            // Quoted: `commit` is an SQL keyword.
+            c.execute_batch(&format!("ALTER TABLE battles ADD COLUMN \"{column}\" {ty};"))?;
+        }
+    }
+    Ok(())
 }
 
 /// The verifier's «unverified» verdicts were stored as `suspicious` with a reason that starts with

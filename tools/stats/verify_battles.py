@@ -3,15 +3,19 @@
 
 The owner runs it nightly on the PC that holds the DT install (`RAZDOR_DT_DIR` in `.env`). It pages
 through the battles with no verdict (`GET /v1/battles?pending=1&limit=1000`, then `&after=<next>` until
-the server's `next` is null), fetches each one (`GET /v1/battles/{id}`: the metadata, then the record,
-framed), runs `razdor-verify` on it and posts the verdict (`POST /v1/verdicts`). Only `ok` battles go
-into training data.
+the server's `next` is null), downloads them in batches of up to 100 (`GET /v1/battles/{id}`, framed),
+runs `razdor-verify` once per batch (one JSON line per file, matched back by file name) and posts each
+verdict (`POST /v1/verdicts`). Only `ok` battles go into training data.
+
+`--recheck-unverified` lists the battles already marked `unverified` (`GET /v1/battles?verdict=unverified`)
+instead, and runs the same check on them: an `ok` is posted, a changed `unverified` reason is posted, and
+an `unverified` whose reason (digits as #) matches the server row's is left alone.
 
 The server's verdict kinds are `ok`, `suspicious` and `unverified`. A `suspicious` verdict from the verifier
 is NOT posted unless `--post-suspicious` is given: by default the battle is printed (id and reason) and
 stays pending, for the owner to look at. A battle the verifier cannot replay (`unverified`: a mod's battle,
 «Максимум» on the enemy side) is posted as `unverified` with its reason, so it leaves the pending queue
-and never reaches training data.
+and never reaches training data. A battle missing from the verifier's output counts as `failed`.
 
 The server must be deployed with the `unverified` kind before this script runs: an older server refuses
 it with 400 (it knows only `ok` and `suspicious`). The server's migration moves the older `suspicious`
@@ -19,15 +23,18 @@ rows whose reason starts with `unverified:` to the `unverified` kind.
 
 Settings (environment): `RAZDOR_ADMIN_TOKEN` (the raw admin token, never in git), `RAZDOR_SERVER`
 (default https://razdor.indicozy.dev/api), `RAZDOR_VERIFY` (the verifier binary, default
-`razdor-verify` on PATH), `RAZDOR_VERIFY_SCRATCH` (where the fetched records go, default a temp
-folder that is removed at the end).
+`razdor-verify` on PATH), `RAZDOR_VERIFY_INSTALLS` (optional: a folder of installs, passed as
+`--installs`), `RAZDOR_VERIFY_SCRATCH` (where the fetched records go, default a temp folder that is
+removed at the end).
 
-Usage: python3 -I tools/stats/verify_battles.py [--dry-run] [--limit N] [--post-suspicious]
+Usage: python3 -I tools/stats/verify_battles.py [--dry-run] [--limit N] [--post-suspicious] [--recheck-unverified]
 """
 
 import argparse
+import collections
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -40,6 +47,9 @@ DEFAULT_SERVER = "https://razdor.indicozy.dev/api"
 ADMIN_HEADER = "x-razdor-admin"
 SCHEMA = 1
 PAGE_SIZE = 1000
+BATCH_SIZE = 100
+REASON_LEN = 80
+NO_REASON = "no reason given"
 
 
 def verdict_body(battle_id, verdict):
@@ -49,9 +59,9 @@ def verdict_body(battle_id, verdict):
     if kind == "ok":
         return {"schema": SCHEMA, "battle_id": battle_id, "kind": "ok"}
     if kind == "suspicious":
-        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "suspicious", "reason": reason or "no reason given"}
+        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "suspicious", "reason": reason or NO_REASON}
     if kind == "unverified":
-        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "unverified", "reason": reason or "no reason given"}
+        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "unverified", "reason": reason or NO_REASON}
     return None
 
 
@@ -60,9 +70,15 @@ def held_back(verdict, post_suspicious):
     return verdict.get("verdict") == "suspicious" and not post_suspicious
 
 
-def parse_verdict(stdout):
-    """The verifier's last JSON line, or None when it printed no verdict."""
-    for line in reversed(stdout.strip().splitlines()):
+def tally_key(reason):
+    """A reason as the tally and the recheck compare it: digits as #, the first 80 characters."""
+    return re.sub(r"\d", "#", reason or NO_REASON)[:REASON_LEN]
+
+
+def parse_verdicts(stdout):
+    """The verifier's JSON lines, as {file name: verdict dict}. Lines that are not verdicts are skipped."""
+    out = {}
+    for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
             continue
@@ -70,18 +86,23 @@ def parse_verdict(stdout):
             value = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(value, dict) and "verdict" in value:
-            return value
-    return None
+        if isinstance(value, dict) and "verdict" in value and "file" in value:
+            out[os.path.basename(str(value["file"]))] = value
+    return out
 
 
-def run_verifier(binary, record_path):
-    """Runs `razdor-verify` on one fetched battle. Returns its verdict dict, or raises on no verdict."""
-    done = subprocess.run([binary, record_path], capture_output=True, text=True, check=False)
-    verdict = parse_verdict(done.stdout)
-    if verdict is None:
-        raise RuntimeError(f"no verdict (exit {done.returncode}): {done.stderr.strip()[-300:]}")
-    return verdict
+def run_batch(binary, paths, installs=None):
+    """One `razdor-verify` process over several fetched battles.
+
+    Returns (verdicts by file name, a note: the stderr tail, empty when there is none). Raises OSError
+    when the verifier cannot start.
+    """
+    cmd = [binary]
+    if installs:
+        cmd += ["--installs", installs]
+    cmd += list(paths)
+    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return parse_verdicts(done.stdout), done.stderr.strip()[-300:]
 
 
 def request(server, token, method, path, body=None):
@@ -96,37 +117,84 @@ def request(server, token, method, path, body=None):
         return resp.read()
 
 
-def pending(server, token, limit=None, call=None):
-    """The ids of the pending battles, at most `limit` (all of them when None).
+def list_rows(server, token, query, limit=None, call=None):
+    """The rows of a battle listing (`query` is e.g. `pending=1` or `verdict=unverified`), at most `limit`.
 
     `call(server, token, method, path)` makes the request (`request` by default). The pages follow the
     server's `next` cursor until it is null.
     """
     if call is None:
         call = request
-    ids = []
+    rows = []
     after = None
-    while limit is None or len(ids) < limit:
-        path = f"/v1/battles?pending=1&limit={PAGE_SIZE}"
+    while limit is None or len(rows) < limit:
+        path = f"/v1/battles?{query}&limit={PAGE_SIZE}"
         if after is not None:
             path += "&after=" + urllib.parse.quote(after, safe="")
         page = json.loads(call(server, token, "GET", path))
         for row in page.get("rows", []):
-            ids.append(row["id"])
-            if limit is not None and len(ids) >= limit:
+            rows.append(row)
+            if limit is not None and len(rows) >= limit:
                 break
         nxt = page.get("next")
         if not nxt or nxt == after:
             break
         after = nxt
-    return ids if limit is None else ids[:limit]
+    return rows if limit is None else rows[:limit]
+
+
+def pending(server, token, limit=None, call=None):
+    """The ids of the pending battles, at most `limit` (all of them when None)."""
+    return [row["id"] for row in list_rows(server, token, "pending=1", limit, call)]
+
+
+def verify_batch(binary, installs, scratch, server, token, batch):
+    """Downloads one batch of battles, runs the verifier once over them and removes their files.
+
+    Returns {battle id: (verdict dict or None, error text)}.
+    """
+    results = {}
+    made = []
+    found = {}
+    try:
+        for battle_id in batch:
+            path = os.path.join(scratch, battle_id + ".bin")
+            made.append(path)
+            try:
+                with open(path, "wb") as f:
+                    f.write(request(server, token, "GET", "/v1/battles/" + battle_id))
+            except (OSError, urllib.error.URLError) as e:
+                results[battle_id] = (None, f"not downloaded: {e}")
+                continue
+            found[battle_id] = path
+        if found:
+            try:
+                verdicts, note = run_batch(binary, list(found.values()), installs)
+            except OSError as e:
+                verdicts, note = {}, f"the verifier did not start: {e}"
+            for battle_id in found:
+                verdict = verdicts.get(battle_id + ".bin")
+                if verdict is None:
+                    results[battle_id] = (None, "no verdict" + (f" ({note})" if note else ""))
+                else:
+                    results[battle_id] = (verdict, "")
+    finally:
+        for path in made:
+            if os.path.exists(path):
+                os.remove(path)
+    return results
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dry-run", action="store_true", help="verify and print, post nothing")
-    ap.add_argument("--limit", type=int, default=None, help="at most this many battles (default: all pending)")
+    ap.add_argument("--limit", type=int, default=None, help="at most this many battles (default: all)")
     ap.add_argument("--post-suspicious", action="store_true", help="also post the verifier's suspicious verdicts")
+    ap.add_argument(
+        "--recheck-unverified",
+        action="store_true",
+        help="verify the battles already marked unverified instead of the pending ones",
+    )
     args = ap.parse_args(argv)
 
     token = os.environ.get("RAZDOR_ADMIN_TOKEN", "")
@@ -135,45 +203,59 @@ def main(argv=None):
         return 2
     server = os.environ.get("RAZDOR_SERVER", DEFAULT_SERVER)
     binary = os.environ.get("RAZDOR_VERIFY", "razdor-verify")
+    installs = os.environ.get("RAZDOR_VERIFY_INSTALLS") or None
     scratch = os.environ.get("RAZDOR_VERIFY_SCRATCH") or tempfile.mkdtemp(prefix="razdor-verify-")
     os.makedirs(scratch, exist_ok=True)
+    recheck = args.recheck_unverified
     counts = {"ok": 0, "suspicious": 0, "unverified": 0, "held": 0, "failed": 0}
+    if recheck:
+        counts["unchanged"] = 0
+    tally = collections.Counter()
     try:
         try:
-            ids = pending(server, token, args.limit)
+            rows = list_rows(server, token, "verdict=unverified" if recheck else "pending=1", args.limit)
         except (urllib.error.URLError, ValueError) as e:
-            print(f"the server did not list the pending battles: {e}", file=sys.stderr)
+            print(f"the server did not list the battles: {e}", file=sys.stderr)
             return 1
-        for battle_id in ids:
-            path = os.path.join(scratch, battle_id + ".bin")
-            try:
-                with open(path, "wb") as f:
-                    f.write(request(server, token, "GET", "/v1/battles/" + battle_id))
-                verdict = run_verifier(binary, path)
-            except (OSError, RuntimeError, urllib.error.URLError) as e:
-                counts["failed"] += 1
-                print(f"{battle_id}: not verified: {e}", file=sys.stderr)
-                continue
-            finally:
-                if os.path.exists(path):
-                    os.remove(path)
-            kind = verdict.get("verdict", "failed")
-            counts[kind] = counts.get(kind, 0) + 1
-            if held_back(verdict, args.post_suspicious):
-                counts["held"] += 1
-                print(f"{battle_id}: suspicious, not posted (stays pending): {verdict.get('reason') or 'no reason given'}")
-                continue
-            body = verdict_body(battle_id, verdict)
-            if body is None:
-                counts["failed"] += 1
-                continue
-            if args.dry_run:
-                print(json.dumps(body, ensure_ascii=False))
-            else:
-                request(server, token, "POST", "/v1/verdicts", body)
+        row_reason = {row["id"]: row.get("reason") for row in rows}
+        ids = [row["id"] for row in rows]
+        for start in range(0, len(ids), BATCH_SIZE):
+            batch = ids[start:start + BATCH_SIZE]
+            results = verify_batch(binary, installs, scratch, server, token, batch)
+            for battle_id in batch:
+                verdict, error = results[battle_id]
+                if verdict is None:
+                    counts["failed"] += 1
+                    print(f"{battle_id}: not verified: {error}", file=sys.stderr)
+                    continue
+                kind = verdict.get("verdict", "failed")
+                counts[kind] = counts.get(kind, 0) + 1
+                reason = verdict.get("reason") or ""
+                if kind == "unverified":
+                    tally[tally_key(reason)] += 1
+                if held_back(verdict, args.post_suspicious):
+                    counts["held"] += 1
+                    print(f"{battle_id}: suspicious, not posted (stays pending): {reason or NO_REASON}")
+                    continue
+                if recheck and kind == "unverified" and row_reason.get(battle_id) is not None:
+                    if tally_key(row_reason[battle_id]) == tally_key(reason):
+                        counts["unchanged"] += 1
+                        continue
+                body = verdict_body(battle_id, verdict)
+                if body is None:
+                    counts["failed"] += 1
+                    continue
+                if args.dry_run:
+                    print(json.dumps(body, ensure_ascii=False))
+                else:
+                    request(server, token, "POST", "/v1/verdicts", body)
     finally:
         if not os.environ.get("RAZDOR_VERIFY_SCRATCH"):
             shutil.rmtree(scratch, ignore_errors=True)
+    if tally:
+        print("unverified reasons:")
+        for reason, n in tally.most_common():
+            print(f"  {n} {reason}")
     print("verdicts: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
     return 0
 
