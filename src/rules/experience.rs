@@ -463,7 +463,7 @@ mod tests {
         for ab in (0..=30).step_by(3) {
             for sh in (0..=30).step_by(3) {
                 for mp in (0..=30).step_by(3) {
-                    for b in bonuses.iter().cloned() {
+                    for b in bonuses.iter() {
                         let mut u = warrior(1, ab, 5);
                         u.attack_shot = sh;
                         u.magic_power = mp;
