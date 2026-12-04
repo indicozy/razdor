@@ -248,16 +248,16 @@ Total: about 7 to 9 working days, without iOS.
 - No run on every push: the rigs run by hand and before a release.
 - No test builds made by the rigs: they test the files a release ships.
 
-## Open questions for the owner
+## Owner's decisions (2026-12-04, backlog 1720)
 
-0. Windows 10 or Windows 11 for the modern-Windows rig once the evaluation ends (about 2027-03-04)?
-1. Windows 7: do you have install media and a key (or an old licensed machine to image)? Without them
-   the Windows 7 rig waits. Is Windows 8.1 wanted at all?
-2. macOS and iOS runs upload screenshots that show the original's art as artifacts of a public
-   repository (visible to any signed-in GitHub user until they expire). Allowed, or log-only artifacts
-   with the pictures checked inside the job (size, not one colour)?
-3. Android S2: fixed taps, or the small `scene` file hook in the engine?
-4. S1 from the real mirrors on every run, or a host mirror with one real run a week?
-5. Is a real Android phone on USB available as a permanent test device?
-6. iOS: is a 2-day spike with an uncertain result worth it now, or parked?
-7. Should a failed rig block a release, or only warn (as the `windows7` job does today)?
+0. After the Windows 10 evaluation ends, the modern-Windows rig moves to Windows 11.
+1. Windows 7: yes, the owner has the media. Windows 8.1: no.
+2. macOS and iOS runs may upload screenshots as artifacts of the public repository.
+3. Android S2: the faster way, fixed `adb shell input tap` points (1 day); the `scene` file hook only if
+   the taps prove too brittle.
+4. S1 runs from a host mirror; one case a week uses the real mirrors.
+5. No real Android phone yet: emulator only.
+6. iOS: later (parked).
+7. A failed rig warns; it does not block a release.
+
+Windows XP: not done (see above).
