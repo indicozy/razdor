@@ -17,6 +17,12 @@ IPA on GitHub, and SHA256SUMS(.txt) on the mirror. Before anything is written, e
 (HEAD answers 200) and the mirror's SHA256SUMS lists each versioned program. Any failure exits 1 and
 writes nothing (the own mirror is not synced yet). The feed keeps the newest two entries.
 
+--github-links: the entry's links point at the GitHub release files (github.com/.../releases/download/<tag>/),
+not the own mirror, and the checks use those links. The mirror's SHA256SUMS is not needed: GitHub's is
+checked instead (it must list each versioned program). Used once, for the first release after the GitVerse
+feed stopped being updated (owner, 2026-11-30): the own mirror keeps only 3 releases, so its links would
+break later. Default behaviour is unchanged without the flag.
+
 --drop: removes that tag's entry (a rollback). Refused when it would leave the feed empty.
 --dry-run: prints the entry and the resulting tags; nothing is pushed (the feed is still read).
 
@@ -113,14 +119,14 @@ def sums_names(text):
     return names
 
 
-def build_entry(tag, release):
+def build_entry(tag, release, github_links=False):
     """The feed entry (the GitHub API shape), the versioned program names on the mirror, and every own URL
-    used. Exits 2 for a draft or a pre-release."""
+    used. Exits 2 for a draft or a pre-release. With `github_links`, the own URLs are GitHub's."""
     v = version_of(tag)
     if release.get("draft") or release.get("prerelease"):
         die(f"{tag} is a draft or a pre-release: not added to the feed", 2)
     have = {a.get("name") for a in release.get("assets", [])}
-    own = OWN.format(tag=tag)
+    own = (GITHUB_DL if github_links else OWN).format(tag=tag)
     assets = []
     versioned = []  # the versioned program names on the own mirror (checked against its SHA256SUMS)
     checks = []     # every own URL used (checked with HEAD)
@@ -159,9 +165,9 @@ def build_entry(tag, release):
     return entry, versioned, sorted(set(checks))
 
 
-def verify(tag, versioned, checks):
-    """Every own URL answers 200, and the mirror's SHA256SUMS lists each versioned program. Returns the
-    problems found (empty when all is well)."""
+def verify(tag, versioned, checks, github_links=False):
+    """Every own URL answers 200, and the SHA256SUMS at the links' host (the mirror, or GitHub with
+    `github_links`) lists each versioned program. Returns the problems found (empty when all is well)."""
     problems = []
     for url in checks:
         status = head_status(url)
@@ -169,13 +175,14 @@ def verify(tag, versioned, checks):
             problems.append(f"HEAD {url}: HTTP {status}")
     if problems:
         return problems
+    base, where = (GITHUB_DL, "GitHub") if github_links else (OWN, "the mirror")
     try:
-        listed = sums_names(fetch_text(OWN.format(tag=tag) + "SHA256SUMS"))
+        listed = sums_names(fetch_text(base.format(tag=tag) + "SHA256SUMS"))
     except gv.GitVerseError as e:
-        return [f"SHA256SUMS on the mirror: {e}"]
+        return [f"SHA256SUMS on {where}: {e}"]
     for name in versioned:
         if name not in listed:
-            problems.append(f"SHA256SUMS on the mirror does not list {name}")
+            problems.append(f"SHA256SUMS on {where} does not list {name}")
     return problems
 
 
@@ -205,13 +212,13 @@ def publish(args):
     tag = args.tag
     version_of(tag)
     release = fetch_github_release(tag)
-    entry, versioned, checks = build_entry(tag, release)
-    problems = verify(tag, versioned, checks)
+    entry, versioned, checks = build_entry(tag, release, github_links=args.github_links)
+    problems = verify(tag, versioned, checks, github_links=args.github_links)
     if problems:
         for p in problems:
             print(f"failed: {p}", file=sys.stderr)
-        die("the own mirror is not ready for this release: nothing written "
-            "(run again once it lists the files)", 1)
+        die("the release files are not ready for this feed entry: nothing written "
+            "(run again once they answer)", 1)
     with pages.Pages() as pg:
         feed = feed_after(read_feed(pg), entry=entry)
         if args.dry_run:
@@ -255,6 +262,8 @@ def main(argv):
     ap = argparse.ArgumentParser(description="Adds a release to the GitVerse update feed, or drops one.")
     ap.add_argument("--tag", help="the release to add to the feed (vX.Y.Z)")
     ap.add_argument("--drop", metavar="TAG", help="remove TAG from the feed (a rollback)")
+    ap.add_argument("--github-links", action="store_true",
+                    help="the entry's links point at the GitHub release files, not the own mirror")
     ap.add_argument("--dry-run", action="store_true", help="print the entry and the tags; push nothing")
     args = ap.parse_args(argv)
     if bool(args.tag) == bool(args.drop):

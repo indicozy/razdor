@@ -9,6 +9,8 @@ sidebar:
 
 For iPhone and iPad with iOS 14 and newer, the **`razdor-<version>.ipa`** file is available in the GitHub releases. This is an experimental version. A new IPA is installed over the old one.
 
+The same file is also on the [Razdor page on itch.io](https://indicozy.itch.io/razdor).
+
 The file is unsigned, so to install it, use **AltStore** or **Sideloadly** with your Apple ID. You do not need to sign the file yourself.
 
 ### Method 1: AltStore

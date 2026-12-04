@@ -39,6 +39,14 @@ On phones (Android and iPhone) there are only **"Ask"** and **"Disabled"**: Andr
 For the update system to work, `curl` must be installed on your system (it is built into Windows 10 and newer, macOS, and most Linux distributions).
 :::
 
+## Installed through itch, Steam, Flatpak or Snap
+
+If you installed Razdor through the itch app, Steam, Flatpak or Snap, Razdor does not update itself. The app does the update. In that case Razdor does not check for updates or install them.
+
+A plain download from GitHub, or from the itch.io page in a browser, still updates itself, as before.
+
+Razdor asks its own server first for update checks and the Hub catalog. Big files come from GitHub first. If a GitHub download is slow, Razdor gets the file from its own server instead.
+
 ## Manual Checking (for Developers)
 
 If you run a build via `cargo`, the engine will not check for updates.

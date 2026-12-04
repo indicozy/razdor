@@ -1,5 +1,7 @@
 # The owner's server as the first mirror (2026-11-24)
 
+Host order changed on 2026-11-30: see `release-targets-2026-11-30.md` (small files own-first, big files GitHub-first).
+
 The owner's decisions (2026-11-24): `razdor.indicozy.dev` is the FIRST mirror: **own server, then GitHub, then
 GitVerse**, on every request, for everything players download: the update feed and the release files, the Hub
 (catalog and its files), the holiday files, the game archive (`discord-times-cu.zip`) and the remote config. Nothing

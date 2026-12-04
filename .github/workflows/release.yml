@@ -22,8 +22,28 @@
 #      under "## X.Y.Z — date", run scripts/changelog.sh (it builds CHANGELOG.md); commit.
 #   2. git tag vX.Y.Z && git push origin vX.Y.Z
 #
-# Run by hand (Actions → Release → Run workflow), it builds the programs of that commit as
-# the run's artifacts and publishes nothing.
+# Run by hand (Actions → Release → Run workflow), `target` picks what runs (default `build`):
+#   build     builds the programs of that commit as the run's artifacts and publishes nothing.
+#   itch, mirror, all
+#             publish the existing GitHub release named by `tag` (vX.Y.Z) to that target; nothing is built.
+#   itch-test builds as for `build`, then pushes this run's files to the hidden -test itch channels.
+#             No GitHub release, no mirror, no feed. The release job runs here too: it makes the
+#             razdor-<sha> artifact that the itch job reads (it publishes nothing on a branch).
+#
+# A tag run publishes the release, then runs two more targets. Both are continue-on-error, so a failure
+# cannot touch the release or each other; each sets its own `status` output, which the summary job
+# writes to the run summary (continue-on-error makes needs.<job>.result read success):
+#   itch    pushes the files to itch.io (project indicozy/razdor), channels windows, linux, mac,
+#           android, ios. Its environment `itch` holds BUTLER_API_KEY and allows only the tags v* and main.
+#           butler creates a missing channel as public, and this job passes no --hidden: the four -test
+#           channels (windows-test, linux-test, mac-test, android-test) and ios-test are created once by
+#           hand as hidden channels, before the first itch-test run (the release skill, after step 6).
+#   mirror  waits (up to 30 min) until the own mirror (razdor.indicozy.dev) lists the tag, then checks the
+#           mirror's releases.json entry, that every asset link answers 200, and that its SHA256SUMS equals
+#           GitHub's. The mirror stays pull-only: CI holds no key to it.
+# The `ads/` folder is not in the itch folders: the game loads its promo ad from the catalog copy under the
+# app folder (src/hub.rs install_ad), and `ads/` next to the program is only a fallback (src/ui/ads.rs).
+# Spec: docs/specs/release-targets-2026-11-30.md (A1 to A6).
 #
 # The tools are pinned (Rust in rust-toolchain.toml, llvm-mingw below) so a local
 # scripts/dist.sh of the same commit builds the same Razdor.exe.
@@ -33,6 +53,16 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag vX.Y.Z: the existing release that target itch, mirror or all publishes"
+        type: string
+        default: ""
+      target:
+        description: "build (default: builds and uploads artifacts), itch, mirror, all, or itch-test (hidden test channels)"
+        type: choice
+        options: [build, itch, mirror, all, itch-test]
+        default: build
 
 permissions:
   contents: write
@@ -42,8 +72,11 @@ env:
   LLVM_MINGW_NAME: llvm-mingw-20260922-ucrt-ubuntu-22.04-x86_64
 
 jobs:
+  # The build jobs (macos, ios, windows7, android, android-sign) run for a tag, for a dispatch with target
+  # build, and for itch-test; the others (a dispatch with itch, mirror or all) build nothing.
   macos:
     # The macOS SDK comes with Xcode, so the Mac program is built on a Mac.
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'build' || inputs.target == 'itch-test' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -70,6 +103,7 @@ jobs:
     # Experimental: the iOS app, dist/razdor.ipa, built on a Mac (the iOS SDK comes with Xcode).
     # It is not signed by a developer and needs no secrets: the player's AltStore or Sideloadly
     # signs it with their own Apple ID when they install it.
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'build' || inputs.target == 'itch-test' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -97,6 +131,7 @@ jobs:
     # out without the Windows 7 files (the release job checks for them).
     runs-on: ubuntu-22.04
     continue-on-error: true
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'build' || inputs.target == 'itch-test' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -145,6 +180,7 @@ jobs:
     # (pinned by its commit) on the runner's Android SDK, with the NDK pinned here. This job has
     # no secrets at all: it makes an unsigned aligned APK, dist/razdor-unsigned.apk, and uploads
     # it. The android-sign job signs it, without this repository.
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'build' || inputs.target == 'itch-test' }}
     runs-on: ubuntu-22.04
     env:
       NDK_VERSION: "29.0.14206865"
@@ -183,6 +219,7 @@ jobs:
     # release keystore never sits beside code from the repository or a third party. The keystore
     # secrets reach only the sign step's env, and only on a tag run; a manual run never reads
     # them and signs with a throwaway key made for that run.
+    # Skipped with android (its needs), so no `if` of its own.
     needs: android
     runs-on: ubuntu-22.04
     # This job needs no token: it only moves artifacts and runs apksigner.
@@ -238,8 +275,11 @@ jobs:
           path: dist/razdor.apk
           if-no-files-found: error
 
+  # On a dispatch it runs for build and itch-test. For itch-test it only makes the razdor-<sha> artifact
+  # (the steps below upload it on a run by hand); it publishes nothing unless the run is a tag.
   release:
     needs: [macos, android-sign, ios, windows7]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'build' || inputs.target == 'itch-test' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
@@ -403,3 +443,203 @@ jobs:
             dist/Razdor-translate.exe dist/razdor-translate dist/razdor-translate-macos \
             dist/Razdor-$V.exe dist/razdor-$V-linux dist/razdor-$V-macos dist/razdor-$V.apk dist/razdor-$V.ipa \
             dist/Razdor-translate-$V.exe dist/razdor-translate-$V-linux dist/razdor-translate-$V-macos dist/razdor-ads-$V.zip $win7 dist/SHA256SUMS
+
+  # The targets below (A1 to A3 of the spec). Each reads the release's files and checks them against SHA256SUMS;
+  # none rebuilds. They are safe to run again for the same tag.
+
+  itch:
+    # itch.io, project indicozy/razdor (see the header). Release runs read the GitHub release named by the tag
+    # (its fixed-name files and SHA256SUMS); an itch-test run reads its own razdor-<sha> artifact.
+    # The condition covers: a tag run whose release succeeded; a dispatch with target itch or all; a
+    # dispatch with itch-test whose release succeeded. !cancelled() lets it run when release was skipped.
+    needs: release
+    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.release.result == 'success') || (github.event_name == 'workflow_dispatch' && (inputs.target == 'itch' || inputs.target == 'all')) || (github.event_name == 'workflow_dispatch' && inputs.target == 'itch-test' && needs.release.result == 'success')) }}
+    runs-on: ubuntu-latest
+    environment: itch
+    continue-on-error: true
+    env:
+      # pinned; never LATEST. Check https://broth.itch.zone/butler/linux-amd64 for a newer version.
+      BUTLER_VERSION: 15.24.0
+      GH_TOKEN: ${{ github.token }}
+      TARGET: ${{ inputs.target }}
+      TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    outputs:
+      status: ${{ steps.push.outputs.status || steps.failed.outputs.status }}
+    steps:
+      - uses: actions/checkout@v5
+        # For LICENSE and .itch.toml, copied into the folders below.
+
+      - name: Where the files come from
+        id: src
+        run: |
+          set -eu
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$TARGET" = itch-test ]; then
+            echo "mode=test" >> "$GITHUB_OUTPUT"
+            echo "V=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "suffix=-test" >> "$GITHUB_OUTPUT"
+          else
+            case "$TAG" in
+              v[0-9]*.[0-9]*.[0-9]*) ;;
+              *) echo "::error::the tag is not vX.Y.Z: '$TAG'"; exit 1 ;;
+            esac
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "V=${TAG#v}" >> "$GITHUB_OUTPUT"
+            echo "suffix=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Files of the release (gh release download; the fixed names used here, plus SHA256SUMS)
+        if: steps.src.outputs.mode == 'release'
+        run: |
+          set -eu
+          mkdir -p dl
+          gh release download "$TAG" --repo indicozy/razdor --dir dl \
+            --pattern SHA256SUMS --pattern razdor --pattern Razdor.exe \
+            --pattern razdor-macos --pattern razdor.apk --pattern razdor.ipa
+
+      - name: Files of this run (its razdor-<sha> artifact)
+        if: steps.src.outputs.mode == 'test'
+        uses: actions/download-artifact@v8
+        with:
+          name: razdor-${{ github.sha }}
+          path: dl
+
+      - name: Check the files against SHA256SUMS
+        run: |
+          set -eu
+          cd dl
+          # --ignore-missing: SHA256SUMS lists the versioned copies too, which are not downloaded here.
+          sha256sum -c --ignore-missing SHA256SUMS
+
+      - name: Folders for the channels (windows, linux and mac also get LICENSE and .itch.toml)
+        run: |
+          set -eu
+          mkdir -p itch/windows itch/linux itch/mac itch/android itch/ios
+          cp dl/Razdor.exe itch/windows/
+          cp dl/razdor itch/linux/razdor && chmod 755 itch/linux/razdor
+          cp dl/razdor-macos itch/mac/razdor && chmod 755 itch/mac/razdor
+          cp dl/razdor.apk itch/android/
+          cp dl/razdor.ipa itch/ios/
+          for d in windows linux mac; do cp LICENSE .itch.toml "itch/$d/"; done
+          ls -lR itch
+
+      - name: butler (pinned)
+        run: |
+          set -eu
+          curl -fsSL -o butler.zip "https://broth.itch.zone/butler/linux-amd64/$BUTLER_VERSION/archive/default"
+          unzip -q butler.zip
+          chmod +x butler
+          ./butler -V
+
+      - name: Push the channels, each on its own (a failed channel does not stop the next)
+        id: push
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+          V: ${{ steps.src.outputs.V }}
+          SUFFIX: ${{ steps.src.outputs.suffix }}
+        run: |
+          # No `set -e` here on purpose: the status output must be written even when a push fails.
+          failed=""
+          for ch in windows linux mac android ios; do
+            # --if-changed: a channel whose files did not change is not uploaded again.
+            if ./butler push "itch/$ch" "indicozy/razdor:$ch$SUFFIX" --userversion "$V" --if-changed; then
+              echo "pushed $ch$SUFFIX"
+            else
+              failed="$failed $ch$SUFFIX"
+            fi
+          done
+          if [ -z "$failed" ]; then
+            echo "status=ok" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=failed:$failed" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Status when a step before the push failed
+        id: failed
+        if: failure()
+        run: |
+          echo "status=failed: a step before the push (see the log)" >> "$GITHUB_OUTPUT"
+
+  mirror:
+    # The own mirror (razdor.indicozy.dev, A2): pull-only, so this job only reads public files. It runs for a tag
+    # whose release succeeded, and for a dispatch with target mirror or all. Not for itch-test.
+    needs: release
+    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.release.result == 'success') || (github.event_name == 'workflow_dispatch' && (inputs.target == 'mirror' || inputs.target == 'all'))) }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    outputs:
+      status: ${{ steps.check.outputs.status || steps.failed.outputs.status }}
+    steps:
+      - name: The mirror lists the tag, and its files match GitHub's
+        id: check
+        run: |
+          # Every path writes the status output and exits 0; the job stays green (continue-on-error).
+          fail() { echo "::error::$*"; echo "status=failed: $*" >> "$GITHUB_OUTPUT"; exit 0; }
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) fail "the tag is not vX.Y.Z: '$TAG'" ;; esac
+          # status.json: {"app": [tags], ...}; the timer runs every 15 min, so 30 min covers one run.
+          listed=0
+          for i in $(seq 1 30); do
+            if curl -fsS -o status.json https://razdor.indicozy.dev/hub/status.json \
+               && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(open("status.json")).get("app", []) else 1)' "$TAG"; then
+              listed=1
+              break
+            fi
+            sleep 60
+          done
+          [ "$listed" = 1 ] || fail "the mirror does not list $TAG after 30 min"
+          curl -fsS -o releases.json https://razdor.indicozy.dev/hub/pages/razdor-community/releases.json \
+            || fail "the mirror's releases.json cannot be read"
+          python3 - "$TAG" releases.json > urls.txt <<'PY' || fail "releases.json has no entry for $TAG (or it is a draft or a pre-release)"
+          import json, sys
+          tag, path = sys.argv[1], sys.argv[2]
+          rel = next((e for e in json.load(open(path)) if e.get("tag_name") == tag), None)
+          if rel is None or rel.get("draft") or rel.get("prerelease"):
+              sys.exit(1)
+          for a in rel.get("assets", []):
+              print(a["browser_download_url"])
+          PY
+          [ -s urls.txt ] || fail "releases.json lists no files for $TAG"
+          # -L: a link may redirect (GitHub's download links do); the end of it must answer 200.
+          while read -r url; do
+            curl -sfIL -o /dev/null "$url" || fail "$url does not answer 200"
+          done < urls.txt
+          curl -fsS -o mirror-SHA256SUMS "https://razdor.indicozy.dev/hub/indicozy/razdor/releases/download/$TAG/SHA256SUMS" \
+            || fail "the mirror's SHA256SUMS cannot be read"
+          mkdir -p gh
+          gh release download "$TAG" --repo indicozy/razdor --dir gh --pattern SHA256SUMS \
+            || fail "GitHub's SHA256SUMS cannot be downloaded"
+          cmp -s mirror-SHA256SUMS gh/SHA256SUMS || fail "the mirror's SHA256SUMS differs from GitHub's"
+          echo "status=ok" >> "$GITHUB_OUTPUT"
+
+      - name: Status when a step before the check failed
+        id: failed
+        if: failure()
+        run: |
+          echo "status=failed: a step before the check (see the log)" >> "$GITHUB_OUTPUT"
+
+  summary:
+    # Writes the targets table to the run summary. continue-on-error makes needs.<job>.result read success even
+    # when a step failed, so the table reads each target's own `status` output; an empty one means the job
+    # did not run (skipped). Runs always, after every job above.
+    needs: [release, itch, mirror]
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      RELEASE: ${{ needs.release.result }}
+      ITCH: ${{ needs.itch.outputs.status }}
+      MIRROR: ${{ needs.mirror.outputs.status }}
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.tag || github.sha }}
+    steps:
+      - name: Targets table
+        run: |
+          {
+            echo "## Release targets"
+            echo
+            echo "| Target | Version | Status |"
+            echo "| --- | --- | --- |"
+            echo "| release (GitHub) | $VERSION | ${RELEASE:-skipped} |"
+            echo "| itch | $VERSION | ${ITCH:-skipped} |"
+            echo "| mirror (VPS) | $VERSION | ${MIRROR:-skipped} |"
+          } >> "$GITHUB_STEP_SUMMARY"

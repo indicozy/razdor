@@ -7,6 +7,8 @@ sidebar:
 
 Программы Razdor выкладываются в выпусках (releases) на [GitHub](https://github.com/indicozy/razdor/releases). Те же файлы есть на [itch.io](https://indicozy.itch.io/razdor). Для каждой системы нужен свой файл. Для игры понадобится ещё и своя копия *Discord Times*: см. [Установка игры](/razdor/wiki/start/install-game/). Без неё главное меню объяснит, что нужна копия игры.
 
+Те же файлы есть и на [itch.io](https://indicozy.itch.io/razdor). Скачать их можно со страницы в браузере. Приложение itch для компьютера может установить Razdor и обновлять его.
+
 ![Главное меню Razdor](../../../assets/shots/title.webp)
 
 ## Windows

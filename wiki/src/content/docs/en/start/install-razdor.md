@@ -7,6 +7,8 @@ sidebar:
 
 Razdor programs are published in the releases on [GitHub](https://github.com/indicozy/razdor/releases). The same files are also on [itch.io](https://indicozy.itch.io/razdor). Each system needs its own file. The game also needs your own copy of *Discord Times*: see [Game installation](/razdor/wiki/en/start/install-game/). Without it, the main menu explains that a copy of the game is needed.
 
+The same files are also on [itch.io](https://indicozy.itch.io/razdor). You can download them from the page in a browser. The itch desktop app can install Razdor and keep it up to date.
+
 ![Razdor main menu](../../../../assets/shots/title.webp)
 
 ## Windows

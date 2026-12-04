@@ -748,7 +748,7 @@ fn file_addresses(f: &FileRef) -> Vec<String> {
     ordered.extend(all.iter().copied().filter(|u| mirror::Host::of(u).is_none()));
     let mut out: Vec<String> = Vec::new();
     for url in ordered {
-        for address in mirror::expand(url) {
+        for address in mirror::expand(url, mirror::Prefer::GitHub) {
             if !out.contains(&address) {
                 out.push(address);
             }
@@ -1238,14 +1238,52 @@ pub fn rebase(c: &mut Catalog, base: &str) {
 /// The catalog of the default hub: the first of `mirror::HUB` whose `index.json` reads as a catalog
 /// (`get` gives the bytes of an address, or why not; a web page instead of JSON is no catalog). Its
 /// files are made absolute against that folder ([`rebase`]). When none reads, the last reason.
-pub fn catalog_from_mirrors(bases: &[&str], mut get: impl FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Catalog, String> {
+pub fn catalog_from_mirrors(bases: &[&str], get: impl FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Catalog, String> {
+    catalog_from_mirrors_pinned(bases, get, |_| None)
+}
+
+/// [`catalog_from_mirrors`] with the own server's `status.json` (`status` gives its text at an address, or
+/// None). A catalog read from the own server's `latest` is resolved against the tag `latest` points at
+/// ([`pinned_base`]): GitHub's `latest` may already be a newer catalog than the one read, and the files
+/// must match it.
+pub fn catalog_from_mirrors_pinned(
+    bases: &[&str],
+    mut get: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    mut status: impl FnMut(&str) -> Option<String>,
+) -> Result<Catalog, String> {
     mirror::first_ok("hub catalog", bases, |base| {
         let mut c = read_index(&mut |rel| get(&resolve(base, rel)))?;
-        rebase(&mut c, base);
+        let pinned = if own_latest(base) { pinned_base(base, status(&format!("{}/status.json", mirror::OWN_HUB)).as_deref()) } else { base.to_string() };
+        rebase(&mut c, &pinned);
         Ok(c)
     })
     // Every address failed: each reason is in the log (`first_ok`); the window says that none answered.
     .map_err(|_| NO_ADDRESS.to_string())
+}
+
+/// True for the own server's copy of the hub's `latest` folder: the one whose catalog may name a newer tag.
+fn own_latest(base: &str) -> bool {
+    mirror::Host::of(base) == Some(mirror::Host::Own) && base.ends_with("/releases/latest/download")
+}
+
+/// The folder a catalog read from `base` is resolved against. An own `…/releases/latest/download` folder
+/// whose `status.json` (`status_json`) names the tag `latest` points at becomes that tag's own download
+/// folder, so the files are the same tag's (`expand` then puts GitHub's copy of that tag first). Anything
+/// else, a missing or bad status, or a tag that is not a plain name, keeps `base`.
+pub fn pinned_base(base: &str, status_json: Option<&str>) -> String {
+    if !own_latest(base) {
+        return base.to_string();
+    }
+    let tag = status_json
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.get("catalog")?.as_str().map(str::to_string));
+    match tag {
+        Some(tag) if !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) => {
+            let folder = base.strip_suffix("/latest/download").unwrap_or(base);
+            format!("{folder}/download/{tag}")
+        }
+        _ => base.to_string(),
+    }
 }
 
 /// One source's catalog: `get(rel)` gives its file `rel`. The zipped catalog (`INDEX_V2`) is read
@@ -1312,6 +1350,8 @@ pub const CACHE_DIR: &str = "cache";
 /// a 304 gives the copy back, so an unchanged catalog is not downloaded again.
 const COPY_INDEX_V2: &str = "copy-index-v2.json";
 const COPY_INDEX: &str = "copy-index.json";
+/// The copy of the own server's `status.json` (the tag `latest` points at, see [`pinned_base`]).
+const COPY_STATUS: &str = "copy-status.json";
 
 /// The cache file: the catalog as last fetched from `source`, in `<hub>/cache/index.json`.
 #[derive(Deserialize)]
@@ -1386,7 +1426,7 @@ impl Hub {
         crate::mirror::retrying(rel, || {
             let _ = std::fs::remove_file(dest);
             match self.root()? {
-                Root::Url(u) => crate::update::download_known(&resolve(&u, rel), dest, 900, max_bytes, size),
+                Root::Url(u) => crate::update::download_known(&resolve(&u, rel), dest, 900, max_bytes, size, None),
                 Root::Dir(d) => std::fs::copy(folder_file(&d, rel)?, dest).map(|_| ()).map_err(|e| format!("{rel}: {e}")),
             }
         })
@@ -1423,9 +1463,9 @@ impl Hub {
             self.download(&f.path, dest, max_bytes, size)?;
             return check(dest);
         }
-        mirror::first_ok(&f.path, &file_addresses(f), |url| {
+        mirror::first_ok_floor(&f.path, &file_addresses(f), |url, floor| {
             let _ = std::fs::remove_file(dest);
-            crate::update::download_known(url, dest, 900, max_bytes, size)?;
+            crate::update::download_known(url, dest, 900, max_bytes, size, floor)?;
             check(dest)
         })
     }
@@ -1533,11 +1573,20 @@ impl Hub {
             Source::Mirrors => {
                 let bases = crate::remote_config::hub();
                 let copies = self.local.join(CACHE_DIR);
-                catalog_from_mirrors(&crate::remote_config::refs(&bases), |url| {
-                    // The copy of each file (`index-v2.json`, `index.json`) is kept apart: a 304 gives it back.
-                    let file = copies.join(if url.ends_with(INDEX_V2) { COPY_INDEX_V2 } else { COPY_INDEX });
-                    crate::update::fetch_cached(url, 60, Some(&file), &|bytes| Catalog::parse(bytes).is_ok())
-                })
+                catalog_from_mirrors_pinned(
+                    &crate::remote_config::refs(&bases),
+                    |url| {
+                        // The copy of each file (`index-v2.json`, `index.json`) is kept apart: a 304 gives it back.
+                        let file = copies.join(if url.ends_with(INDEX_V2) { COPY_INDEX_V2 } else { COPY_INDEX });
+                        crate::update::fetch_cached(url, 60, Some(&file), &|bytes| Catalog::parse(bytes).is_ok())
+                    },
+                    |url| {
+                        // A short wait: the pin is a nicety, the catalog never waits long for it.
+                        let file = copies.join(COPY_STATUS);
+                        let bytes = crate::update::fetch_cached(url, 10, Some(&file), &|b| serde_json::from_slice::<serde_json::Value>(b).is_ok()).ok()?;
+                        String::from_utf8(bytes).ok()
+                    },
+                )
             }
             Source::Url(base) => {
                 let mut c = read_index(&mut |rel| self.fetch(rel))?;
@@ -1675,11 +1724,11 @@ impl Hub {
         // `path` is the wrapping zip; a mirror is a copy of the file itself (the bare file, checked by its own
         // size and SHA-256), so the mirrors are tried with `bare_from`, never as a zip.
         let result = if mirrored(f) {
-            mirror::first_ok(&f.path, &file_addresses(f), |url| {
-                if url == f.path { self.wrapped_from(f, url, &zip, true) } else { bare_from(f, url, &bare) }
+            mirror::first_ok_floor(&f.path, &file_addresses(f), |url, floor| {
+                if url == f.path { self.wrapped_from(f, url, &zip, true, floor) } else { bare_from(f, url, &bare, floor) }
             })
         } else {
-            self.wrapped_from(f, &f.path, &zip, false)
+            self.wrapped_from(f, &f.path, &zip, false, None)
         };
         let _ = std::fs::remove_file(&zip);
         let _ = std::fs::remove_file(&bare);
@@ -1693,10 +1742,10 @@ impl Hub {
     /// The file's bytes from the wrapping zip at `url` (`f.path`): downloaded to `zip`, checked against the
     /// archive's size and SHA-256, and its member taken out (the file's own check is the caller's). `direct`
     /// (the mirrored case) is one attempt with no retry, so a throttled address gives way to the next at once.
-    fn wrapped_from(&self, f: &FileRef, url: &str, zip: &Path, direct: bool) -> Result<Vec<u8>, String> {
+    fn wrapped_from(&self, f: &FileRef, url: &str, zip: &Path, direct: bool, floor: Option<u64>) -> Result<Vec<u8>, String> {
         let _ = std::fs::remove_file(zip);
         if direct {
-            crate::update::download_known(url, zip, 900, MAX_ARCHIVE_DOWNLOAD, f.archive_size)?;
+            crate::update::download_known(url, zip, 900, MAX_ARCHIVE_DOWNLOAD, f.archive_size, floor)?;
         } else {
             self.download(url, zip, MAX_ARCHIVE_DOWNLOAD, f.archive_size)?;
         }
@@ -1877,9 +1926,9 @@ fn check_sum(path: &Path, size: u64, sha256: &str, what: &str) -> Result<(), Str
 
 /// A wrapped file's mirror: the file itself at `url` (a bare copy, not the zip), downloaded to `bare` and checked
 /// against the file's own size and SHA-256. One attempt; the caller tries the next address on a failure.
-fn bare_from(f: &FileRef, url: &str, bare: &Path) -> Result<Vec<u8>, String> {
+fn bare_from(f: &FileRef, url: &str, bare: &Path, floor: Option<u64>) -> Result<Vec<u8>, String> {
     let _ = std::fs::remove_file(bare);
-    crate::update::download_known(url, bare, 900, MAX_ARCHIVE_DOWNLOAD, Some(f.size))?;
+    crate::update::download_known(url, bare, 900, MAX_ARCHIVE_DOWNLOAD, Some(f.size), floor)?;
     Hub::check_file(bare, f)?;
     std::fs::read(bare).map_err(|e| format!("{url}: {e}"))
 }
@@ -3037,10 +3086,10 @@ mod tests {
         let mut asked = Vec::new();
         let c = catalog_from_mirrors(&mirror::HUB, |url| {
             asked.push(url.to_string());
-            if url.starts_with("https://github.com") { Ok(page_html.clone()) } else { Ok(github_json.clone().into_bytes()) }
+            if url.starts_with("https://razdor.indicozy.dev") { Ok(page_html.clone()) } else { Ok(github_json.clone().into_bytes()) }
         })
         .unwrap();
-        // GitHub's zipped and bare catalogs answer the page; the own server's zipped one answers the JSON.
+        // The own server's zipped and bare catalogs answer the page; GitHub's zipped one answers the JSON.
         assert_eq!(asked, vec![format!("{}/index-v2.json", mirror::HUB[0]), format!("{}/index.json", mirror::HUB[0]), format!("{}/index-v2.json", mirror::HUB[1])]);
         let base = mirror::HUB[1];
         let e = &c.entries[0];
@@ -3055,6 +3104,31 @@ mod tests {
         let body = format!(r#"{{"format":1,"entries":[],"ad":{{"id":"a","version":1,"image":"https://example.org/capsule.png","size":1,"sha256":"{s}","url":"https://example.org/","caption_ru":"","caption_en":""}}}}"#, s = "cd".repeat(32));
         let c = catalog_from_mirrors(&["https://razdor.indicozy.dev/hub/indicozy/razdor-community/releases/latest/download"], |_| Ok(body.clone().into_bytes())).unwrap();
         assert_eq!(c.ad.unwrap().image, "https://example.org/capsule.png");
+    }
+
+    #[test]
+    fn an_own_latest_catalog_is_resolved_against_the_tag_latest_points_at() {
+        let own = "https://razdor.indicozy.dev/hub/indicozy/razdor-community/releases/latest/download";
+        let pinned = "https://razdor.indicozy.dev/hub/indicozy/razdor-community/releases/download/catalog-2026-11-24-1";
+        assert_eq!(pinned_base(own, Some(r#"{"catalog":"catalog-2026-11-24-1","api_calls":0}"#)), pinned);
+        // The files of that tag: GitHub's copy of the same tag is asked first.
+        let file = format!("{pinned}/mods/m/a.ini");
+        assert_eq!(mirror::expand(&file, mirror::Prefer::GitHub)[0], "https://github.com/indicozy/razdor-community/releases/download/catalog-2026-11-24-1/mods/m/a.ini");
+    }
+
+    #[test]
+    fn a_base_that_is_not_the_own_latest_or_a_bad_status_keeps_the_base() {
+        let own = "https://razdor.indicozy.dev/hub/indicozy/razdor-community/releases/latest/download";
+        let gh = "https://github.com/indicozy/razdor-community/releases/latest/download";
+        let good = r#"{"catalog":"catalog-2026-11-24-1"}"#;
+        assert_eq!(pinned_base(gh, Some(good)), gh, "a GitHub base is unchanged");
+        let own_tag = "https://razdor.indicozy.dev/hub/indicozy/razdor-community/releases/download/catalog-2026-11-24-1";
+        assert_eq!(pinned_base(own_tag, Some(good)), own_tag, "an own tag folder is not latest");
+        assert_eq!(pinned_base(own, None), own, "no status keeps the base");
+        assert_eq!(pinned_base(own, Some("<html>Page not found</html>")), own, "a bad status keeps the base");
+        assert_eq!(pinned_base(own, Some(r#"{"api_calls":0}"#)), own, "a status without a tag keeps the base");
+        assert_eq!(pinned_base(own, Some(r#"{"catalog":""}"#)), own, "an empty tag keeps the base");
+        assert_eq!(pinned_base(own, Some(r#"{"catalog":"../x"}"#)), own, "a tag that is not a plain name keeps the base");
     }
 
     #[test]

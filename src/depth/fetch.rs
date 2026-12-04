@@ -127,7 +127,7 @@ fn download(dir: &Path) -> Result<(), String> {
                 *phase = Phase::Downloading(percent);
             }
         };
-        let code = update::download_watched(DEPTH_MODEL_URL, path, 0, SECONDS, &progress, &|| false)?;
+        let code = update::download_watched(DEPTH_MODEL_URL, path, 0, SECONDS, None, &progress, &|| false)?;
         if code != 200 {
             return Err(format!("HTTP {code}"));
         }

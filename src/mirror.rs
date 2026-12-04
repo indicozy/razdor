@@ -1,11 +1,11 @@
-//! The built-in addresses Razdor reads and downloads from, each list in the order it is tried:
-//! GitHub first, then the owner's own server (`razdor.indicozy.dev/hub/`, see
-//! `docs/specs/own-mirror-2026-11-24.md`). They are the defaults of the remote config
+//! The built-in addresses Razdor reads and downloads from, each list in the order it is tried: the
+//! owner's own server (`razdor.indicozy.dev/hub/`, see `docs/specs/own-mirror-2026-11-24.md`) or GitHub
+//! first, by the kind of file ([`Prefer`]). They are the defaults of the remote config
 //! (`remote_config::Config::builtin`): the lists in use are the config's, which the app takes from
 //! `config.json` (see `remote_config`).
 //!
-//! The rule (the owner's decision, 2026-11-24): GitHub is tried first on every request, the own server
-//! is only that request's fallback. Nothing is learned or remembered between requests or launches: a
+//! The rule: the preferred host is tried first on every request (GitHub for big files, the own server
+//! for small ones, the owner's decision of 2026-11-30), the other is only that request's fallback. Nothing is learned or remembered between requests or launches: a
 //! failure in one request does not change the order of the next. The list is always the config's order
 //! ([`order`]). A host paused by a throttle (429, 503) goes last for its requests while the pause lasts
 //! (`throttled`, `wait_host`); a stalled own server pauses for [`OWN_STALL_PAUSE`]; the pauses are per
@@ -24,19 +24,19 @@ use web_time::Instant;
 /// The owner's own server's root for the mirror (`/hub/`, filled from GitHub by `razdor-mirror`).
 pub const OWN_HUB: &str = "https://razdor.indicozy.dev/hub";
 
-/// The built-in update feed: the release list in the GitHub API's shape. GitHub's Pages copy is a
-/// static file of the community's Pages, tried first (it answers 404 today); the API is the next
-/// fallback (it allows 60 anonymous requests an hour per IP); the own server's generated copy of the
-/// same list comes last. A copy that is not there (404) gives way to the next.
-pub const UPDATE_FEED: [&str; 3] = [
-    "https://indicozy.github.io/razdor-community/releases.json",
-    "https://api.github.com/repos/indicozy/razdor/releases?per_page=30",
+/// The built-in update feed: the release list in the GitHub API's shape. The own server's generated copy
+/// is tried first (small and often fetched, so it asks the own server first); the API is the fallback
+/// (it allows 60 anonymous requests an hour per IP). GitHub's Pages copy was dead and is dropped. A copy
+/// that is not there (404) gives way to the next.
+pub const UPDATE_FEED: [&str; 2] = [
     "https://razdor.indicozy.dev/hub/pages/razdor-community/releases.json",
+    "https://api.github.com/repos/indicozy/razdor/releases?per_page=30",
 ];
 
 /// The built-in hub folders: the catalog's `index.json` names the files, resolved against the folder
-/// that gave the catalog. GitHub's is `hub::DEFAULT_SOURCE`, then the own server's copy of it.
-pub const HUB: [&str; 2] = [crate::hub::DEFAULT_SOURCE, "https://razdor.indicozy.dev/hub/indicozy/razdor-community/releases/latest/download"];
+/// that gave the catalog. The own server's copy comes first (the catalog is small and often fetched);
+/// GitHub's is `hub::DEFAULT_SOURCE`, the fallback.
+pub const HUB: [&str; 2] = ["https://razdor.indicozy.dev/hub/indicozy/razdor-community/releases/latest/download", crate::hub::DEFAULT_SOURCE];
 
 /// The built-in game archive (`gdrive::game` gives the one in use): GitHub's release file, then the
 /// own server's copy.
@@ -63,8 +63,39 @@ pub enum Host {
 const MIRRORED_OWNER: &str = "indicozy";
 const MIRRORED_REPOS: [&str; 2] = ["razdor", "razdor-community"];
 
+/// Which copy of a file is asked first. Small, often-fetched files (the update feed, the remote config,
+/// the hub catalog) ask the own server first; big, rarely-fetched files (the program, the game archive,
+/// the hub's maps and mods) ask GitHub first (owner, 2026-11-30, docs/specs/release-targets-2026-11-30.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prefer {
+    Own,
+    GitHub,
+}
+
 /// How long a stalled own server is paused (see [`stalled`]).
 pub const OWN_STALL_PAUSE: Duration = Duration::from_secs(60);
+
+/// A big download (the `Prefer::GitHub` ones) slower than this for [`SLOW_SECONDS`] moves to the next
+/// host (owner, 2026-11-30, docs/specs/release-targets-2026-11-30.md, B3). The last host never gets
+/// the limit, so a slow line still finishes. Accepted trade-off: a player whose own line is under the
+/// limit gets big downloads from the next host, which never fails them.
+pub const SLOW_BYTES_PER_SEC: u64 = 200 * 1024;
+/// The seconds a big download may stay under [`SLOW_BYTES_PER_SEC`] before it is cut (curl's `--speed-time`).
+pub const SLOW_SECONDS: u64 = 20;
+/// How long a host with a slow abort goes last (see [`slowed`]).
+pub const SLOW_PAUSE: Duration = Duration::from_secs(10 * 60);
+
+/// The speed floor of the address at `index` in a list of `count` (in the order it is tried): every
+/// address but the last has one, so a slow host gives way; the last takes whatever speed there is.
+pub fn speed_floor(index: usize, count: usize) -> Option<u64> {
+    (index + 1 < count).then_some(SLOW_BYTES_PER_SEC)
+}
+
+/// The floor one connection gets when a download runs `pieces` connections at once: the floor divided
+/// among them, at least 1 byte a second.
+pub fn per_connection(floor: u64, pieces: u64) -> u64 {
+    (floor / pieces.max(1)).max(1)
+}
 
 impl Host {
     /// The word the saved file and the log use.
@@ -130,14 +161,19 @@ fn mirrored(owner: &str, repo: &str) -> bool {
     owner == MIRRORED_OWNER && MIRRORED_REPOS.contains(&repo)
 }
 
-/// The addresses to try for one file, in order: a GitHub address first, then its own copy
-/// (`[github, own]`); an own address first as its GitHub copy, then itself (`[github, own]`).
-/// Any other address is alone. Nothing is learned: the same list on every request.
-pub fn expand(url: &str) -> Vec<String> {
-    match Host::of(url) {
-        Some(Host::GitHub) => std::iter::once(url.to_string()).chain(own_copy(url)).collect(),
-        Some(Host::Own) => github_copy(url).into_iter().chain(std::iter::once(url.to_string())).collect(),
-        None => vec![url.to_string()],
+/// The addresses to try for one file, in order: both copies of an owner's file, the one `prefer` names
+/// first (`[own, github]` for [`Prefer::Own`], `[github, own]` for [`Prefer::GitHub`]), whichever of the two
+/// address is given. Any other address, and an API address with no copy, is alone. Nothing is learned:
+/// the same list on every request.
+pub fn expand(url: &str, prefer: Prefer) -> Vec<String> {
+    let (github, own) = match Host::of(url) {
+        Some(Host::GitHub) => (Some(url.to_string()), own_copy(url)),
+        Some(Host::Own) => (github_copy(url), Some(url.to_string())),
+        None => return vec![url.to_string()],
+    };
+    match prefer {
+        Prefer::Own => own.into_iter().chain(github).collect(),
+        Prefer::GitHub => github.into_iter().chain(own).collect(),
     }
 }
 
@@ -153,7 +189,7 @@ pub fn stall_seconds(url: &str) -> u64 {
 /// The list in the order it is tried: the config's order, with the addresses of a paused (throttled)
 /// host last ([`held_last_by`]). Nothing is learned, so the order does not depend on earlier requests.
 pub fn order<S: AsRef<str>>(list: &[S]) -> Vec<&str> {
-    held_last_by(list.iter().map(|s| s.as_ref()).collect(), paused)
+    held_last_by(list.iter().map(|s| s.as_ref()).collect(), held_back)
 }
 
 /// The addresses whose host is held (paused) go after the others, each part in its order: a throttled
@@ -167,9 +203,17 @@ fn held_last_by(list: Vec<&str>, held: impl Fn(&str) -> bool) -> Vec<&str> {
 /// The first `Ok` is the answer. Each failure is logged with its address and reason; when none
 /// answers, the last reason is the error.
 pub fn first_ok<T, S: AsRef<str>>(what: &str, addresses: &[S], mut attempt: impl FnMut(&str) -> Result<T, String>) -> Result<T, String> {
+    first_ok_floor(what, addresses, |address, _| attempt(address))
+}
+
+/// [`first_ok`] for a big download: `attempt` gets the address and its speed floor ([`speed_floor`] by
+/// its place in the order), `None` for the last address.
+pub fn first_ok_floor<T, S: AsRef<str>>(what: &str, addresses: &[S], mut attempt: impl FnMut(&str, Option<u64>) -> Result<T, String>) -> Result<T, String> {
+    let tried = order(addresses);
+    let count = tried.len();
     let mut last = String::from("no address");
-    for address in order(addresses) {
-        match attempt(address) {
+    for (index, address) in tried.into_iter().enumerate() {
+        match attempt(address, speed_floor(index, count)) {
             Ok(value) => {
                 crate::diag!("{what}: from {address}");
                 return Ok(value);
@@ -225,6 +269,8 @@ struct Pause {
 #[derive(Debug, Default)]
 pub struct Pauses {
     hosts: BTreeMap<&'static str, Pause>,
+    /// Hosts with a slow abort: until when they go last (ordering only, nothing waits for them).
+    slow: BTreeMap<&'static str, Instant>,
 }
 
 impl Pauses {
@@ -260,10 +306,22 @@ impl Pauses {
     pub fn answered(&mut self, host: Host) {
         self.hosts.remove(host.name());
     }
+
+    /// A big download from `host` was too slow at `now`: the host goes last in the order for
+    /// [`SLOW_PAUSE`]. Its answers do not end this (only the time does).
+    pub fn slowed(&mut self, host: Host, now: Instant) {
+        let until = self.slow.entry(host.name()).or_insert(now);
+        *until = (*until).max(now + SLOW_PAUSE);
+    }
+
+    /// True while `host` is held last: throttled, or slow (see [`slowed`]). Nothing waits on this.
+    pub fn held(&self, host: Host, now: Instant) -> bool {
+        !self.remaining(host, now).is_zero() || self.slow.get(host.name()).is_some_and(|until| *until > now)
+    }
 }
 
 /// The app's pauses (see [`Pauses`]).
-static PAUSES: Mutex<Pauses> = Mutex::new(Pauses { hosts: BTreeMap::new() });
+static PAUSES: Mutex<Pauses> = Mutex::new(Pauses { hosts: BTreeMap::new(), slow: BTreeMap::new() });
 
 fn pauses() -> std::sync::MutexGuard<'static, Pauses> {
     PAUSES.lock().unwrap_or_else(|e| e.into_inner())
@@ -310,6 +368,21 @@ pub fn stalled(url: &str) {
 /// True while the address's host is paused.
 pub fn paused(url: &str) -> bool {
     Host::of(url).is_some_and(|host| !pauses().remaining(host, Instant::now()).is_zero())
+}
+
+/// True while the address's host is held last in the order: paused, or slow ([`slowed`]).
+fn held_back(url: &str) -> bool {
+    Host::of(url).is_some_and(|host| pauses().held(host, Instant::now()))
+}
+
+/// A big download from the address's host was too slow ([`SLOW_BYTES_PER_SEC`]): the host goes last in
+/// the order for [`SLOW_PAUSE`]. Only the order changes, nothing waits. It applies to every list, small
+/// files too (accepted: those are own-first, and a slow GitHub is last for them as well).
+pub fn slowed(url: &str) {
+    if let Some(host) = Host::of(url) {
+        pauses().slowed(host, Instant::now());
+        crate::diag!("http: {}: too slow for a big download, it goes last for {} s", host_of(url), SLOW_PAUSE.as_secs());
+    }
 }
 
 /// Waits until the address's host is not paused. `stopped` ends the wait early (a cancel).
@@ -411,13 +484,13 @@ mod tests {
     }
 
     #[test]
-    fn the_addresses_are_github_first_and_the_own_server_the_fallback() {
-        assert_eq!(UPDATE_FEED[0], "https://indicozy.github.io/razdor-community/releases.json", "the Pages copy first");
-        assert!(UPDATE_FEED[1].starts_with("https://api.github.com/"), "the API is the next");
-        assert!(UPDATE_FEED[2].starts_with("https://razdor.indicozy.dev/hub/"), "the own server's copy is the last");
-        assert!(HUB[0].starts_with("https://github.com/"));
-        assert!(HUB[1].starts_with("https://razdor.indicozy.dev/hub/"));
-        assert_eq!(HUB[0], crate::hub::DEFAULT_SOURCE);
+    fn the_small_lists_ask_the_own_server_first_and_the_game_asks_github_first() {
+        assert_eq!(UPDATE_FEED[0], "https://razdor.indicozy.dev/hub/pages/razdor-community/releases.json", "the own copy first");
+        assert!(UPDATE_FEED[1].starts_with("https://api.github.com/"), "the API is the fallback");
+        assert_eq!(UPDATE_FEED.len(), 2, "the dead Pages copy is dropped");
+        assert!(HUB[0].starts_with("https://razdor.indicozy.dev/hub/"), "the own catalog first");
+        assert!(HUB[1].starts_with("https://github.com/"));
+        assert_eq!(HUB[1], crate::hub::DEFAULT_SOURCE);
         assert!(GAME[0].starts_with("https://github.com/"));
         assert!(GAME[1].starts_with("https://razdor.indicozy.dev/hub/"));
         for list in [&UPDATE_FEED[..], &HUB[..], &GAME[..]] {
@@ -463,13 +536,17 @@ mod tests {
     }
 
     #[test]
-    fn expand_puts_github_first_and_the_own_copy_after_it() {
+    fn expand_puts_the_preferred_copy_first_and_the_other_after_it() {
         let gh = "https://github.com/indicozy/razdor/releases/download/v1.6.0/razdor-1.6.0-linux";
         let own = "https://razdor.indicozy.dev/hub/indicozy/razdor/releases/download/v1.6.0/razdor-1.6.0-linux";
-        assert_eq!(expand(gh), vec![gh.to_string(), own.to_string()]);
-        assert_eq!(expand(own), vec![gh.to_string(), own.to_string()], "an own address is tried as its GitHub copy first");
-        assert_eq!(expand(OTHER), vec![OTHER.to_string()], "any other address is alone");
-        assert_eq!(expand(GH), vec![GH.to_string(), "https://api.github.com/repos/indicozy/razdor/releases?per_page=30".to_string()].into_iter().take(1).chain(own_copy(GH)).collect::<Vec<_>>(), "an API address has no copy");
+        assert_eq!(expand(gh, Prefer::GitHub), vec![gh.to_string(), own.to_string()]);
+        assert_eq!(expand(gh, Prefer::Own), vec![own.to_string(), gh.to_string()]);
+        assert_eq!(expand(own, Prefer::GitHub), vec![gh.to_string(), own.to_string()], "an own address is tried as its GitHub copy first");
+        assert_eq!(expand(own, Prefer::Own), vec![own.to_string(), gh.to_string()], "an own address keeps its own copy first");
+        assert_eq!(expand(OTHER, Prefer::Own), vec![OTHER.to_string()], "any other address is alone");
+        assert_eq!(expand(OTHER, Prefer::GitHub), vec![OTHER.to_string()], "any other address is alone");
+        assert_eq!(expand(GH, Prefer::Own), vec![GH.to_string()], "an API address has no copy");
+        assert_eq!(expand(GH, Prefer::GitHub), vec![GH.to_string()], "an API address has no copy");
     }
 
     #[test]
@@ -616,6 +693,50 @@ mod tests {
         pauses.answered(Host::GitHub);
         let held = |u: &str| Host::of(u).is_some_and(|h| !pauses.remaining(h, now).is_zero());
         assert_eq!(held_last_by(list.to_vec(), held), list.to_vec(), "the answer ends the pause: GitHub first again");
+    }
+
+    #[test]
+    fn the_last_address_has_no_speed_floor_and_every_other_one_has_the_limit() {
+        assert_eq!(speed_floor(0, 1), None, "a single address is the last one");
+        assert_eq!(speed_floor(0, 2), Some(SLOW_BYTES_PER_SEC));
+        assert_eq!(speed_floor(1, 2), None, "the last host never gets the limit");
+        assert_eq!((0..3).map(|i| speed_floor(i, 3)).collect::<Vec<_>>(), [Some(SLOW_BYTES_PER_SEC), Some(SLOW_BYTES_PER_SEC), None]);
+        assert_eq!(SLOW_BYTES_PER_SEC, 200 * 1024, "owner, 2026-11-30: 200 KB/s");
+        assert_eq!(SLOW_SECONDS, 20);
+    }
+
+    #[test]
+    fn the_floor_of_one_connection_is_the_floor_divided_by_the_pieces_and_never_under_a_byte() {
+        assert_eq!(per_connection(SLOW_BYTES_PER_SEC, 8), 25 * 1024, "eight pieces share the floor");
+        assert_eq!(per_connection(SLOW_BYTES_PER_SEC, 1), SLOW_BYTES_PER_SEC, "one stream has all of it");
+        assert_eq!(per_connection(5, 8), 1, "at least one byte a second");
+        assert_eq!(per_connection(SLOW_BYTES_PER_SEC, 0), SLOW_BYTES_PER_SEC, "no pieces counts as one");
+    }
+
+    #[test]
+    fn a_slow_host_goes_last_for_ten_minutes_and_nothing_waits_for_it() {
+        let now = Instant::now();
+        let mut pauses = Pauses::default();
+        pauses.slowed(Host::GitHub, now);
+        assert!(pauses.held(Host::GitHub, now), "held last at once");
+        assert!(pauses.held(Host::GitHub, now + SLOW_PAUSE - Duration::from_secs(1)));
+        assert!(!pauses.held(Host::GitHub, now + SLOW_PAUSE), "the ten minutes are over");
+        assert_eq!(pauses.remaining(Host::GitHub, now), Duration::ZERO, "a request is not made to wait");
+        assert!(!pauses.held(Host::Own, now), "the other host is not held");
+        pauses.answered(Host::GitHub);
+        assert!(pauses.held(Host::GitHub, now), "an answer does not end a slow hold, only the time does");
+        let held = |u: &str| Host::of(u).is_some_and(|h| pauses.held(h, now));
+        assert_eq!(held_last_by(vec![GH, OWN, GH2], held), vec![OWN, GH, GH2], "GitHub last, in its order");
+    }
+
+    #[test]
+    fn a_slow_own_host_is_held_last_too_and_a_later_slow_abort_extends_it() {
+        let now = Instant::now();
+        let mut pauses = Pauses::default();
+        pauses.slowed(Host::Own, now);
+        pauses.slowed(Host::Own, now + Duration::from_secs(300));
+        assert!(pauses.held(Host::Own, now + SLOW_PAUSE), "the second abort counts from its own time");
+        assert!(!pauses.held(Host::Own, now + SLOW_PAUSE + Duration::from_secs(300)));
     }
 
     #[test]
