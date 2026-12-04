@@ -4313,3 +4313,130 @@ mod real_maps {
     }
 }
 
+
+/// Razdor's «Расстановка новых юнитов» (`arrange_new_units`): where an event's joiners stand.
+#[cfg(test)]
+mod arrange_new_units_tests {
+    use super::*;
+    use crate::rules::content::testkit as ck;
+    use crate::rules::content::{ExperimentalRules, HeroClass, MagicDirection, MagicSchool, UnitDef};
+    use crate::rules::events::EventWorld;
+    use crate::rules::formation::Row;
+    use crate::rules::world::testkit::{hero, scenario, troop};
+    use std::sync::Arc;
+
+    /// Units 1–3 the hero classes, 4 a warrior, 5 a shooter, 6 a weak peasant (5 HP, no attack).
+    fn game(on: bool, class: HeroClass, start: &[u8]) -> Game {
+        let units = vec![
+            ck::warrior(1, 20, 5),
+            ck::mage(2, 10, MagicSchool::Elemental, MagicDirection::ToEnemy),
+            ck::shooter(3, 15),
+            ck::warrior(4, 10, 2),
+            ck::shooter(5, 8),
+            UnitDef { hits: 5, ..ck::unit(6, "peasant") },
+        ];
+        let base = ck::content(units, Vec::new());
+        let c = Arc::new(base.with_experimental(ExperimentalRules { arrange_new_units: on, ..Default::default() }));
+        let mut s = scenario(16, 12);
+        let troops: Vec<_> = start.iter().map(|&u| troop(u, 0, 1)).collect();
+        s.header.heroes[0] = hero(2, 2, 100, &troops);
+        Game::from_scenario(c, &s, class)
+    }
+
+    /// An event's joiners, the way the event engine adds them (events.rs, units_add).
+    fn join(g: &mut Game, units: &[u8]) {
+        let alone = g.hero_alone();
+        for &u in units {
+            g.add_unit(u, 0, None);
+        }
+        g.arrange_joined(alone);
+    }
+
+    fn rows(g: &Game) -> Vec<Row> {
+        g.squad.iter().map(|u| u.slot.row).collect()
+    }
+
+    #[test]
+    fn a_lone_mage_hero_steps_back_when_a_warrior_joins() {
+        let mut g = game(true, HeroClass::Archmage, &[]);
+        assert!(g.hero_alone());
+        join(&mut g, &[4]);
+        assert_eq!(rows(&g), vec![Row::Back, Row::Front]);
+    }
+
+    #[test]
+    fn shooters_joining_a_lone_warrior_hero_stand_behind_him() {
+        let mut g = game(true, HeroClass::Knight, &[]);
+        join(&mut g, &[3, 3]);
+        assert_eq!(rows(&g), vec![Row::Front, Row::Back, Row::Back]);
+    }
+
+    #[test]
+    fn units_already_in_the_army_never_move() {
+        let mut g = game(true, HeroClass::Archmage, &[5, 3]);
+        assert!(!g.hero_alone());
+        let before: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
+        join(&mut g, &[4]);
+        let after: Vec<Slot> = g.squad.iter().take(before.len()).map(|u| u.slot).collect();
+        assert_eq!(before, after);
+        assert_eq!(g.squad.last().unwrap().slot.row, Row::Front);
+    }
+
+    #[test]
+    fn a_weak_joiner_goes_to_the_reserve() {
+        let mut g = game(true, HeroClass::Knight, &[4, 4]);
+        join(&mut g, &[6]);
+        assert_eq!(g.squad.last().unwrap().slot.row, Row::Reserve);
+        // A strong one does not.
+        join(&mut g, &[4]);
+        assert_eq!(g.squad.last().unwrap().slot.row, Row::Front);
+    }
+
+    #[test]
+    fn a_hero_beside_a_corpse_is_not_alone() {
+        let mut g = game(true, HeroClass::Archmage, &[4]);
+        g.squad[1].hp = 0;
+        g.squad[1].died_at = Some(0);
+        assert!(!g.hero_alone());
+    }
+
+    #[test]
+    fn a_full_army_still_takes_the_joiner() {
+        let mut g = game(true, HeroClass::Knight, &[]);
+        while g.squad.len() < g.max_squad() {
+            let taken: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
+            let slot = g.content.formation.new_unit_slot(&taken).unwrap();
+            g.squad.push(Unit::new(&g.content, UnitId(4), slot));
+        }
+        join(&mut g, &[4]);
+        assert_eq!(g.squad.len(), g.max_squad());
+        let mut cells: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
+        cells.sort_by_key(|s| (s.row, s.col));
+        cells.dedup();
+        assert_eq!(cells.len(), g.squad.len(), "two units on one cell");
+    }
+
+    #[test]
+    fn off_the_joiners_take_the_originals_cells() {
+        for (class, start, joiners) in [
+            (HeroClass::Archmage, &[][..], &[4u8][..]),
+            (HeroClass::Knight, &[][..], &[3, 3][..]),
+            (HeroClass::Archmage, &[5, 3][..], &[4][..]),
+            (HeroClass::Knight, &[4, 4][..], &[6][..]),
+        ] {
+            let mut g = game(false, class, start);
+            let mut want = g.squad.clone();
+            for &u in joiners {
+                let taken: Vec<Slot> = want.iter().map(|u| u.slot).collect();
+                let slot = g.content.formation.new_unit_slot(&taken).unwrap();
+                want.push(Unit::new(&g.content, UnitId(u as u32), slot));
+            }
+            let hero = g.squad[0].slot;
+            join(&mut g, joiners);
+            assert_eq!(g.squad[0].slot, hero);
+            let got: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
+            let want: Vec<Slot> = want.iter().map(|u| u.slot).collect();
+            assert_eq!(got, want, "{class:?} {start:?} + {joiners:?}");
+        }
+    }
+}

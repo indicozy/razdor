@@ -1207,7 +1207,7 @@ mod experimental_rules_save_tests {
         assert!(!rules.is_razdor_preset_on());
         rules.razdor_preset();
         assert!(rules.is_razdor_preset_on());
-        assert_eq!(rules, ExperimentalRules { free_units: true, fast_ai: true, death_curse_counter: true, no_corpse_garrison: true, strict_initiative: true, keep_xp: true, inherited: 0, ..ExperimentalRules::before_the_rules_were_saved() });
+        assert_eq!(rules, ExperimentalRules { free_units: true, fast_ai: true, death_curse_counter: true, no_corpse_garrison: true, strict_initiative: true, keep_xp: true, arrange_new_units: true, inherited: 0, ..ExperimentalRules::before_the_rules_were_saved() });
         rules.set_razdor_preset(false);
         assert_eq!(rules, ExperimentalRules { free_units: true, ..Default::default() });
         assert!(!rules.is_razdor_preset_on());
@@ -1241,7 +1241,7 @@ mod experimental_rules_save_tests {
         let table: BTreeSet<String> = SWITCHES.iter().map(|s| s.key.to_string()).collect();
         assert_eq!(table.len(), SWITCHES.len(), "no switch is listed twice");
         assert_eq!(table, saved, "the table lists every switch the save writes, and only those");
-        assert_eq!(ExperimentalRules::switches(Group::Fixes).count(), 11);
+        assert_eq!(ExperimentalRules::switches(Group::Fixes).count(), 12);
         assert_eq!(ExperimentalRules::switches(Group::Cheats).count(), 7);
     }
 
