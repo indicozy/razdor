@@ -206,10 +206,10 @@ class RealSourceTests(unittest.TestCase):
     def test_the_feed_is_the_own_copy_of_the_update_feed(self):
         self.assertEqual(rb.feed_url_default(), FEED_URL)
 
-    def test_the_config_names_github_first_then_the_own_copy(self):
+    def test_the_config_names_the_own_copy_first_then_github(self):
         urls = rb.config_urls_default()
-        self.assertEqual(urls[0], "https://indicozy.github.io/razdor/config.json")
-        self.assertEqual(urls[1], "https://razdor.indicozy.dev/hub/pages/razdor/config.json")
+        self.assertEqual(urls[0], "https://razdor.indicozy.dev/hub/pages/razdor/config.json")
+        self.assertEqual(urls[1], "https://indicozy.github.io/razdor/config.json")
         self.assertEqual(len(urls), 2)
 
     def test_the_repo_config_is_readable(self):

@@ -80,6 +80,26 @@ The `--from` list comes from `from_list.py --args` (see below).
   run is separate), and a player's real install (its saves, its Hub, the phone's install dialog). The
   conversion's screens are the harness's own screenshots on a private display, not a player's.
 
+### Parallel runs and the state cache
+
+- `--jobs N` (default 1) runs one child process per `--from`, at most N at a time. Each child gets its own
+  folder under `<scratch>/jobs/<from>` and writes its rows to a file; the parent merges them in the order
+  of the `--from` list, so the table reads the same as a serial run. A child that exits without its rows
+  file gives an ERROR row with the end of its stderr. The release skill uses `--jobs 5`.
+- `--state-cache DIR` (default: `$RAZDOR_CARRY_CACHE`) keeps the old release's run, so the next check
+  with the same inputs starts from its saved state and does not play the old program again. The cache
+  holds `<tag>-<key16>.tar` (the old run's folders) and `<tag>-<key16>.json` (its digests, rows and logs).
+  The work folder `work/<tag>/carry` is rebuilt for each run and removed when the check passes.
+- The key is a SHA-256 of the old program's digest, the install's files, the test mod's files (when
+  there is one), the scene, the timings, the answers, the mod id and the cache format. Any change in
+  them gives a new key, and a run with a new key plays the old program again.
+- Only the newest snapshot of a tag is kept: a save deletes the other files of that tag.
+- A broken snapshot (a bad tar or JSON, a key or digest that does not match) is deleted, an INFO row
+  says so, and the old program runs. A failed save leaves no partial files and adds an INFO row too.
+- Known limit: the display number for the private Xvfb is picked from the lock files when the child
+  starts it. Children that start at the same moment can pick the same number; it is rare, because each
+  child first downloads its programs. If a clash makes a child fail, rerun that `--from` alone.
+
 ## from_list.py: the `--from` list
 
     python3 -I tools/release/from_list.py --args                # before the tag: the newest published release and the rest

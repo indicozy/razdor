@@ -79,8 +79,8 @@ without an Android or iOS file gets no offer on that system.
    older releases in use (the `--from` list): `python3 -I tools/release/from_list.py --args` prints it (the
    previous release; the oldest release of each minor line that still had player downloads in the last 30 days,
    from the stats CSV; and v1.5.0 and v1.4.1 whenever they exist; its reasons go to stderr and stay private).
-   Then `$(ai-resources prefix) python3 -I tools/release/update_check.py <that list> --new-bin target/release/razdor`
-   (`RAZDOR_DT_DIR` and `RAZDOR_COMMUNITY_DIR` from `.env`/`CLAUDE.local.md`; about 6 minutes per `--from`, so
+   Then `$(ai-resources prefix) python3 -I tools/release/update_check.py <that list> --jobs 5 --state-cache "$RAZDOR_CARRY_CACHE" --new-bin target/release/razdor`
+   (`RAZDOR_DT_DIR` and `RAZDOR_COMMUNITY_DIR` from `.env`/`CLAUDE.local.md`, `RAZDOR_CARRY_CACHE` (the state cache folder) from `CLAUDE.local.md`; about 6 minutes per `--from`, so
    for ten or more versions it runs past an hour: start it in the background with a done-file and poll it in the
    foreground). Exit 0 goes on. Exit 1 = a
    carry-over row failed (a lost save, a mod that does not load, a changed file, a crash, a conversion that breaks
@@ -135,11 +135,11 @@ without an Android or iOS file gets no offer on that system.
    After that GitVerse is no longer updated (owner, 2026-11-30). A failure is reported to the owner and never holds the release.
 6b. Update check (the owner's decision, 2026-11-15): after 6a (the GitHub Pages feed is read first from 1.5.x on, the owner's decision 2026-11-22),
    once the pipeline is green and the release is published,
-   `$(ai-resources prefix) python3 -I tools/release/update_check.py <the list> --to vX.Y.Z` (the list is
+   `$(ai-resources prefix) python3 -I tools/release/update_check.py <the list> --jobs 5 --state-cache "$RAZDOR_CARRY_CACHE" --to vX.Y.Z` (the list is
    `python3 -I tools/release/from_list.py --to vX.Y.Z --args`: the previous release and the older ones still in use,
    one `--from` each; the desktop part runs for each; the core pinning prefix from `CLAUDE.local.md`; see
    `tools/release/README.md` for the scratch folder and the Android SDK). The same run then checks the data carry-over from vPREV with the published Linux binary
-   (`--from` and `--to` together do both; the README has the rows). Exit 0 goes on; exit 1 = the previous release
+   (`--from` and `--to` together do both; the README has the rows). The state cache folder (`$RAZDOR_CARRY_CACHE`) is named in `CLAUDE.local.md`. Exit 0 goes on; exit 1 = the previous release
    does not update to this one (or the APK cannot install over it), or its data does not carry over: tell the
    owner at once with the summary; exit 2 = network/tool error (or a refused `--to`, which is not the newest
    release): rerun, report if it persists. Put its result in the step-8 report.
