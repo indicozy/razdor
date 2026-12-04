@@ -411,6 +411,12 @@ pub trait EventWorld {
     fn add_mana(&mut self, mana: i64);
     /// `named` 0 = an ordinary unit; `from_army` is the army it is taken from.
     fn add_unit(&mut self, unit: u8, named: u8, from_army: Option<ArmyId>);
+    /// Whether the player's squad is the hero alone, read before a joining event adds units.
+    fn hero_alone(&self) -> bool {
+        false
+    }
+    /// Called after an event's units joined; `alone` is [`EventWorld::hero_alone`] read before.
+    fn arrange_joined(&mut self, _alone: bool) {}
     /// Unit `index` of the player's army leaves it, for `to_army` if given; `lead`: the
     /// removal's slot names a character, so the unit becomes that army's leader.
     fn remove_unit(&mut self, index: usize, lead: bool, to_army: Option<ArmyId>);
@@ -1581,11 +1587,13 @@ impl EventEngine {
             }
         }
         let from = (r.units_from_army != 0).then_some(r.units_from_army);
+        let alone = w.hero_alone();
         for (i, u) in r.units_add.iter().enumerate() {
             if *u != 0 {
                 w.add_unit(*u, r.units_add_named[i], from);
             }
         }
+        w.arrange_joined(alone);
         // A source army left empty is deactivated (0x496900), which ends a meeting with it.
         if let Some(a) = from {
             if self.meeting == Some(a) && w.army_inactive(a) {

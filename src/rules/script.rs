@@ -10,9 +10,10 @@
 //! Choices where the sources are silent are marked *(guess)* and listed in mechanics.md §8.1.
 
 use super::content::{HeroClass, ItemId, UnitId, WageKind};
+use super::formation::{Row, Slot};
 use super::events::{find_unit, ArmyId, EventEngine, EventId, EventOutcome, EventWorld, Holder, Place, UnitRecord};
 use super::units::{SpellSlot, SPELL_SLOTS};
-use super::game::{troop_unit, unit_into_troop, Event, Foe, Game};
+use super::game::{arranged, troop_unit, unit_into_troop, Event, Foe, Game};
 use super::town::ServiceError;
 use super::units::Unit;
 use super::ai::troop_max_hp;
@@ -700,6 +701,15 @@ impl EventWorld for Game {
                 }
             }
         }
+        // Razdor's «Расстановка новых юнитов» (experimental, off by default): the joiner takes
+        // a cell by its strength and role and no unit moves. Razdor's deviation from the
+        // original, which puts every joiner on the first free cell (0x495ce0; auto-arrange
+        // 483b3c). Off, the cell above stands.
+        if self.experimental.arrange_new_units {
+            if let Some(s) = self.arranged_join_slot(&u, &taken) {
+                u.slot = s;
+            }
+        }
         self.squad.push(u);
         // «Автоматическая прокачка» (Razdor's): a unit that joins with an open promotion (taken
         // from an army at a level above 1) takes it at once.
@@ -709,6 +719,35 @@ impl EventWorld for Game {
             self.deactivate_army(a);
         }
     }
+
+    /// Whether the squad is the hero alone (squad[0]); read before a joining event adds units.
+    fn hero_alone(&self) -> bool {
+        !self.squad.is_empty() && self.squad.iter().skip(1).all(|u| !u.alive())
+    }
+
+    /// Razdor's `arrange_new_units` after a lone hero's event joins: auto-arrange the whole
+    /// living squad (as at load, 483b3c), then each weak unit but the hero goes to a free
+    /// reserve cell. Off, or no joiner (the squad is still the hero alone): nothing moves.
+    fn arrange_joined(&mut self, alone: bool) {
+        if !alone || self.squad.len() < 2 || !self.experimental.arrange_new_units {
+            return;
+        }
+        let player: Vec<(usize, &Unit)> = self.squad.iter().enumerate().filter(|(_, u)| u.alive()).collect();
+        for (i, s) in arranged(&self.content, &player, 0) {
+            self.squad[i].slot = s;
+        }
+        let strengths: Vec<i64> = self.squad.iter().filter(|u| u.alive()).map(|u| self.strength_of(u)).collect();
+        for k in 1..self.squad.len() {
+            if !self.squad[k].alive() || !is_weak(self.strength_of(&self.squad[k]), &strengths) {
+                continue;
+            }
+            let taken: Vec<Slot> = self.squad.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, u)| u.slot).collect();
+            if let Some(slot) = self.content.formation.free_in_row(&taken, Row::Reserve) {
+                self.squad[k].slot = slot;
+            }
+        }
+    }
+
 
     /// The unit leaves the army. The original's removal (0x496310) deletes the unit's record
     /// (the records below it shift up over it, 0x1db bytes each, worn items at +0xcd), and the
@@ -1514,6 +1553,47 @@ impl Game {
             Holder::Player => None,
         }
     }
+}
+
+impl Game {
+    /// The unit's strength for the placement: its tactical strength with no building defence.
+    fn strength_of(&self, u: &Unit) -> i64 {
+        super::experience::tactical(&self.content, u.def, &u.stats(&self.content), 0) as i64
+    }
+
+    /// Where a joining unit goes under `arrange_new_units`, or None (the caller keeps the
+    /// original's cell). It never moves an existing unit. A weak unit (strength under half
+    /// the median of the living squad, itself included) takes a reserve cell first; then a
+    /// warrior takes the front, else the back, and each falls back to the reserve, then the
+    /// other fighting row.
+    fn arranged_join_slot(&self, u: &Unit, taken: &[Slot]) -> Option<Slot> {
+        let stats = u.stats(&self.content);
+        let s = self.strength_of(u);
+        let mut strengths: Vec<i64> = self.squad.iter().filter(|x| x.alive()).map(|x| self.strength_of(x)).collect();
+        strengths.push(s);
+        let mut order = Vec::with_capacity(4);
+        if is_weak(s, &strengths) {
+            order.push(Row::Reserve);
+        }
+        if super::battle::is_warrior(&stats) {
+            order.extend([Row::Front, Row::Reserve, Row::Back]);
+        } else {
+            order.extend([Row::Back, Row::Reserve, Row::Front]);
+        }
+        order.into_iter().find_map(|row| self.content.formation.free_in_row(taken, row))
+    }
+}
+
+/// True when `s` is under half the median of `strengths` (the mean of the two middle values
+/// of an even count), in whole numbers: `4 * s < low + high` of the sorted middle pair.
+fn is_weak(s: i64, strengths: &[i64]) -> bool {
+    let mut v = strengths.to_vec();
+    v.sort_unstable();
+    let n = v.len();
+    if n == 0 {
+        return false;
+    }
+    4 * s < v[(n - 1) / 2] + v[n / 2]
 }
 
 #[cfg(test)]

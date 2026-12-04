@@ -3579,7 +3579,7 @@ pub(crate) fn archetype_of(hero: HeroClass) -> u8 {
 
 /// The cells the original's auto-arrange (483b3c) gives `side`, by their indices: the side
 /// put through a battle and back (0x49855c, 0x4988c0).
-fn arranged(content: &Arc<Content>, side: &[(usize, &Unit)], defence: i32) -> Vec<(usize, Slot)> {
+pub(crate) fn arranged(content: &Arc<Content>, side: &[(usize, &Unit)], defence: i32) -> Vec<(usize, Slot)> {
     if side.is_empty() {
         return Vec::new();
     }
