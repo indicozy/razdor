@@ -43,6 +43,7 @@ no Mac here).
 """
 
 import argparse
+import concurrent.futures
 import ctypes
 import hashlib
 import json
@@ -53,6 +54,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -84,6 +86,7 @@ CARRY_NEW_ANSWERS = (6,)  # a new run: Enter answers «Continue the game?» (sec
 CARRY_SCENE = "scenarios:Другой берег"  # the scenario list with a Community Update map picked (the old run)
 CARRY_MOD_ID = "carry-test"  # the test Hub mod's id
 CARRY_SHOTS = 15  # screenshots of a start, one every 2 s from its first frame
+CARRY_CACHE_FORMAT = 1  # layout of the state cache (carry_cache_key changes with it too)
 ERROR_WORDS = ("panicked", "error", "failed", "cannot", "could not", "does not build", "lacks")
 LZ4_MAGIC = b"\x04\x22\x4d\x18"
 PICTURE_SUFFIXES = (".ugs", ".lit")
@@ -799,7 +802,110 @@ def compare_rows(label, before, after, saves_before, saves_after):
     return rows
 
 
-def check_carry(frm, rel_from, new_bin, new_label, new_version, base, shots, dt_dir, mod_src, rows, logs):
+def tree_digest(tree):
+    """SHA-256 of a logical_tree() result, so a key changes when any file of the tree does."""
+    blob = json.dumps({k: list(v) for k, v in sorted(tree.items())}, sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def carry_cache_key(tag, exp_old, dt_dir, mod_src):
+    """The state cache key of one old release's run: a saved state is reused only while every input it
+    was made from is unchanged (the old program's digest, the install's and the test mod's files, the
+    scene, the timings, the answers, the mod id, the cache format)."""
+    data = {
+        "format": CARRY_CACHE_FORMAT,
+        "tag": tag,
+        "exp_old": exp_old,
+        "dt": tree_digest(logical_tree(Path(dt_dir))),
+        "mod": tree_digest(logical_tree(Path(mod_src))) if mod_src is not None else None,
+        "scene": CARRY_SCENE,
+        "old_seconds": CARRY_OLD_SECONDS,
+        "mod_seconds": CARRY_MOD_SECONDS,
+        "old_answers": list(CARRY_OLD_ANSWERS),
+        "new_answers": list(CARRY_NEW_ANSWERS),
+        "mod_id": CARRY_MOD_ID,
+    }
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def carry_cache_names(tag, key):
+    stem = f"{tag}-{key[:16]}"
+    return f"{stem}.tar", f"{stem}.json"
+
+
+def save_carry_state(cache_dir, tag, key, base, exp_old, old_text, before, new_rows, new_logs, rows):
+    """Keeps the old run's state (the folders under `base`, their digests, its rows and logs) so a later
+    run with the same key starts from it. Only the newest snapshot of a tag is kept. A failed save
+    leaves no partial files and adds an INFO row."""
+    tar_name, json_name = carry_cache_names(tag, key)
+    cache = Path(cache_dir)
+    tar_path, json_path = cache / tar_name, cache / json_name
+    part_tar, part_json = cache / (tar_name + ".part"), cache / (json_name + ".part")
+    skip = f"{base.name}/xvfb.log"  # the display server's log: not part of the state
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(part_tar, "w") as tar:
+            tar.add(base, arcname=base.name, filter=lambda ti: None if ti.name == skip else ti)
+        os.replace(part_tar, tar_path)
+        state = {
+            "format": CARRY_CACHE_FORMAT,
+            "tag": tag,
+            "key": key,
+            "exp_old": exp_old,
+            "old_text": old_text,
+            "before": {part: {rel: list(v) for rel, v in tree.items()} for part, tree in before.items()},
+            "rows": [list(r) for r in new_rows],
+            "logs": [[label, Path(p).relative_to(base).as_posix()] for label, p in new_logs],
+        }
+        part_json.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(part_json, json_path)
+        for old in cache.glob(f"{tag}-*"):
+            if old.name not in (tar_name, json_name) and old.is_file():
+                old.unlink()
+    except (OSError, ValueError, tarfile.TarError) as e:
+        for p in (part_tar, tar_path, part_json, json_path):
+            p.unlink(missing_ok=True)
+        rows.append((f"{tag} carry: state cache", INFO, f"not saved ({e})"))
+
+
+def restore_carry_state(cache_dir, tag, key, base, exp_old, rows, logs):
+    """The saved state of save_carry_state when its key matches: the folders are unpacked under `base`
+    and the old run is not repeated. Returns (old_text, before), or None when there is no usable state
+    (a broken one is deleted and an INFO row says so)."""
+    tar_name, json_name = carry_cache_names(tag, key)
+    cache = Path(cache_dir)
+    tar_path, json_path = cache / tar_name, cache / json_name
+    if not (tar_path.is_file() and json_path.is_file()):
+        return None
+    try:
+        state = json.loads(json_path.read_text(encoding="utf-8"))
+        if state.get("format") != CARRY_CACHE_FORMAT or state.get("key") != key:
+            raise ValueError("the format or the key differs")
+        shutil.rmtree(base, ignore_errors=True)
+        base.parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tar_path) as tar:
+            tar.extractall(base.parent, filter="data")
+        if sha256(base / "app" / "razdor") != exp_old:
+            raise ValueError("the saved program does not match its SHA256SUMS line")
+        before = {part: {rel: tuple(v) for rel, v in tree.items()} for part, tree in state["before"].items()}
+        new_rows = []
+        for label, status, detail in state["rows"]:
+            if label.endswith(": the old run makes its data"):
+                detail += f" (from the state cache {tar_name})"
+            new_rows.append((label, status, detail))
+        new_logs = [(label, base / rel) for label, rel in state["logs"]]
+        old_text = state["old_text"]
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as e:
+        for p in (tar_path, json_path):
+            p.unlink(missing_ok=True)
+        rows.append((f"{tag} carry: state cache", INFO, f"{tar_name} is broken ({e}): deleted, the old program runs"))
+        return None
+    rows.extend(new_rows)
+    logs.extend(new_logs)
+    return old_text, before
+
+
+def check_carry(frm, rel_from, new_bin, new_label, new_version, base, shots, dt_dir, mod_src, rows, logs, cache_dir=None):
     """The data carry-over check for one old release:
 
     1. The old release's real Linux program, updates off, runs on fresh folders: its own game folder
@@ -818,33 +924,38 @@ def check_carry(frm, rel_from, new_bin, new_label, new_version, base, shots, dt_
     if dt_dir is None or not Path(dt_dir).is_dir():
         raise ToolError("RAZDOR_DT_DIR is not set or not a folder: the carry-over check copies the install")
     label = f"{vtag(frm)} carry"
-    reset(base)
     app = base / "app"
-    app.mkdir()
     prog = app / "razdor"
+    game = app / "DiscordTimes"  # the unpack folder next to the program (platform::unpack_dir)
+    data = base / "xdg" / "data"
+    hub = data / "razdor" / "hub"  # platform::app_dir()/hub
+    saves = base / "saves"
     sums_old = sums_of(rel_from)
     old_name = linux_name(sums_old, vnum(frm)) or f"razdor-{vnum(frm)}-linux"
     exp_old = sums_old.get(old_name)
     if exp_old is None:
         raise CheckFail(f"{vtag(frm)} SHA256SUMS has no {old_name}")
-    download(asset_url(rel_from, old_name), prog)
-    prog.chmod(0o755)
-    if sha256(prog) != exp_old:
-        raise CheckFail(f"{old_name} does not match its SHA256SUMS line")
-
-    game = app / "DiscordTimes"  # the unpack folder next to the program (platform::unpack_dir)
-    shutil.copytree(dt_dir, game, symlinks=False)
-    data = base / "xdg" / "data"
-    hub = data / "razdor" / "hub"  # platform::app_dir()/hub
-    saves = base / "saves"
-    for d in (base / "home", base / "run", base / "downloads", base / "xdg" / "config",
-              base / "xdg" / "cache", base / "xdg" / "state", saves):
-        d.mkdir(parents=True, exist_ok=True)
-    (base / "run").chmod(0o700)
-    (saves / "audio.json").write_text(json.dumps({"updates": "off"}), encoding="utf-8")
-    # no sound device in the sandbox: ALSA's null device (the game's audio thread panics without one)
-    (base / "asound.conf").write_text("pcm.!default {\n  type null\n}\nctl.!default {\n  type null\n}\n",
-                                      encoding="utf-8")
+    key = None
+    restored = None
+    if cache_dir:
+        key = carry_cache_key(vtag(frm), exp_old, dt_dir, mod_src)
+        restored = restore_carry_state(cache_dir, vtag(frm), key, base, exp_old, rows, logs)
+    if restored is None:
+        reset(base)
+        app.mkdir()
+        download(asset_url(rel_from, old_name), prog)
+        prog.chmod(0o755)
+        if sha256(prog) != exp_old:
+            raise CheckFail(f"{old_name} does not match its SHA256SUMS line")
+        shutil.copytree(dt_dir, game, symlinks=False)
+        for d in (base / "home", base / "run", base / "downloads", base / "xdg" / "config",
+                  base / "xdg" / "cache", base / "xdg" / "state", saves):
+            d.mkdir(parents=True, exist_ok=True)
+        (base / "run").chmod(0o700)
+        (saves / "audio.json").write_text(json.dumps({"updates": "off"}), encoding="utf-8")
+        # no sound device in the sandbox: ALSA's null device (the game's audio thread panics without one)
+        (base / "asound.conf").write_text("pcm.!default {\n  type null\n}\nctl.!default {\n  type null\n}\n",
+                                          encoding="utf-8")
 
     xvfb, display = start_xvfb(base / "xvfb.log")
     procs = [xvfb]
@@ -852,59 +963,67 @@ def check_carry(frm, rel_from, new_bin, new_label, new_version, base, shots, dt_
     try:
         keys = Keys(display)
 
-        # 1. the old program: the base game started from the scenario list and played (its session
-        #    slot is the save, its picture cache fills), then stopped
-        log_old = base / "old.log"
-        env_old = carry_env(display, base, log_old)
-        env_old["RAZDOR_SCENE"] = CARRY_SCENE
-        proc = start_game(prog, env_old, log_old)
-        procs.append(proc)
-        watch(proc, log_old, CARRY_OLD_SECONDS, keys, display, None, "old", game, CARRY_OLD_ANSWERS)
-        stop(proc)
-        old_text = read_text(log_old)
-        logs.append((f"{vtag(frm)} old run", log_old))
-        if "install loaded" not in old_text:
-            raise ToolError(f"{vtag(frm)} did not load its install (log {log_old}); its data was not made")
-        if "panicked" in old_text:
-            raise ToolError(f"{vtag(frm)} panicked on its own data (log {log_old})")
-        old_cache = cache_folders(data)
-        old_entries = sum(n for n, _ in old_cache.values())
-        session = sorted(p.name for p in saves.rglob("session*") if p.is_file())
-        if not session or old_entries == 0:
-            raise ToolError(f"{vtag(frm)} wrote no session or no picture cache (log {log_old})")
+        if restored is None:
+            n_rows, n_logs = len(rows), len(logs)
+            # 1. the old program: the base game started from the scenario list and played (its session
+            #    slot is the save, its picture cache fills), then stopped
+            log_old = base / "old.log"
+            env_old = carry_env(display, base, log_old)
+            env_old["RAZDOR_SCENE"] = CARRY_SCENE
+            proc = start_game(prog, env_old, log_old)
+            procs.append(proc)
+            watch(proc, log_old, CARRY_OLD_SECONDS, keys, display, None, "old", game, CARRY_OLD_ANSWERS)
+            stop(proc)
+            old_text = read_text(log_old)
+            logs.append((f"{vtag(frm)} old run", log_old))
+            if "install loaded" not in old_text:
+                raise ToolError(f"{vtag(frm)} did not load its install (log {log_old}); its data was not made")
+            if "panicked" in old_text:
+                raise ToolError(f"{vtag(frm)} panicked on its own data (log {log_old})")
+            old_cache = cache_folders(data)
+            old_entries = sum(n for n, _ in old_cache.values())
+            session = sorted(p.name for p in saves.rglob("session*") if p.is_file())
+            if not session or old_entries == 0:
+                raise ToolError(f"{vtag(frm)} wrote no session or no picture cache (log {log_old})")
 
-        # 1b. a Hub mod laid out as the release writes it, made active; the old program continues the
-        #     same session with it (the scenario list shows only the mod's maps while a mod is active)
-        if mod_src is not None:
-            build_mod(hub, Path(mod_src), game, rows)
+            # 1b. a Hub mod laid out as the release writes it, made active; the old program continues the
+            #     same session with it (the scenario list shows only the mod's maps while a mod is active)
+            if mod_src is not None:
+                build_mod(hub, Path(mod_src), game, rows)
+            else:
+                rows.append((label + ": test Hub mod", INFO, "no mod source (RAZDOR_COMMUNITY_DIR unset): not checked"))
+            log_old2 = base / "old2.log"
+            env_old2 = carry_env(display, base, log_old2)
+            proc = start_game(prog, env_old2, log_old2)
+            procs.append(proc)
+            watch(proc, log_old2, CARRY_MOD_SECONDS, keys, display, None, "old2", game, CARRY_NEW_ANSWERS)
+            stop(proc)
+            old2_text = read_text(log_old2)
+            logs.append((f"{vtag(frm)} old run with the mod", log_old2))
+            old_text += old2_text
+            if "install loaded" not in old2_text or "panicked" in old2_text:
+                raise ToolError(f"{vtag(frm)} with its mod: no install load, or a panic (log {log_old2})")
+            mod_built = (hub / "mods" / CARRY_MOD_ID / "game").is_dir() if mod_src is not None else True
+            mod_refused = "does not build" in old2_text
+            made = mod_built and not mod_refused and bool(sorted(p.name for p in saves.rglob("session*") if p.is_file()))
+            rows.append((f"{label}: the old run makes its data", PASS if made else ERROR,
+                         f"{vtag(frm)} loaded its install (unmarked folder); session {session}; picture cache "
+                         f"{old_entries} entries in {sorted(old_cache)}; with the mod: folder built {mod_built}, "
+                         f"refused {mod_refused}"))
+            if not made:
+                raise ToolError(f"{vtag(frm)} with its mod: no mod folder or a refused mod (log {log_old2})")
+
+            before = {
+                "game": logical_tree(game, skip=(".razdor-owned",)),
+                "mod": logical_tree(hub / "mods" / CARRY_MOD_ID / "files"),
+                "saves": logical_tree(saves),
+            }
+
+            if cache_dir is not None:
+                save_carry_state(cache_dir, vtag(frm), key, base, exp_old, old_text, before,
+                                 rows[n_rows:], logs[n_logs:], rows)
         else:
-            rows.append((label + ": test Hub mod", INFO, "no mod source (RAZDOR_COMMUNITY_DIR unset): not checked"))
-        log_old2 = base / "old2.log"
-        env_old2 = carry_env(display, base, log_old2)
-        proc = start_game(prog, env_old2, log_old2)
-        procs.append(proc)
-        watch(proc, log_old2, CARRY_MOD_SECONDS, keys, display, None, "old2", game, CARRY_NEW_ANSWERS)
-        stop(proc)
-        old2_text = read_text(log_old2)
-        logs.append((f"{vtag(frm)} old run with the mod", log_old2))
-        old_text += old2_text
-        if "install loaded" not in old2_text or "panicked" in old2_text:
-            raise ToolError(f"{vtag(frm)} with its mod: no install load, or a panic (log {log_old2})")
-        mod_built = (hub / "mods" / CARRY_MOD_ID / "game").is_dir() if mod_src is not None else True
-        mod_refused = "does not build" in old2_text
-        made = mod_built and not mod_refused and bool(sorted(p.name for p in saves.rglob("session*") if p.is_file()))
-        rows.append((f"{label}: the old run makes its data", PASS if made else ERROR,
-                     f"{vtag(frm)} loaded its install (unmarked folder); session {session}; picture cache "
-                     f"{old_entries} entries in {sorted(old_cache)}; with the mod: folder built {mod_built}, "
-                     f"refused {mod_refused}"))
-        if not made:
-            raise ToolError(f"{vtag(frm)} with its mod: no mod folder or a refused mod (log {log_old2})")
-
-        before = {
-            "game": logical_tree(game, skip=(".razdor-owned",)),
-            "mod": logical_tree(hub / "mods" / CARRY_MOD_ID / "files"),
-            "saves": logical_tree(saves),
-        }
+            old_text, before = restored
 
         # 2. the new program replaces the old one in the same folders
         if new_bin is not None:
@@ -1039,14 +1158,20 @@ def check_carry(frm, rel_from, new_bin, new_label, new_version, base, shots, dt_
             stop(p)
 
 
-def carry_over(frm, rel_from, new_bin, new_label, new_version, scratch_sub, dt_dir, mod_src, rows, logs):
+def carry_over(frm, rel_from, new_bin, new_label, new_version, scratch_sub, dt_dir, mod_src, rows, logs,
+               cache_dir=None, shots_root=None):
     """Runs check_carry for one --from; a failure is a row (FAIL: the data does not carry over; ERROR:
-    the check could not run). The screenshots are kept in the scratch root's `shots/<from>`."""
-    shots = scratch_sub.parent / "shots" / vtag(frm)
+    the check could not run). The screenshots are kept in `shots_root` (default: the scratch root's
+    `shots`) under `<from>`. With a state cache, the folders live in a stable base under the cache
+    (`work/<from>/carry`) so a saved state can be restored; the base is removed after a pass."""
+    shots = (Path(shots_root) if shots_root else scratch_sub.parent / "shots") / vtag(frm)
     shots.mkdir(parents=True, exist_ok=True)
+    base = Path(cache_dir).absolute() / "work" / vtag(frm) / "carry" if cache_dir else scratch_sub / "carry"
     try:
-        check_carry(frm, rel_from, new_bin, new_label, new_version, scratch_sub / "carry", shots,
-                    dt_dir, mod_src, rows, logs)
+        check_carry(frm, rel_from, new_bin, new_label, new_version, base, shots,
+                    dt_dir, mod_src, rows, logs, cache_dir)
+        if cache_dir:
+            shutil.rmtree(base, ignore_errors=True)
     except CheckFail as e:
         rows.append((f"{vtag(frm)} carry", FAIL, str(e)))
     except ToolError as e:
