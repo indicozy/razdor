@@ -194,7 +194,11 @@ fn world(fake: &Fake) {
 /// A site copy as the Pages workflow packs it: a gzip tar with the front pages, `front` as the home page.
 fn site_archive(front: &str) -> Vec<u8> {
     let mut b = tar::Builder::new(Vec::new());
-    for (name, body) in [("index.html", front.as_bytes()), ("wiki/index.html", b"wiki".as_slice())] {
+    for (name, body) in [
+        ("index.html", front.as_bytes()),
+        ("wiki/index.html", b"wiki".as_slice()),
+        ("site-kind.txt", b"astro\n".as_slice()),
+    ] {
         let mut h = tar::Header::new_gnu();
         h.set_size(body.len() as u64);
         h.set_mode(0o644);
@@ -670,6 +674,31 @@ fn a_new_site_keeps_the_previous_copy_and_prunes_the_one_before() {
     let mut last = vec![two, three];
     last.sort();
     assert_eq!(version_names(&cfg), last, "the copy before the previous one is gone");
+}
+
+#[test]
+fn an_old_html_site_archive_is_refused_and_the_live_copy_stays() {
+    let (_base, cfg) = setup("site-html");
+    let fake = Fake::default();
+    world(&fake);
+    run(&cfg, &fake, now()).unwrap();
+    let live = status_of(&cfg)["site"].as_str().unwrap().to_string();
+    // The old HTML site (no site-kind.txt): it belongs on GitHub Pages, so it is refused here.
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, body) in [("index.html", b"<html>hand made</html>".as_slice()), ("style.css", b"a{}"), ("wiki/index.html", b"wiki")] {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        b.append_data(&mut h, name, body).unwrap();
+    }
+    let tar_bytes = b.into_inner().unwrap();
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut enc, &tar_bytes).unwrap();
+    publish_site(&fake, &enc.finish().unwrap());
+    let out = run(&cfg, &fake, now()).unwrap();
+    assert!(out.errors.iter().any(|e| e.contains("not the Astro site")), "{:?}", out.errors);
+    assert_eq!(fs::read(cfg.site_dir.join("current/index.html")).unwrap(), b"home");
+    assert_eq!(status_of(&cfg)["site"].as_str(), Some(live.as_str()));
 }
 
 #[test]

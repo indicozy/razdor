@@ -1,9 +1,13 @@
-# Deploys GitHub Pages (https://indicozy.github.io/razdor/) and the player wiki (wiki/, Starlight) under wiki/.
-# Pages serves the OLD hand-made site (the gh-pages branch, checked out as old-site/) with a notice bar at the
-# top of each page saying the site moved to https://razdor.indicozy.dev (tools/site/moved_banner.py). The new
-# site (site/, Astro) is not on Pages: the owner's server gets it at https://razdor.indicozy.dev/ (job root-copy).
-# The app reads config.json from the Pages root: it must stay.
-# Pages' source is "GitHub Actions".
+# Two websites, one rule (the owner's decision, 2026-11-30). Checked by tools/site/site_target.py in this workflow
+# and, on the owner's server, by razdor-mirror's site check (server/src/mirror/site.rs):
+# - the Astro site (site/, built with site/public/site-kind.txt = "astro") goes ONLY to the owner's VPS at
+#   https://razdor.indicozy.dev/ (job root-copy): packed as site.tar.gz, the one asset of the pre-release site-latest
+#   (docs/specs/own-mirror-2026-11-24.md);
+# - the old hand-made HTML site (branch gh-pages) goes ONLY to GitHub Pages at https://indicozy.github.io/razdor/
+#   (job build), with the player wiki (wiki/, Starlight) under wiki/, and a notice bar at the top of each old
+#   page saying the site moved to https://razdor.indicozy.dev (tools/site/moved_banner.py).
+# Never the other way round: the Pages job never builds Astro, the VPS copy never gets the HTML site.
+# Pages' source is "GitHub Actions". The app reads config.json from the Pages root: it must stay.
 name: Pages
 
 on:
@@ -31,6 +35,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # GitHub Pages: the old hand-made HTML site (branch gh-pages) with the wiki under wiki/. No Astro here.
   build:
     runs-on: ubuntu-22.04
     steps:
@@ -39,15 +44,13 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: gh-pages
-          path: old-site
+          path: oldsite
 
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            site/package-lock.json
-            wiki/package-lock.json
+          cache-dependency-path: wiki/package-lock.json
 
       - name: Build the wiki
         working-directory: wiki
@@ -55,11 +58,9 @@ jobs:
           RAZDOR_WIKI_BASE: /razdor/wiki
         run: npm ci && npm run build
 
-      - name: Assemble the Pages site
+      - name: Assemble the Pages site (the old HTML site from gh-pages, the wiki under wiki/)
         run: |
-          mkdir -p out
-          cp -r old-site/. out/
-          rm -rf out/.git out/.github
+          rsync -a --delete --exclude .git --exclude .github oldsite/ out/
           rm -rf out/wiki && mkdir -p out/wiki
           cp -r wiki/dist/. out/wiki/
           # The remote config the app reads (https://indicozy.github.io/razdor/config.json). Source:
@@ -67,6 +68,9 @@ jobs:
           cp data/remote/config.json out/config.json
           touch out/.nojekyll
           python3 -I tools/site/moved_banner.py out
+          python3 -I tools/site/canonical.py out
+          # Refuses the Astro site here (site-kind.txt, _astro, an Astro generator tag): it goes to the VPS only.
+          python3 -I tools/site/site_target.py pages out
 
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -128,6 +132,10 @@ jobs:
 
       - name: Make the root copy
         run: python3 -I tools/site/root_copy.py assembled root-site
+
+      # Only the Astro site goes to the VPS (site-kind.txt = "astro" from site/public); the HTML site never does.
+      - name: Check that the root copy is the Astro site
+        run: python3 -I tools/site/site_target.py vps root-site
 
       - name: Pack it
         run: tar -C root-site -czf site.tar.gz .

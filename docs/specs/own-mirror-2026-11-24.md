@@ -215,6 +215,11 @@ one rename. The copy before the live one is kept (`site_previous` in `status.jso
 `site_dir/current` (`server/deploy/nginx.conf`). A failed step is an error of the run and leaves the live copy as it was.
 No `site-latest` release yet is not an error (the first deploy).
 
+The rule (the owner's decision, 2026-11-30): only the Astro site goes to the VPS. The archive must carry `site-kind.txt`
+with `astro` (written from `site/public/`); an archive without it, such as the old HTML site from `gh-pages`, is refused
+by `check` in `site.rs`, and the same check runs in `pages.yml` (`tools/site/site_target.py`). A refused archive keeps
+the live copy: `current` is not moved and the older copies are kept.
+
 Caching: the wiki's hashed `_astro/` files a year, HTML and the other small text files revalidated, the rest a day.
 No access log (the privacy page).
 

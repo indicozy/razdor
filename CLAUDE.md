@@ -117,6 +117,7 @@ mobile support; there is no roadmap and nothing else is started unless the owner
   chimneys and flags (numbers keyed by the pixel hash, made offline by `tools/depth/detect_points.py`),
   may be committed; never the sprites, depth maps or previews.
 - The repo is public: every push is published at once.
+- Website targets (the owner's decision, 2026-11-30): the Astro site (`site/`) is deployed only to the VPS (razdor.indicozy.dev, via site-latest); the old HTML site (`gh-pages`) only to GitHub Pages. Never the other way round. Enforced by `tools/site/site_target.py` in `pages.yml` and by razdor-mirror's site check.
 - Root on the server (the owner's decision, 2026-11-24): any command run as root on the VPS (`ssh root@…`,
   or anything that runs with root rights there) needs the owner's explicit approval each time. First list
   the exact commands (and the scripts they run), then wait for the owner's yes; an approval covers only

@@ -322,6 +322,10 @@ when its digest is new, fetches the archive
 fails the unpack) and moves `/var/www/razdor-site/current` to it with one rename. The copy before the live one is
 kept, so a rollback is `ln -sfn versions/<sha256> /var/www/razdor-site/current` by hand.
 
+Only the Astro site goes here: the archive must carry `site-kind.txt` = `astro` (the old HTML site from `gh-pages` goes to
+GitHub Pages only). The Pages workflow checks it (`tools/site/site_target.py`), and the mirror refuses an archive without
+it, keeping the live copy.
+
 `status.json` lists the live copy as `site` and the one before it as `site_previous`:
 
     curl -s https://razdor.indicozy.dev/hub/status.json     # site, site_previous, errors, ok
