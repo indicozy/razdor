@@ -51,7 +51,7 @@ This is a developer tool, not a menu item. It is activated by the command-line a
 What you need:
 
 1. Razdor program: `Razdor.exe` on Windows, `razdor` on Linux.
-2. Installed Discord Times game. On Windows, place `Razdor.exe` in the folder with `DiscordTimes.exe`, and the game will be found automatically. In other locations, specify the installation folder in the `RAZDOR_DT_DIR` environment variable or in the `.env` file next to the program.
+2. The Discord Times game. Razdor uses the copy it downloaded itself on a normal start. To use another install folder, set it in the `RAZDOR_DT_DIR` environment variable or in the `.env` file next to the program.
 3. `ffmpeg` program, available from the command line. It creates MP4 and mixes audio. Without it, `--preview` and MP4 recording will not start.
 
 ### 1. Find Shots in Flyover Mode

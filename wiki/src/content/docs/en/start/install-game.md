@@ -9,6 +9,8 @@ sidebar:
 
 If the game is not present, Razdor will download it automatically upon launch. This works on Windows, Linux, macOS, and Android. Automatic download is not available on iPhone.
 
+On a computer Razdor downloads the game into its own folder, even when your copy of the game is next to it. It uses your copy only if the download failed or you cancelled it.
+
 When the game is not present, the main screen and the download window display actual game images: they are part of the program itself, so the first launch looks normal.
 
 In the "Loading the game" window, the stages are shown sequentially: first "Checking the catalog...", then a progress bar with the text "Downloading the game: {MB} / {all} MB, {pct}%", followed by "Unpacking… {pct}%". When the game is in place, the window closes and the main menu opens.
@@ -38,20 +40,26 @@ Mods that modify the `DiscordTimes.exe` file itself are not supported.
 
 ## How to connect the game
 
-Razdor looks for the installed game in this order:
+On a computer Razdor looks for the game in this order:
 
 1. **`RAZDOR_DT_DIR`**: the path to the folder that contains `DiscordTimes.exe`. The variable can be set in the environment or in a `.env` file in the current folder or next to the program.
    ```sh
    export RAZDOR_DT_DIR="/path/to/Discord Times"
    ```
-2. **Next to the game**: if you copy `Razdor-<version>.exe` (Windows), `razdor-<version>-linux` (Linux) or `razdor-<version>-macos` (macOS) directly into the folder with `DiscordTimes.exe`, Razdor uses that copy. On a Mac the game is inside the Wine or CrossOver bottle.
-3. **Previous run**: the folder Razdor remembered.
-4. **Standard folders**: `~/Games`, `~/Downloads` and your home folder.
+2. **Razdor's own folder**: Razdor downloads the game into this folder by itself. If all files are there, Razdor uses it.
+3. **Your copy**: only if the download failed or you cancelled it. Then Razdor looks for it like this:
+   * **next to the game**: if you copy `Razdor-<version>.exe` (Windows), `razdor-<version>-linux` (Linux) or `razdor-<version>-macos` (macOS) directly into the folder with `DiscordTimes.exe`, Razdor uses that copy. On a Mac the game is inside the Wine or CrossOver bottle;
+   * **previous run**: the folder Razdor remembered;
+   * **standard folders**: `~/Games`, `~/Downloads` and your home folder.
+
+To play with your own copy (for example, with a mod you installed into it yourself), set `RAZDOR_DT_DIR` to it.
+
+On a phone the game is always in the app's folder.
 
 Razdor only reads the game files: `Rus_Units.ini`, `Rus_Artefacts.ini`, `Rus_Spells.ini`, `_Global.ini` and the maps `Maps_Rus/*.DTm`.
 
 :::tip
-The **Evolution** mod is supported (tested with version 9.0 on Community Update). Point `RAZDOR_DT_DIR` at the copy of the game that has the mod installed.
+The **Evolution** mod is supported (tested with version 9.0 on Community Update). Install it from the Hub, or point `RAZDOR_DT_DIR` at the copy of the game that has the mod installed. A mod you installed by hand into your copy is not used without `RAZDOR_DT_DIR`: Razdor plays its own downloaded copy.
 :::
 
 ## What to do if the game is not found
@@ -60,11 +68,16 @@ If the game is missing or Razdor does not accept it, the main menu explains that
 
 * Check that version 1.8 with Community Update 1.2 is installed.
 * Check the path in `RAZDOR_DT_DIR`.
+* If your copy is damaged (files are missing), press "Download the game": the game downloads into Razdor's folder, and Razdor does not touch your folder.
 * Look at the `razdor.log` file: it records which paths were searched and why the folder was not accepted as a copy of the game. It is in `%APPDATA%\razdor\` (Windows), `~/.local/share/razdor/` (Linux) or `~/Library/Application Support/razdor/` (macOS). The previous log is called `razdor.previous.log`.
 
 ## Restoring Game Files
 
-If the game exists but is missing files in its folder, the main menu says "Missing Game Files" and offers "Restore Game Files": missing files are taken from the same archive, and other files are not changed. Files that you changed yourself are not overwritten.
+If Razdor's folder is missing game files, the main menu says "Missing game files" and offers "Restore the game files": missing files are taken from the same archive, and other files are not changed. Files that you changed yourself are not overwritten. At start Razdor does not download the game over such a folder by itself.
+
+Under this button there is "Download again": it downloads the whole game. If the repair fails, the menu shows the error, and the repair button is off until the next start.
+
+For your own copy Razdor only shows the list of missing files and the "Download the game" button.
 
 ## Font setup
 
