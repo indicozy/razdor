@@ -6,7 +6,7 @@ sidebar:
 
 ## Razdor cannot find my game. What do I do?
 
-You need your own copy of *Discord Times* version 1.8 with Community Update 1.2. If the game is not there, Razdor downloads it itself when it starts: the "Loading the game" window appears. If that fails, the title screen shows the "Download the game" and "Pick the game archive…" buttons. Razdor looks for the game through `RAZDOR_DT_DIR`, next to its own program, in the remembered path, and in `~/Games`, `~/Downloads` and the home folder. The reason is written to `razdor.log`. See [Game installation](/razdor/wiki/en/start/install-game/).
+You need your own copy of *Discord Times* version 1.8 with Community Update 1.2. If the game is not there, Razdor downloads it itself when it starts: the "Loading the game" window appears. If that fails, the title screen shows the "Download the game" and "Pick the game archive…" buttons. On a computer Razdor takes the game from `RAZDOR_DT_DIR`, otherwise from its own folder, where it downloads the game. It looks for your copy (next to its program, in the remembered path, in `~/Games`, `~/Downloads` and the home folder) only if the download failed. The reason is written to `razdor.log`. See [Game installation](/razdor/wiki/en/start/install-game/).
 
 ## How do I install a mod?
 
