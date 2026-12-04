@@ -69,6 +69,14 @@ CREATE TABLE IF NOT EXISTS crashes (
 );
 CREATE INDEX IF NOT EXISTS crashes_install ON crashes(install_id);
 CREATE INDEX IF NOT EXISTS crashes_group ON crashes(panic_loc, panic_msg);
+-- The admin's status of a crash group (same panic_loc and panic_msg). No row = not solved.
+CREATE TABLE IF NOT EXISTS crash_status (
+    panic_loc TEXT NOT NULL,
+    panic_msg TEXT NOT NULL,
+    status TEXT NOT NULL,       -- 'resolved' (the only stored value today; 'not solved' deletes the row)
+    set_at INTEGER NOT NULL,    -- Unix time the admin marked it
+    PRIMARY KEY (panic_loc, panic_msg)
+);
 
 CREATE TABLE IF NOT EXISTS battles (
     id TEXT PRIMARY KEY,

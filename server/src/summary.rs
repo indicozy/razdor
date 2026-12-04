@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::adoption::{self, AdoptionDay};
 use crate::budget::Figures;
+use crate::crash_status::NOT_FIXED;
 use crate::civil::{day_of, ymd};
 use crate::http::ApiError;
 use crate::state::AppState;
@@ -54,6 +55,12 @@ pub struct CrashRow {
     pub first_version: String,
     /// True when the group began on the newest version seen in pings (`latest_version`).
     pub is_new: bool,
+    /// The admin's status: `"resolved"` or `"not_solved"`.
+    pub status: String,
+    /// The day the admin marked the group resolved (`None` when it is not resolved).
+    pub marked_day: Option<String>,
+    /// Crashes of the group in the window received after the mark (0 when not resolved).
+    pub since_marked: i64,
 }
 
 /// Distinct installs per day and razdor version (raw pings only, so it is empty beyond their retention).
@@ -310,9 +317,9 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
                     .query_map(params![month], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
                     .collect()
             };
-            let crash_counts = by_version(
-                "SELECT razdor, COUNT(*) FROM crashes WHERE quarantined = 0 AND day >= ?1 GROUP BY razdor",
-            )?;
+            let crash_counts = by_version(&format!(
+                "SELECT c.razdor, COUNT(*) FROM crashes c WHERE c.quarantined = 0 AND c.day >= ?1 AND {NOT_FIXED} GROUP BY c.razdor"
+            ))?;
             let install_counts = by_version(
                 "SELECT razdor, COUNT(DISTINCT install_id) FROM pings WHERE quarantined = 0 AND day >= ?1 GROUP BY razdor",
             )?;
@@ -335,16 +342,26 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
                 .unwrap_or("")
                 .to_string();
 
+            // Resolved groups with no crash after their mark go last; the rest by count.
             let mut crashes = c
                 .prepare(
-                    "SELECT c.panic_loc, c.panic_msg, COUNT(*), MAX(c.day), MAX(c.razdor), MIN(c.day),
-                       (SELECT e.razdor FROM crashes e WHERE e.quarantined = 0 AND e.day >= ?1
-                          AND e.panic_loc = c.panic_loc AND e.panic_msg = c.panic_msg
-                          ORDER BY e.day, e.received_at LIMIT 1)
-                     FROM crashes c WHERE c.quarantined = 0 AND c.day >= ?1
-                     GROUP BY c.panic_loc, c.panic_msg ORDER BY 3 DESC LIMIT 30",
+                    "SELECT * FROM (
+                       SELECT c.panic_loc, c.panic_msg, COUNT(*) AS n, MAX(c.day), MAX(c.razdor), MIN(c.day),
+                         (SELECT e.razdor FROM crashes e WHERE e.quarantined = 0 AND e.day >= ?1
+                            AND e.panic_loc = c.panic_loc AND e.panic_msg = c.panic_msg
+                            ORDER BY e.day, e.received_at LIMIT 1) AS first_v,
+                         s.status AS st, s.set_at AS marked,
+                         CASE WHEN s.status = 'resolved' THEN (SELECT COUNT(*) FROM crashes a
+                            WHERE a.quarantined = 0 AND a.day >= ?1 AND a.panic_loc = c.panic_loc
+                              AND a.panic_msg = c.panic_msg AND a.received_at > s.set_at) ELSE 0 END AS since
+                       FROM crashes c LEFT JOIN crash_status s ON s.panic_loc = c.panic_loc AND s.panic_msg = c.panic_msg
+                       WHERE c.quarantined = 0 AND c.day >= ?1
+                       GROUP BY c.panic_loc, c.panic_msg
+                     ) ORDER BY (st IS 'resolved' AND since = 0), n DESC LIMIT 30",
                 )?
                 .query_map(params![month], |r| {
+                    let resolved = r.get::<_, Option<String>>(7)?.as_deref() == Some("resolved");
+                    let marked: Option<i64> = r.get(8)?;
                     Ok(CrashRow {
                         location: r.get(0)?,
                         message: r.get(1)?,
@@ -354,6 +371,9 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
                         first_day: ymd(r.get(5)?),
                         first_version: r.get(6)?,
                         is_new: false,
+                        status: if resolved { "resolved" } else { "not_solved" }.into(),
+                        marked_day: if resolved { marked.map(|t| ymd(day_of(t))) } else { None },
+                        since_marked: r.get(9)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -433,7 +453,9 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
             };
             let crashes_in = |lo: i64, hi: i64| -> rusqlite::Result<i64> {
                 c.query_row(
-                    "SELECT COUNT(*) FROM crashes WHERE quarantined = 0 AND day BETWEEN ?1 AND ?2",
+                    &format!(
+                        "SELECT COUNT(*) FROM crashes c WHERE c.quarantined = 0 AND c.day BETWEEN ?1 AND ?2 AND {NOT_FIXED}"
+                    ),
                     params![lo, hi],
                     |r| r.get(0),
                 )
@@ -577,6 +599,64 @@ mod tests {
         assert_eq!(version_cmp("1.5.2", "1.5.10"), Ordering::Less);
         assert_eq!(version_cmp("1.5", "1.5.0"), Ordering::Less);
         assert_eq!(version_cmp("1.5.4", "1.5.4"), Ordering::Equal);
+    }
+
+    const NOW: i64 = 1_769_000_000;
+
+    fn insert_crash(c: &rusqlite::Connection, id: &str, loc: &str, msg: &str, received: i64) {
+        c.execute(
+            "INSERT INTO crashes (id, install_id, received_at, day, razdor, platform, game, screen, panic_loc,
+               panic_msg, has_save, report_file, quarantined)
+             VALUES (?1, 'inst', ?2, ?3, '1.5.5', 'linux', 'base', 'battle', ?4, ?5, 0, ?1 || '.json.zst', 0)",
+            params![id, received, day_of(received), loc, msg],
+        )
+        .expect("inserts a crash");
+    }
+
+    #[tokio::test]
+    async fn fixed_crashes_leave_the_top_counts_and_resolved_groups_sort_last() {
+        use crate::clock::Clock;
+        use crate::config::Config;
+        use crate::crash_status::{set, Status};
+        use crate::state::AppState;
+
+        let dir = std::env::temp_dir().join(format!("razdor-summary-crash-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = Config { data_dir: dir.clone(), ..Config::default() };
+        let st = AppState::open(cfg, Clock::fixed(NOW)).expect("opens");
+        let d = day_of(NOW);
+        let at = |day: i64, secs: i64| day * crate::civil::DAY + secs;
+        st.stats
+            .call(move |c| {
+                // Group A: resolved at d-2 +500; one crash before the mark (fixed), one after (counts).
+                insert_crash(c, "a1", "a.rs:1", "boom", at(d - 2, 100));
+                set(c, "a.rs:1", "boom", Status::Resolved, at(d - 2, 500))?;
+                insert_crash(c, "a2", "a.rs:1", "boom", at(d - 1, 100));
+                // Group B: not solved, three crashes.
+                insert_crash(c, "b1", "b.rs:2", "bang", at(d - 1, 200));
+                insert_crash(c, "b2", "b.rs:2", "bang", at(d - 1, 300));
+                insert_crash(c, "b3", "b.rs:2", "bang", at(d - 1, 400));
+                // Group C: resolved after its only crash, so it is fixed and sorts last.
+                insert_crash(c, "c1", "c.rs:3", "fixed", at(d - 1, 10));
+                set(c, "c.rs:3", "fixed", Status::Resolved, at(d - 1, 20))?;
+                Ok(())
+            })
+            .await
+            .expect("writes");
+
+        let sm = build(&st, 30).await.expect("the summary");
+        // The fixed crashes (a1, c1) are left out of the top count; a2 and b1..b3 are in.
+        assert_eq!(sm.overview.crashes_7d, 4);
+        let locs: Vec<&str> = sm.crashes.iter().map(|r| r.location.as_str()).collect();
+        assert_eq!(locs, vec!["b.rs:2", "a.rs:1", "c.rs:3"]);
+        let a = &sm.crashes[1];
+        assert_eq!(a.status, "resolved");
+        assert_eq!(a.since_marked, 1);
+        assert_eq!(a.marked_day, Some(ymd(d - 2)));
+        assert_eq!(sm.crashes[0].status, "not_solved");
+        assert_eq!(sm.crashes[0].marked_day, None);
+        assert_eq!(sm.crashes[2].since_marked, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod civil;
 pub mod clock;
 pub mod cloud;
 pub mod config;
+pub mod crash_status;
 pub mod crash_view;
 pub mod db;
 pub mod downloads;
@@ -111,6 +112,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/login", post(admin::login).layer(small))
         .route("/admin/logout", post(admin::logout))
         .route("/admin/unban", post(admin::unban).layer(small))
+        .route("/admin/crash/status", post(crash_status::post).layer(DefaultBodyLimit::max(16 * 1024)))
         .route("/admin/api/summary.json", get(admin::summary_json))
         .layer(middleware::from_fn_with_state(state.clone(), large_body_gate))
         .with_state(state)

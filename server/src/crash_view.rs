@@ -137,11 +137,20 @@ fn tail(lines: &[String], n: usize) -> &[String] {
     &lines[lines.len().saturating_sub(n)..]
 }
 
-/// The page's body: the group's heading, its reports and each report's settings and log tail.
-pub fn render(loc: &str, msg: &str, shown: &[Detail], total: i64) -> String {
+/// The page's body: the group's heading, its status, its reports and each report's settings and log
+/// tail. `resolved` is the time the group was marked resolved, `None` when it is not resolved.
+pub fn render(loc: &str, msg: &str, shown: &[Detail], total: i64, resolved: Option<i64>) -> String {
     let mut b = String::new();
     b.push_str("<p class=\"range\"><a href=\"/admin?days=30#crashes\">Back to the dashboard</a></p>");
     b.push_str(&format!("<h1>Crash group</h1><p><code>{}</code></p><p>{}</p>", esc(loc), esc(msg)));
+    let state = match resolved {
+        Some(t) => format!("resolved (marked {})", ymd(day_of(t))),
+        None => "not solved".to_string(),
+    };
+    b.push_str(&format!(
+        "<p>Status: {state} {}</p>",
+        crate::crash_status::form(loc, msg, resolved.is_some(), true)
+    ));
     let note = if total > shown.len() as i64 {
         format!(", the newest {} shown", shown.len())
     } else {
@@ -211,7 +220,14 @@ fn render_report(d: &Detail) -> String {
 async fn detail(st: &AppState, loc: String, msg: String) -> Result<String, ApiError> {
     let since = st.clock.now().div_euclid(DAY) - (WINDOW_DAYS - 1);
     let (loc2, msg2) = (loc.clone(), msg.clone());
-    let (items, total) = st.stats.read(move |c| Ok(group_items(c, &loc2, &msg2, since)?)).await?;
+    let (loc3, msg3) = (loc.clone(), msg.clone());
+    let (items, total, resolved) = st
+        .stats
+        .read(move |c| {
+            let (items, total) = group_items(c, &loc2, &msg2, since)?;
+            Ok((items, total, crate::crash_status::resolved_at(c, &loc3, &msg3)?))
+        })
+        .await?;
     let paths: Vec<PathBuf> = items.iter().map(|it| st.file(CRASHES, &it.report_file)).collect();
     let details = tokio::task::spawn_blocking(move || {
         items
@@ -225,7 +241,7 @@ async fn detail(st: &AppState, loc: String, msg: String) -> Result<String, ApiEr
     })
     .await
     .map_err(|e| ApiError::Internal(format!("report task: {e}")))?;
-    Ok(render(&loc, &msg, &details, total))
+    Ok(render(&loc, &msg, &details, total, resolved))
 }
 
 /// `GET /admin/crash?loc=&msg=`: the reports of one crash group. Needs the dashboard session, like

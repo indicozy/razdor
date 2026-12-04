@@ -136,7 +136,7 @@ i.s1{background:var(--s1)}i.s2{background:var(--s2)}i.s3{background:var(--s3)}i.
 code{font-size:12px;word-break:break-all}\
 button,input{font:inherit;min-height:40px;padding:0 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg)}\
 .filter{margin:8px 0}.filter input{width:min(320px,100%)}\
-form.inline{display:inline}\
+form.inline{display:inline}tr.resolved td{opacity:.55}\
 @media (max-width:640px){body{padding:12px}h1{font-size:18px}.cards{grid-template-columns:1fr 1fr}\
 .card .big{font-size:20px}svg.chart{min-width:600px}table.wide{min-width:560px}}";
 
@@ -631,6 +631,7 @@ pub fn render(sm: &Summary) -> String {
 
     // Crashes: the groups, the new ones marked, and the crash rate per version.
     b.push_str("<section id=\"crashes\"><h2>Crashes (last 30 days, grouped by location and message)</h2>");
+    b.push_str("<p class=\"muted\">Resolved groups are listed last and left out of the crash counts at the top; reports that arrive after a group was marked count again.</p>");
     b.push_str("<div class=\"scroll\"><table class=\"wide\">");
     b.push_str(&head(&[
         ("count", true, false),
@@ -643,14 +644,28 @@ pub fn render(sm: &Summary) -> String {
     ]));
     b.push_str("<tbody>");
     for c in &sm.crashes {
-        let status = if c.is_new { "<span class=\"badge bad\">new</span> " } else { "" };
+        let resolved = c.status == "resolved";
+        let fixed = resolved && c.since_marked == 0;
+        let marked = c.marked_day.as_deref().unwrap_or("");
+        let mut status = if c.is_new { "<span class=\"badge bad\">new</span> ".to_string() } else { String::new() };
+        let state = if fixed {
+            status.push_str(&format!("<span class=\"badge good\">resolved</span> <span class=\"muted\">marked {}</span> ", esc(marked)));
+            format!("resolved, marked {marked}")
+        } else if resolved {
+            status.push_str(&format!("<span class=\"badge bad\">back: {} since marked</span> ", c.since_marked));
+            format!("resolved, back: {} since marked", c.since_marked)
+        } else {
+            "not solved".to_string()
+        };
+        status.push_str(&crate::crash_status::form(&c.location, &c.message, resolved, false));
         let copy = format!(
-            "Crash: {} — {} ({}×, last {}, version {}, first seen {})",
-            c.location, c.message, c.count, c.last_day, c.last_version, c.first_version
+            "Crash: {} — {} ({}×, last {}, version {}, first seen {}, {})",
+            c.location, c.message, c.count, c.last_day, c.last_version, c.first_version, state
         );
+        let row_class = if fixed { " class=\"resolved\"" } else { "" };
         let _ = write!(
             b,
-            "<tr><td class=\"n\">{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{status}<span class=\"muted\">first seen {}</span></td>\
+            "<tr{row_class}><td class=\"n\">{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{status}<span class=\"muted\">first seen {}</span></td>\
              <td><a href=\"{}\">Reports</a> <button type=\"button\" data-js hidden data-copy=\"{}\">Copy</button></td></tr>",
             c.count,
             esc(&c.location),
@@ -1032,6 +1047,9 @@ mod tests {
             first_day: "2026-11-20".into(),
             first_version: "1.5.3".into(),
             is_new,
+            status: "not_solved".into(),
+            marked_day: None,
+            since_marked: 0,
         };
         Summary {
             generated_at: 1_795_435_200,
@@ -1102,6 +1120,44 @@ mod tests {
     fn new_crash_groups_get_a_badge() {
         let html = render(&sample(30, "Ashen Ford", "plain"));
         assert_eq!(html.matches("<span class=\"badge bad\">new</span>").count(), 1);
+    }
+
+    #[test]
+    fn crash_status_shows_resolved_and_back_groups_with_their_forms() {
+        use crate::summary::CrashRow;
+        let mut sm = sample(30, "Ashen Ford", "plain");
+        let row =|message: &str, status: &str, marked: Option<&str>, since: i64| CrashRow {
+            location: "a&b.rs:1".into(),
+            message: message.into(),
+            count: 3,
+            last_day: "2026-11-22".into(),
+            last_version: "1.5.3".into(),
+            first_day: "2026-11-20".into(),
+            first_version: "1.5.3".into(),
+            is_new: false,
+            status: status.into(),
+            marked_day: marked.map(String::from),
+            since_marked: since,
+        };
+        sm.crashes = vec![row("<fixed>", "resolved", Some("2026-11-21"), 0), row("open", "not_solved", None, 0)];
+        let html = render(&sm);
+        // The resolved row is dimmed and shows its mark; both rows post to the status route.
+        assert_eq!(html.matches("<tr class=\"resolved\">").count(), 1);
+        assert_eq!(html.matches("<span class=\"badge good\">resolved</span>").count(), 1);
+        assert!(html.contains("marked 2026-11-21"));
+        assert_eq!(html.matches("action=\"/admin/crash/status\"").count(), 2);
+        assert!(html.contains("value=\"&lt;fixed&gt;\""), "the message must be escaped in the hidden field");
+        assert!(!html.contains("value=\"<fixed>\""));
+        assert!(html.contains("value=\"a&amp;b.rs:1\""));
+        assert!(html.contains("value=\"not_solved\""));
+        assert!(html.contains("value=\"resolved\""));
+        assert!(html.contains("<button>Mark not solved</button>"));
+        assert!(html.contains("<button>Mark resolved</button>"));
+        // A group that came back after its mark shows how many reports arrived since.
+        sm.crashes = vec![row("back", "resolved", Some("2026-11-18"), 2)];
+        let html = render(&sm);
+        assert!(html.contains("<span class=\"badge bad\">back: 2 since marked</span>"));
+        assert!(!html.contains("<tr class=\"resolved\">"));
     }
 
     #[test]
