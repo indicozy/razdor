@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-On the scenario screen, next to the "Next" button, there is a "..." button. It opens the "Experimental rules" window with eighteen switches that change the game rules. They are in two groups: **"Fixes"** and **"Cheats"**.
+On the scenario screen, next to the "Next" button, there is a "..." button. It opens the "Experimental rules" window with nineteen switches that change the game rules. They are in two groups: **"Fixes"** and **"Cheats"**.
 
 The original game has none of these switches. For a new game all of them are off by default, so the game follows the original's rules.
 
@@ -38,6 +38,7 @@ Fixes change behaviour that the original shows as a bug or as something that doe
 * **Death curse on counter blows:** if a counter blow kills a unit with the death curse, the attacker dies too. In the original, the attacker survives.
 * **No corpses in garrisons:** a fallen unit cannot enter a castle or fort garrison, and cannot be swapped with one. In the original, it can.
 * **Strict initiative order:** the next to act is always the group with the highest initiative, even if it rose during the battle. In the original, a group whose initiative rose after its place in the queue had passed waits for its turn.
+* **Arrange new units** (off by default): fighters that an event adds take their places by role. A warrior goes to the front. A shooter, mage or healer goes to the back. A weak fighter goes to the reserve. Fighters already in the army stay where they are. If the hero was alone, the army is arranged the way the original arranges a side, so an archer or mage hero moves back when a warrior joins. Hiring is unchanged. In the original, a new fighter takes the first free place, in the order reserve, back, front. Part of the "Razdor's rules" preset.
 * **Experience kept on promotion** ("Experience on promotion kept", off by default): after a unit is promoted, it keeps its experience. In the original, the experience is reset. Part of the "Razdor's rules" preset.
 
 ## Cheats
