@@ -1300,6 +1300,50 @@ def fetch_release_file(rel, name, dest):
     return dest
 
 
+def run_child(args, job):
+    """Runs this script with `args` in its own process (the --jobs children); its output goes to
+    job/child.stdout and job/child.stderr. Returns the exit code."""
+    with open(job / "child.stdout", "w") as out, open(job / "child.stderr", "w") as err:
+        return subprocess.run([sys.executable, "-I", str(Path(__file__).absolute()), *args],
+                              stdin=subprocess.DEVNULL, stdout=out, stderr=err).returncode
+
+
+def run_jobs(frms, args_for, jobs, jobs_root, runner=None):
+    """One child per --from, at most `jobs` at a time, each in its own folder under `jobs_root`.
+    The child writes its rows to job/rows.json; a missing or broken file is an ERROR row with the
+    end of the child's stderr. Returns (rows, logs), merged in the order of `frms`. `runner(args, job)`
+    runs one child and returns its exit code (default: run_child)."""
+    runner = runner or run_child
+
+    def one(frm):
+        job = Path(jobs_root) / vtag(frm)
+        job.mkdir(parents=True, exist_ok=True)
+        rows_file = job / "rows.json"
+        rows_file.unlink(missing_ok=True)
+        try:
+            rc = runner(args_for(frm, job), job)
+        except OSError as e:
+            rc = f"could not start ({e})"
+        try:
+            data = json.loads(rows_file.read_text(encoding="utf-8"))
+            rows = [tuple(r) for r in data["rows"]]
+            logs = [(label, Path(p)) for label, p in data["logs"]]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            err_tail = " | ".join(tail(job / "child.stderr", 8).splitlines())
+            rows = [(f"{vtag(frm)} job", ERROR, f"exit {rc}, no rows file ({e}); stderr tail: {err_tail}")]
+            logs = []
+        return rows, logs
+
+    rows, logs = [], []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(one, frm) for frm in frms]
+        for fut in futures:
+            r, lg = fut.result()
+            rows += r
+            logs += lg
+    return rows, logs
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Check that the previous release updates to the new one, and that its data carries over.")
     ap.add_argument("--from", dest="frms", action="append", required=True, metavar="vX.Y.Z",
@@ -1315,9 +1359,18 @@ def main(argv=None):
     ap.add_argument("--feed", choices=FEEDS, default="github",
                     help="the release list to read: GitHub's API (default) or the own mirror's copy (--feed own, "
                     "after the mirror's sync: the newest release there must be --to)")
+    ap.add_argument("--jobs", type=int, default=1,
+                    help="run each --from in its own process, this many at a time (default 1: one after another)")
+    ap.add_argument("--state-cache", default=os.environ.get("RAZDOR_CARRY_CACHE") or None,
+                    help="folder that keeps the old program's carry-over state between runs "
+                    "(default: $RAZDOR_CARRY_CACHE)")
+    ap.add_argument("--rows-json", help=argparse.SUPPRESS)
+    ap.add_argument("--shots-root", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if bool(a.to) == bool(a.new_bin):
         ap.error("give --to (after the release) or --new-bin (before the tag), one of them")
+    if a.jobs < 1:
+        ap.error("--jobs must be 1 or more")
 
     rows, logs = [], []
     root = None
@@ -1345,13 +1398,32 @@ def main(argv=None):
         root = pick_scratch(a.scratch or os.environ.get("RAZDOR_SCRATCH"),
                             vtag(to) if to else "pre-tag")
         dt_dir = find_dt_dir()
-        if not dt_dir:
+        if not dt_dir and not a.rows_json:
             rows.append(("note: RAZDOR_DT_DIR", INFO, "not set: the carry-over check cannot copy the install"))
         mod_src = a.mod_src or (os.path.join(os.environ["RAZDOR_COMMUNITY_DIR"], "evolution", "install")
                                 if os.environ.get("RAZDOR_COMMUNITY_DIR") else None)
         mod_src = Path(mod_src) if mod_src and Path(mod_src).is_dir() else None
 
-        for frm in frms:
+        def child_args(frm, job):
+            args = ["--from", vtag(frm)]
+            args += ["--to", vtag(to)] if to is not None else ["--new-bin", str(new_bin)]
+            args += ["--feed", a.feed, "--scratch", str(job), "--rows-json", str(job / "rows.json"),
+                     "--shots-root", str(root / "shots")]
+            if a.keep:
+                args.append("--keep")
+            if a.mod_src:
+                args += ["--mod-src", a.mod_src]
+            if a.state_cache:
+                args += ["--state-cache", a.state_cache]
+            return args
+
+        if a.jobs > 1:
+            subs.append(root / "jobs")
+            job_rows, job_logs = run_jobs(frms, child_args, a.jobs, root / "jobs")
+            rows += job_rows
+            logs += job_logs
+
+        for frm in (frms if a.jobs <= 1 else []):
             sub = root / vtag(frm)
             os.makedirs(sub, mode=0o700, exist_ok=True)
             subs.append(sub)
@@ -1369,30 +1441,36 @@ def main(argv=None):
                     new_rel = pub[to]
                     fetched = fetch_release_file(new_rel, f"razdor-{vnum(to)}-linux",
                                                  root / "new-bin" / vtag(to) / "razdor")
-                    carry_over(frm, pub[frm], fetched, f"{vtag(to)} (published)", to, sub, dt_dir, mod_src, rows, logs)
+                    carry_over(frm, pub[frm], fetched, f"{vtag(to)} (published)", to, sub, dt_dir, mod_src, rows, logs,
+                               cache_dir=a.state_cache)
                 except CheckFail as e:
                     rows.append((f"{vtag(frm)} carry", FAIL, str(e)))
                 except ToolError as e:
                     rows.append((f"{vtag(frm)} carry", ERROR, str(e)))
             else:
                 carry_over(frm, pub[frm], new_bin, f"the local build ({sha256(new_bin)[:12]})", None,
-                           sub, dt_dir, mod_src, rows, logs)
+                           sub, dt_dir, mod_src, rows, logs, cache_dir=a.state_cache)
     except ToolError as e:
         rows.append(("input / network", ERROR, str(e)))
 
     results = {r for _, r, _ in rows}
     code = EXIT_FAIL if FAIL in results else EXIT_ERROR if ERROR in results else EXIT_OK
 
-    for label, path in logs:
-        if code != EXIT_OK:
-            print(f"--- {label} log tail ({path}) ---\n{tail(path)}\n---", file=sys.stderr)
+    if a.rows_json:
+        # a --jobs child: its rows and log paths go to the parent, which prints the table and the tails
+        Path(a.rows_json).write_text(json.dumps({"rows": rows, "logs": [[label, str(path)] for label, path in logs]},
+                                                ensure_ascii=False), encoding="utf-8")
+    else:
+        for label, path in logs:
+            if code != EXIT_OK:
+                print(f"--- {label} log tail ({path}) ---\n{tail(path)}\n---", file=sys.stderr)
 
-    width = max([len(c) for c, _, _ in rows] + [5])
-    print(title)
-    print(f"{'check':<{width}}  {'result':<6}  detail")
-    for check, result, detail in rows:
-        print(f"{check:<{width}}  {result:<6}  {detail}")
-    print(f"exit {code}")
+        width = max([len(c) for c, _, _ in rows] + [5])
+        print(title)
+        print(f"{'check':<{width}}  {'result':<6}  detail")
+        for check, result, detail in rows:
+            print(f"{check:<{width}}  {result:<6}  {detail}")
+        print(f"exit {code}")
 
     if root and code == EXIT_OK and not a.keep:
         for sub in subs:
