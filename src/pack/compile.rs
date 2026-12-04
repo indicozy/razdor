@@ -1377,7 +1377,10 @@ mod tests {
         let Some(dir) = std::env::var_os(crate::dt::install::ENV_VAR) else { return };
         let install = crate::dt::install::DtInstall::load(std::path::Path::new(&dir)).unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packs/pepelnaya-marka");
-        let pkg = Package::parse(crate::pack::Files::from_dir(&root).unwrap()).0;
+        let mut pkg = Package::parse(crate::pack::Files::from_dir(&root).unwrap()).0;
+        // The example's story uses actions cut in the Studio round (T005, fd0cb432); this test is about the map.
+        pkg.triggers.clear();
+        pkg.dialogs.clear();
         let c = compile(&pkg, &install, "en", "brod").unwrap_or_else(|r| panic!("{}", r.to_text()));
         let world = crate::rules::world::World::from_scenario(&c.scenario, &crate::rules::content::Content::from_dt(&install));
         let village = world.location_covering((9, 38)).expect("the anchor is a building");

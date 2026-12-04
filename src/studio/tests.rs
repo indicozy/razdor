@@ -178,7 +178,10 @@ fn map_compiles_on_the_install() {
     }
     let install = crate::dt::install::DtInstall::from_env().unwrap();
     let ws = Workspace::open(example("pepelnaya-marka")).unwrap();
-    let (pkg, _) = ws.read_package().unwrap();
+    let (mut pkg, _) = ws.read_package().unwrap();
+    // The example's story uses actions cut in the Studio round (T005, fd0cb432); this test is about the map.
+    pkg.triggers.clear();
+    pkg.dialogs.clear();
     let mut view = map::MapView::default();
     view.show("brod");
     let problems = view.compile(&pkg, &install, "en");
@@ -2070,7 +2073,10 @@ fn a_placed_building_and_army_compile_on_the_install() {
     let b = ws.place("brod", Place::Building { kind: "village", cell: (3, 3) }).unwrap().unwrap();
     let a = ws.place("brod", Place::Army { model: "feudal", cell: (10, 10) }).unwrap().unwrap();
     ws.save_all().unwrap();
-    let (pkg, _) = ws.read_package().unwrap();
+    let (mut pkg, _) = ws.read_package().unwrap();
+    // The example's story uses actions cut in the Studio round (T005, fd0cb432); this test is about the map.
+    pkg.triggers.clear();
+    pkg.dialogs.clear();
     let mut view = map::MapView::default();
     view.show("brod");
     let problems = view.compile(&pkg, &install, "en");
