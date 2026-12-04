@@ -247,25 +247,30 @@ fn report(kind: Kind, fault: usize) {
     if IN_HANDLER.swap(true, SeqCst) || PANICKED.load(SeqCst) {
         return;
     }
-    let mut frames = [0usize; FRAMES_MAX];
-    let n = capture(&mut frames);
     let mut screen = [0u8; SCREEN_MAX];
     let len = SCREEN_LEN.load(Acquire).min(SCREEN_MAX);
     for (dst, src) in screen.iter_mut().zip(SCREEN_BUF.iter()).take(len) {
         *dst = src.load(Relaxed);
     }
+    let base = MODULE_BASE.load(Relaxed);
+    let at = now_unix();
     // SAFETY: only the first handler run gets here (IN_HANDLER), so nothing else uses the buffer.
     let buf = unsafe { &mut *REPORT.0.get() };
+    // The report goes to the file without frames first. The unwinder below walks a stack that may be
+    // broken, and a fault inside it ends the process (the handler's own signal is blocked): without
+    // this first write, that fault would leave no report at all. A complete report replaces it.
     let written = format_report(
         buf,
-        &Report {
-            kind,
-            fault,
-            base: MODULE_BASE.load(Relaxed),
-            frames: &frames[..n],
-            screen: &screen[..len],
-            at: now_unix(),
-        },
+        &Report { kind, fault, base, frames: &[], screen: &screen[..len], at },
+    );
+    if written > 0 {
+        write_file(&buf[..written]);
+    }
+    let mut frames = [0usize; FRAMES_MAX];
+    let n = capture(&mut frames);
+    let written = format_report(
+        buf,
+        &Report { kind, fault, base, frames: &frames[..n], screen: &screen[..len], at },
     );
     if written > 0 {
         write_file(&buf[..written]);

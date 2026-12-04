@@ -122,8 +122,18 @@ use super::dialog::MANA;
 
 /// The player's own map zoom (the settings, Razdor's): the zoom the wheel steps from and the
 /// 0 key comes back to, and whether the wheel and the +/- keys may change it.
+#[cfg(not(test))]
 static HOME_ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+#[cfg(not(test))]
 static ZOOM_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Tests run in parallel threads of one process, and several of them call `set_zoom_prefs` (the
+// settings' zoom). With one process-wide value, a test's zoom leaked into another test that read it
+// (the tilt tests). In test builds each test thread keeps its own values; the game is unchanged.
+#[cfg(test)]
+thread_local! {
+    static HOME_ZOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    static ZOOM_LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// «Продолжать карту за краем» (`Settings::map_extended`): off, the black past the map's edges as
 /// in the original; on, the ground goes on there ([`extend_edge`]).
 static EXTEND_EDGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -231,12 +241,37 @@ const LOD_FULL_CELL: f32 = 16.0;
 /// Takes the settings' map zoom and lock in (every frame).
 pub fn set_zoom_prefs(home: f32, locked: bool) {
     let home = if home.is_finite() { home.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1) } else { 1.0 };
-    HOME_ZOOM.store(home.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    ZOOM_LOCKED.store(locked, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    {
+        HOME_ZOOM.store(home.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        ZOOM_LOCKED.store(locked, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    {
+        HOME_ZOOM.with(|z| z.set(home));
+        ZOOM_LOCKED.with(|l| l.set(locked));
+    }
 }
 
+#[cfg(not(test))]
 fn home_zoom() -> f32 {
     f32::from_bits(HOME_ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[cfg(test)]
+fn home_zoom() -> f32 {
+    HOME_ZOOM.with(std::cell::Cell::get)
+}
+
+/// Whether the settings lock the zoom (`set_zoom_prefs`).
+#[cfg(not(test))]
+fn zoom_locked() -> bool {
+    ZOOM_LOCKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn zoom_locked() -> bool {
+    ZOOM_LOCKED.with(std::cell::Cell::get)
 }
 
 /// The lowest wheel zoom (Razdor's, for fun): far enough out that the whole map fits the
@@ -7045,7 +7080,7 @@ pub fn backdrop(game: &Game, assets: &Assets) {
 /// the edges and a drag pan, PageUp, PageDown, Q and E turn the 2.5D view as on the map).
 pub fn watch_map(game: &Game, assets: &Assets, view: &mut MapView, follow: bool, dt_ms: i64) {
     clear_background(rgb(10, 12, 10));
-    let (home, locked) = (home_zoom(), ZOOM_LOCKED.load(std::sync::atomic::Ordering::Relaxed));
+    let (home, locked) = (home_zoom(), zoom_locked());
     let lo = {
         let map = &game.world.map;
         let ms = map_scale();
@@ -7420,7 +7455,7 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
 
     // Zoom: mouse wheel or +/- (Razdor's, also while he walks or waits), in notches from the
     // settings' zoom; 0 comes back to it. Locked in the settings, the zoom stays theirs.
-    let (home, locked) = (home_zoom(), ZOOM_LOCKED.load(std::sync::atomic::Ordering::Relaxed));
+    let (home, locked) = (home_zoom(), zoom_locked());
     // The wheel zooms out to the whole map in the view (Razdor's), past the settings' range.
     let lo = {
         let map = &game.world.map;
