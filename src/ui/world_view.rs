@@ -130,7 +130,7 @@ static ZOOM_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 // settings' zoom). With one process-wide value, a test's zoom leaked into another test that read it
 // (the tilt tests). In test builds each test thread keeps its own values; the game is unchanged.
 #[cfg(test)]
-thread_local! {
+local! {
     static HOME_ZOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
     static ZOOM_LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

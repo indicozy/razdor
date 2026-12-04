@@ -862,6 +862,8 @@ const NOT_PLAYER_GAME: &[&str] = &[
 const NOT_PLAYER_BATTLE: &[&str] = &[
     "begin", "ai_step", "auto_play_to_end", "set_max_ai", "set_max_guard", "set_bench", "set_xp_correction",
     "set_improved_ai", "set_building_defence", "set_bare_strengths", "auto_arrange", "set_simulation",
+    // Lab only: the plain-roles flag of a side (setup, not a player's action).
+    "use_plain_roles",
     "skip", "skip_prediction", "set_max_stakes", "max_choice_with", "max_choice",
     "max_step", "play_max_move", "apply_max",
     "fit_to_formation", "set_unit_battle_disabled", "set_strength_defence",

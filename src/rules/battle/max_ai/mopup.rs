@@ -14,7 +14,10 @@
 use super::*;
 
 #[cfg(test)]
-thread_local! {
+use crate::local;
+
+#[cfg(test)]
+local! {
     /// Tests only: the rule switched off, for the comparison with the rule on.
     pub(super) static MOPUP_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

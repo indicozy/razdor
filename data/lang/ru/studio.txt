@@ -303,7 +303,6 @@ The hill's centre is outside the selection = Центр холма за пред
 The layer is hidden or locked: nothing is selected = Слой скрыт или заблокирован: ничего не выделено
 Nothing copied yet: select cells and press Ctrl+C = Пока ничего не скопировано: выделите клетки и нажмите Ctrl+C
 Copied {n} cells = Скопировано клеток: {n}
-{n} cells outside the selection were not pasted = {n} клеток за пределами выделения не вставлено
 Cut {n} cells = Вырезано клеток: {n}
 Deleted {n} objects = Удалено объектов: {n}
 Save selection as stamp = Сохранить выделение как штамп
