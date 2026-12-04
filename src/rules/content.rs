@@ -183,6 +183,13 @@ pub struct ExperimentalRules {
     /// its list place was passed wait for the next threshold. Off: the original's rule. Razdor's
     /// deviation.
     pub strict_initiative: bool,
+    /// «Расстановка новых юнитов» («Arrange new units»): a unit an event adds (`add_unit`) takes a
+    /// cell by its role, not the original's first free cell (0x495ce0): a weak unit (under half the
+    /// squad's median strength) goes to reserve; a warrior to the front, else reserve, then back; any
+    /// other unit to the back, else reserve, then front. An event that joins the hero alone (the
+    /// hero was the whole squad) also arranges the whole squad as the original's auto-arrange does
+    /// (0x483b3c), then sends weak units to reserve. Off: the original's rule. Razdor's deviation.
+    pub arrange_new_units: bool,
     /// «Опыт при повышении сохраняется» («Experience kept on promotion», `keep_xp`; the owner's
     /// decision 2026-11-23, moved from the settings window): on, a promoted unit keeps its XP
     /// (`Unit::promote`); off, the original's reset (0x4b1df0). Razdor's deviation, a «Исправления»
@@ -241,7 +248,7 @@ pub struct Switch {
 
 /// Every experimental switch, in the rules window's order: the fixes, then the cheats. The order
 /// inside a group is the order a run's mark names its reason by.
-pub const SWITCHES: [Switch; 18] = [
+pub const SWITCHES: [Switch; 19] = [
     Switch { key: "fast_ai", name: crate::i18n::n_("Faster AI"), group: Group::Fixes, inherited_bit: 0, get: |r| r.fast_ai, set: |r, v| r.fast_ai = v },
     Switch { key: "bless_once", name: crate::i18n::n_("Bless once a turn"), group: Group::Fixes, inherited_bit: BLESS_ONCE, get: |r| r.bless_once, set: |r, v| r.bless_once = v },
     Switch { key: "undead_poison_immune", name: crate::i18n::n_("Poison spares the Undead"), group: Group::Fixes, inherited_bit: UNDEAD_POISON_IMMUNE, get: |r| r.undead_poison_immune, set: |r, v| r.undead_poison_immune = v },
@@ -252,6 +259,7 @@ pub const SWITCHES: [Switch; 18] = [
     Switch { key: "death_curse_counter", name: crate::i18n::n_("Death curse on counter blows"), group: Group::Fixes, inherited_bit: 0, get: |r| r.death_curse_counter, set: |r, v| r.death_curse_counter = v },
     Switch { key: "no_corpse_garrison", name: crate::i18n::n_("No corpses in garrisons"), group: Group::Fixes, inherited_bit: 0, get: |r| r.no_corpse_garrison, set: |r, v| r.no_corpse_garrison = v },
     Switch { key: "strict_initiative", name: crate::i18n::n_("Strict initiative order"), group: Group::Fixes, inherited_bit: 0, get: |r| r.strict_initiative, set: |r, v| r.strict_initiative = v },
+    Switch { key: "arrange_new_units", name: crate::i18n::n_("Arrange new units"), group: Group::Fixes, inherited_bit: 0, get: |r| r.arrange_new_units, set: |r, v| r.arrange_new_units = v },
     Switch { key: "keep_xp", name: crate::i18n::n_("Experience kept on promotion"), group: Group::Fixes, inherited_bit: 0, get: |r| r.keep_xp, set: |r, v| r.keep_xp = v },
     Switch { key: "simultaneous_bonuses", name: crate::i18n::n_("All special bonuses simultaneously"), group: Group::Cheats, inherited_bit: 0, get: |r| r.simultaneous_bonuses, set: |r, v| r.simultaneous_bonuses = v },
     Switch { key: "unlimited_items", name: crate::i18n::n_("No item limits"), group: Group::Cheats, inherited_bit: 0, get: |r| r.unlimited_items, set: |r, v| r.unlimited_items = v },
@@ -385,6 +393,10 @@ struct RulesWire {
     /// when on, so the serialised rules of every other game stay as they were (see `no_corpse_garrison`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     strict_initiative: bool,
+    /// Missing (false) in saves from before the switch: the original's placement. Written only when on
+    /// (see `no_corpse_garrison`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    arrange_new_units: bool,
     /// Missing in a save from before the switch (`None`): the player's old settings decide at load
     /// (`Game::take_old_keep_xp`). Written only when on, as the games with it off keep their serialised
     /// state; saves write `false` explicitly (`save::encode_json`), and the remembered rules too.
@@ -461,6 +473,7 @@ impl From<RulesWire> for ExperimentalRules {
             death_curse_counter: w.death_curse_counter,
             no_corpse_garrison: w.no_corpse_garrison,
             strict_initiative: w.strict_initiative,
+            arrange_new_units: w.arrange_new_units,
             keep_xp: w.keep_xp.unwrap_or(false),
             inherited,
         }
@@ -487,6 +500,7 @@ impl From<ExperimentalRules> for RulesWire {
             death_curse_counter: r.death_curse_counter,
             no_corpse_garrison: r.no_corpse_garrison,
             strict_initiative: r.strict_initiative,
+            arrange_new_units: r.arrange_new_units,
             keep_xp: r.keep_xp.then_some(true),
             inherited: INHERITABLE.iter().filter(|(bit, _)| r.inherited & bit != 0).map(|(_, key)| key.to_string()).collect(),
             multiple_rings: false,
@@ -1193,7 +1207,7 @@ mod experimental_rules_save_tests {
         assert!(!rules.is_razdor_preset_on());
         rules.razdor_preset();
         assert!(rules.is_razdor_preset_on());
-        assert_eq!(rules, ExperimentalRules { free_units: true, fast_ai: true, death_curse_counter: true, no_corpse_garrison: true, strict_initiative: true, keep_xp: true, inherited: 0, ..ExperimentalRules::before_the_rules_were_saved() });
+        assert_eq!(rules, ExperimentalRules { free_units: true, fast_ai: true, death_curse_counter: true, no_corpse_garrison: true, strict_initiative: true, keep_xp: true, arrange_new_units: true, inherited: 0, ..ExperimentalRules::before_the_rules_were_saved() });
         rules.set_razdor_preset(false);
         assert_eq!(rules, ExperimentalRules { free_units: true, ..Default::default() });
         assert!(!rules.is_razdor_preset_on());
@@ -1227,7 +1241,7 @@ mod experimental_rules_save_tests {
         let table: BTreeSet<String> = SWITCHES.iter().map(|s| s.key.to_string()).collect();
         assert_eq!(table.len(), SWITCHES.len(), "no switch is listed twice");
         assert_eq!(table, saved, "the table lists every switch the save writes, and only those");
-        assert_eq!(ExperimentalRules::switches(Group::Fixes).count(), 11);
+        assert_eq!(ExperimentalRules::switches(Group::Fixes).count(), 12);
         assert_eq!(ExperimentalRules::switches(Group::Cheats).count(), 7);
     }
 
@@ -1373,6 +1387,23 @@ mod experimental_rules_save_tests {
         assert!(rules.is_razdor_preset_on() && rules.strict_initiative);
         rules.set_razdor_preset(false);
         assert!(!rules.strict_initiative);
+    }
+
+    /// «Расстановка новых юнитов» (`arrange_new_units`): off by default, in a new game, before the
+    /// rules were saved, and in a save without its key (the original's placement). Written only when
+    /// on; its name is the rules window's and the scenario mark's.
+    #[test]
+    fn the_arrange_new_units_switch_is_off_without_its_key() {
+        assert!(!ExperimentalRules::for_new_game().arrange_new_units);
+        assert!(!ExperimentalRules::before_the_rules_were_saved().arrange_new_units);
+        let old: ExperimentalRules = serde_json::from_str(r#"{"fast_ai": true, "strict_initiative": true}"#).unwrap();
+        assert!(!old.arrange_new_units);
+        let on = ExperimentalRules { arrange_new_units: true, ..Default::default() };
+        let json = serde_json::to_value(on).unwrap();
+        assert_eq!(json["arrange_new_units"].as_bool(), Some(true));
+        assert_eq!(serde_json::from_value::<ExperimentalRules>(json).unwrap(), on);
+        assert!(serde_json::to_value(ExperimentalRules::default()).unwrap().get("arrange_new_units").is_none(), "an off switch is not written");
+        assert_eq!(on.first_on(), Some("Arrange new units"));
     }
 
     /// A save with the parity keys missing (before them): the six inheritable switches read ON

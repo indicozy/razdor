@@ -10,9 +10,10 @@
 //! Choices where the sources are silent are marked *(guess)* and listed in mechanics.md §8.1.
 
 use super::content::{HeroClass, ItemId, UnitId, WageKind};
+use super::formation::{Row, Slot};
 use super::events::{find_unit, ArmyId, EventEngine, EventId, EventOutcome, EventWorld, Holder, Place, UnitRecord};
 use super::units::{SpellSlot, SPELL_SLOTS};
-use super::game::{troop_unit, unit_into_troop, Event, Foe, Game};
+use super::game::{arranged, troop_unit, unit_into_troop, Event, Foe, Game};
 use super::town::ServiceError;
 use super::units::Unit;
 use super::ai::troop_max_hp;
@@ -700,6 +701,15 @@ impl EventWorld for Game {
                 }
             }
         }
+        // Razdor's «Расстановка новых юнитов» (experimental, off by default): the joiner takes
+        // a cell by its strength and role and no unit moves. Razdor's deviation from the
+        // original, which puts every joiner on the first free cell (0x495ce0; auto-arrange
+        // 483b3c). Off, the cell above stands.
+        if self.experimental.arrange_new_units {
+            if let Some(s) = self.arranged_join_slot(&u, &taken) {
+                u.slot = s;
+            }
+        }
         self.squad.push(u);
         // «Автоматическая прокачка» (Razdor's): a unit that joins with an open promotion (taken
         // from an army at a level above 1) takes it at once.
@@ -707,6 +717,36 @@ impl EventWorld for Game {
         self.auto_promote_unit(joined);
         if let Some(a) = emptied {
             self.deactivate_army(a);
+        }
+    }
+
+    /// Whether the squad is the hero alone (squad[0]), no corpse beside him; read before a
+    /// joining event adds units. A corpse keeps its cell, and the auto-arrange below seats only
+    /// the living, so a squad with corpses takes the per-unit placement instead.
+    fn hero_alone(&self) -> bool {
+        self.squad.len() == 1
+    }
+
+    /// Razdor's `arrange_new_units` after a lone hero's event joins: auto-arrange the whole
+    /// living squad (as at load, 483b3c), then each weak unit but the hero goes to a free
+    /// reserve cell. Off, or no joiner (the squad is still the hero alone): nothing moves.
+    fn arrange_joined(&mut self, alone: bool) {
+        if !alone || self.squad.len() < 2 || !self.experimental.arrange_new_units {
+            return;
+        }
+        let player: Vec<(usize, &Unit)> = self.squad.iter().enumerate().filter(|(_, u)| u.alive()).collect();
+        for (i, s) in arranged(&self.content, &player, 0) {
+            self.squad[i].slot = s;
+        }
+        let strengths: Vec<i64> = self.squad.iter().filter(|u| u.alive()).map(|u| self.strength_of(u)).collect();
+        for k in 1..self.squad.len() {
+            if !self.squad[k].alive() || !is_weak(self.strength_of(&self.squad[k]), &strengths) {
+                continue;
+            }
+            let taken: Vec<Slot> = self.squad.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, u)| u.slot).collect();
+            if let Some(slot) = self.content.formation.free_in_row(&taken, Row::Reserve) {
+                self.squad[k].slot = slot;
+            }
         }
     }
 
@@ -1514,6 +1554,47 @@ impl Game {
             Holder::Player => None,
         }
     }
+}
+
+impl Game {
+    /// The unit's strength for the placement: its tactical strength with no building defence.
+    fn strength_of(&self, u: &Unit) -> i64 {
+        super::experience::tactical(&self.content, u.def, &u.stats(&self.content), 0) as i64
+    }
+
+    /// Where a joining unit goes under `arrange_new_units`, or None (the caller keeps the
+    /// original's cell). It never moves an existing unit. A weak unit (strength under half
+    /// the median of the living squad, itself included) takes a reserve cell first; then a
+    /// warrior takes the front, else the back, and each falls back to the reserve, then the
+    /// other fighting row.
+    fn arranged_join_slot(&self, u: &Unit, taken: &[Slot]) -> Option<Slot> {
+        let stats = u.stats(&self.content);
+        let s = self.strength_of(u);
+        let mut strengths: Vec<i64> = self.squad.iter().filter(|x| x.alive()).map(|x| self.strength_of(x)).collect();
+        strengths.push(s);
+        let mut order = Vec::with_capacity(4);
+        if is_weak(s, &strengths) {
+            order.push(Row::Reserve);
+        }
+        if super::battle::is_warrior(&stats) {
+            order.extend([Row::Front, Row::Reserve, Row::Back]);
+        } else {
+            order.extend([Row::Back, Row::Reserve, Row::Front]);
+        }
+        order.into_iter().find_map(|row| self.content.formation.free_in_row(taken, row))
+    }
+}
+
+/// True when `s` is under half the median of `strengths` (the mean of the two middle values
+/// of an even count), in whole numbers: `4 * s < low + high` of the sorted middle pair.
+fn is_weak(s: i64, strengths: &[i64]) -> bool {
+    let mut v = strengths.to_vec();
+    v.sort_unstable();
+    let n = v.len();
+    if n == 0 {
+        return false;
+    }
+    4 * s < v[(n - 1) / 2] + v[n / 2]
 }
 
 #[cfg(test)]
@@ -2731,7 +2812,7 @@ mod tests {
     fn experimental_rules_carry_to_next_map_and_restart() {
         let scenario = world(vec![]);
         let mut game = start(&scenario);
-        let rules = super::super::content::ExperimentalRules { simultaneous_bonuses: true, unlimited_items: true, two_potions: true, six_cells: false, free_units: false, auto_promotion: false, undying_units: false, fast_ai: false, bless_once: true, undead_poison_immune: false, unlimited_spells: false, merchant_item: true, rear_service_flat: false, building_store: false, death_curse_counter: false, no_corpse_garrison: false, strict_initiative: false, keep_xp: false, inherited: 0 };
+        let rules = super::super::content::ExperimentalRules { simultaneous_bonuses: true, unlimited_items: true, two_potions: true, six_cells: false, free_units: false, auto_promotion: false, undying_units: false, fast_ai: false, bless_once: true, undead_poison_immune: false, unlimited_spells: false, merchant_item: true, rear_service_flat: false, building_store: false, death_curse_counter: false, no_corpse_garrison: false, strict_initiative: false, arrange_new_units: false, keep_xp: false, inherited: 0 };
         game.experimental = rules;
         game.content = std::sync::Arc::new(game.content.with_experimental(rules));
         let next = game.hand_over("Road".into(), None);
@@ -4232,3 +4313,130 @@ mod real_maps {
     }
 }
 
+
+/// Razdor's «Расстановка новых юнитов» (`arrange_new_units`): where an event's joiners stand.
+#[cfg(test)]
+mod arrange_new_units_tests {
+    use super::*;
+    use crate::rules::content::testkit as ck;
+    use crate::rules::content::{ExperimentalRules, HeroClass, MagicDirection, MagicSchool, UnitDef};
+    use crate::rules::events::EventWorld;
+    use crate::rules::formation::Row;
+    use crate::rules::world::testkit::{hero, scenario, troop};
+    use std::sync::Arc;
+
+    /// Units 1–3 the hero classes, 4 a warrior, 5 a shooter, 6 a weak peasant (5 HP, no attack).
+    fn game(on: bool, class: HeroClass, start: &[u8]) -> Game {
+        let units = vec![
+            ck::warrior(1, 20, 5),
+            ck::mage(2, 10, MagicSchool::Elemental, MagicDirection::ToEnemy),
+            ck::shooter(3, 15),
+            ck::warrior(4, 10, 2),
+            ck::shooter(5, 8),
+            UnitDef { hits: 5, ..ck::unit(6, "peasant") },
+        ];
+        let base = ck::content(units, Vec::new());
+        let c = Arc::new(base.with_experimental(ExperimentalRules { arrange_new_units: on, ..Default::default() }));
+        let mut s = scenario(16, 12);
+        let troops: Vec<_> = start.iter().map(|&u| troop(u, 0, 1)).collect();
+        s.header.heroes[0] = hero(2, 2, 100, &troops);
+        Game::from_scenario(c, &s, class)
+    }
+
+    /// An event's joiners, the way the event engine adds them (events.rs, units_add).
+    fn join(g: &mut Game, units: &[u8]) {
+        let alone = g.hero_alone();
+        for &u in units {
+            g.add_unit(u, 0, None);
+        }
+        g.arrange_joined(alone);
+    }
+
+    fn rows(g: &Game) -> Vec<Row> {
+        g.squad.iter().map(|u| u.slot.row).collect()
+    }
+
+    #[test]
+    fn a_lone_mage_hero_steps_back_when_a_warrior_joins() {
+        let mut g = game(true, HeroClass::Archmage, &[]);
+        assert!(g.hero_alone());
+        join(&mut g, &[4]);
+        assert_eq!(rows(&g), vec![Row::Back, Row::Front]);
+    }
+
+    #[test]
+    fn shooters_joining_a_lone_warrior_hero_stand_behind_him() {
+        let mut g = game(true, HeroClass::Knight, &[]);
+        join(&mut g, &[3, 3]);
+        assert_eq!(rows(&g), vec![Row::Front, Row::Back, Row::Back]);
+    }
+
+    #[test]
+    fn units_already_in_the_army_never_move() {
+        let mut g = game(true, HeroClass::Archmage, &[5, 3]);
+        assert!(!g.hero_alone());
+        let before: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
+        join(&mut g, &[4]);
+        let after: Vec<Slot> = g.squad.iter().take(before.len()).map(|u| u.slot).collect();
+        assert_eq!(before, after);
+        assert_eq!(g.squad.last().unwrap().slot.row, Row::Front);
+    }
+
+    #[test]
+    fn a_weak_joiner_goes_to_the_reserve() {
+        let mut g = game(true, HeroClass::Knight, &[4, 4]);
+        join(&mut g, &[6]);
+        assert_eq!(g.squad.last().unwrap().slot.row, Row::Reserve);
+        // A strong one does not.
+        join(&mut g, &[4]);
+        assert_eq!(g.squad.last().unwrap().slot.row, Row::Front);
+    }
+
+    #[test]
+    fn a_hero_beside_a_corpse_is_not_alone() {
+        let mut g = game(true, HeroClass::Archmage, &[4]);
+        g.squad[1].hp = 0;
+        g.squad[1].died_at = Some(0);
+        assert!(!g.hero_alone());
+    }
+
+    #[test]
+    fn a_full_army_still_takes_the_joiner() {
+        let mut g = game(true, HeroClass::Knight, &[]);
+        while g.squad.len() < g.max_squad() {
+            let taken: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
+            let slot = g.content.formation.new_unit_slot(&taken).unwrap();
+            g.squad.push(Unit::new(&g.content, UnitId(4), slot));
+        }
+        join(&mut g, &[4]);
+        assert_eq!(g.squad.len(), g.max_squad());
+        let mut cells: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
+        cells.sort_by_key(|s| (s.row, s.col));
+        cells.dedup();
+        assert_eq!(cells.len(), g.squad.len(), "two units on one cell");
+    }
+
+    #[test]
+    fn off_the_joiners_take_the_originals_cells() {
+        for (class, start, joiners) in [
+            (HeroClass::Archmage, &[][..], &[4u8][..]),
+            (HeroClass::Knight, &[][..], &[3, 3][..]),
+            (HeroClass::Archmage, &[5, 3][..], &[4][..]),
+            (HeroClass::Knight, &[4, 4][..], &[6][..]),
+        ] {
+            let mut g = game(false, class, start);
+            let mut want = g.squad.clone();
+            for &u in joiners {
+                let taken: Vec<Slot> = want.iter().map(|u| u.slot).collect();
+                let slot = g.content.formation.new_unit_slot(&taken).unwrap();
+                want.push(Unit::new(&g.content, UnitId(u as u32), slot));
+            }
+            let hero = g.squad[0].slot;
+            join(&mut g, joiners);
+            assert_eq!(g.squad[0].slot, hero);
+            let got: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
+            let want: Vec<Slot> = want.iter().map(|u| u.slot).collect();
+            assert_eq!(got, want, "{class:?} {start:?} + {joiners:?}");
+        }
+    }
+}

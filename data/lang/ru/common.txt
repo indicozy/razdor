@@ -32,6 +32,7 @@ Store in your own buildings = Склад в своих зданиях
 Death curse on counter blows = Проклятие смерти при контрударе
 No corpses in garrisons = Мёртвых не оставлять в гарнизоне
 Strict initiative order = Строгий порядок инициативы
+Arrange new units = Расстановка новых юнитов
 Experience kept on promotion = Опыт при повышении сохраняется
 Razdor's rules = Правила Раздора
 Rules DT = Правила DT

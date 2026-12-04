@@ -3856,6 +3856,11 @@ fn ai_power_role(s: &Stats, plain: bool) -> (i32, AiRole) {
     (power, role)
 }
 
+/// Whether the battle AI takes `s` for a warrior (the plain-free role, as the AI sees it; 4836cc).
+pub(crate) fn is_warrior(s: &Stats) -> bool {
+    ai_power_role(s, false).1 == AiRole::Warrior
+}
+
 /// Community `Berserk` (c256c8): the attack modifier is `((maxHP − HP) × 75 × AB / maxHP) / 100`,
 /// two truncating divisions. Razdor fixes the original's bug: the product was 32-bit and
 /// wrapped for a Bastion's huge AB; here it is exact.

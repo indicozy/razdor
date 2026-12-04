@@ -201,6 +201,15 @@ impl Formation {
         }
     }
 
+    /// First free cell of `row` (its columns in [`Formation::col_order`]), None if the row is not
+    /// in the formation or is full.
+    pub fn free_in_row(&self, occupied: &[Slot], row: Row) -> Option<Slot> {
+        if !self.rows().contains(&row) {
+            return None;
+        }
+        self.col_order().into_iter().map(|col| Slot { row, col }).find(|s| self.contains(*s) && !occupied.contains(s))
+    }
+
     /// First free cell: the preferred row first, then the other fighting row, then the reserve.
     pub fn free_slot(&self, occupied: &[Slot], preferred: Row) -> Option<Slot> {
         let mut rows = vec![preferred];
