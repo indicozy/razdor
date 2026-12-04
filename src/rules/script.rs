@@ -720,9 +720,11 @@ impl EventWorld for Game {
         }
     }
 
-    /// Whether the squad is the hero alone (squad[0]); read before a joining event adds units.
+    /// Whether the squad is the hero alone (squad[0]), no corpse beside him; read before a
+    /// joining event adds units. A corpse keeps its cell, and the auto-arrange below seats only
+    /// the living, so a squad with corpses takes the per-unit placement instead.
     fn hero_alone(&self) -> bool {
-        !self.squad.is_empty() && self.squad.iter().skip(1).all(|u| !u.alive())
+        self.squad.len() == 1
     }
 
     /// Razdor's `arrange_new_units` after a lone hero's event joins: auto-arrange the whole
@@ -747,7 +749,6 @@ impl EventWorld for Game {
             }
         }
     }
-
 
     /// The unit leaves the army. The original's removal (0x496310) deletes the unit's record
     /// (the records below it shift up over it, 0x1db bytes each, worn items at +0xcd), and the
