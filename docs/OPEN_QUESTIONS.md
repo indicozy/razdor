@@ -978,6 +978,16 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
 
 ## Settled
 
+- **Button art picked by screen width** (settled 2026-12-04 as Razdor's own look). The original loads its six
+  button pictures once (`Btn1` 96×36, `Btn2` 128×36, `Btn3` 160×36, `Up` and `Down`; 0x4dd3f3–0x4dd46a) and its 14
+  windows that use them take a picture as it is: a window picks the width by picking the picture (the event window,
+  0x4aa209–0x4aa24f: Up, Down, and Up again for the hover state). No choice by text length and no stretching was
+  found there (the widget's draw function was not traced for scaling), so the original has only these three widths.
+  Other widths come only from Razdor's layout; for those `chrome::button_plan` makes the button by the recipe the six
+  were made with (`ui/marble_button.rs`: the marble cut, the bevel, the `SteelLine` outline walked as 0x48d1d4 walks
+  it), and a button as wide as a picture at its height is that picture. Picked by the button's own size, never the
+  screen's; see "How to draw a button" in `docs/flows/app-and-ui.md`.
+
 - **Imported maps: object order** (2026-11-30). Settled by design: `pack::compile` keeps the `[[object]]` file order for a
   package with `imported_from` (the importer writes scenario order), so a converted map lists its objects exactly as the
   original; hand-written packages are still sorted by cell. The corpus test compares objects in order (65 of 65 maps).

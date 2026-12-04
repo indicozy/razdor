@@ -1982,27 +1982,27 @@ fn battle_exit_window(title: &str, warning: &str, asking: &mut bool, retreat: bo
     // «Выйти из игры» is the map's game menu's only.
     let phone = super::display::dp_px().is_some();
     let by = 460.0 + (H - 460.0 - b1.1) / 2.0;
-    // (art, height, label, choice) of each button, in the row's order. «Код боя» is as tall as «Рестарт»
+    // (height, label, choice) of each button, in the row's order. «Код боя» is as tall as «Рестарт»
     // (the same text size as its neighbours).
-    let mut items: Vec<(&'static str, f32, String, Option<ExitChoice>)> = vec![
-        ("Btn3", b3.1, own("ExitGame", "ExitToMenu", n_("To the menu")), Some(ExitChoice::MainMenu)),
-        ("Btn2", b2.1, own("ExitGame", "Restart", n_("Restart")), Some(ExitChoice::Restart)),
+    let mut items: Vec<(f32, String, Option<ExitChoice>)> = vec![
+        (b3.1, own("ExitGame", "ExitToMenu", n_("To the menu")), Some(ExitChoice::MainMenu)),
+        (b2.1, own("ExitGame", "Restart", n_("Restart")), Some(ExitChoice::Restart)),
     ];
     if retreat {
-        items.push(("Btn2", b2.1, tr(n_("Retreat")).to_string(), Some(ExitChoice::Retreat)));
+        items.push((b2.1, tr(n_("Retreat")).to_string(), Some(ExitChoice::Retreat)));
     }
-    items.push(("Btn2", b2.1, tr(n_("Battle code")).to_string(), Some(ExitChoice::BattleCode)));
+    items.push((b2.1, tr(n_("Battle code")).to_string(), Some(ExitChoice::BattleCode)));
     if phone {
-        items.push(("Btn2", b2.1, tr(n_("Keys")).to_string(), Some(ExitChoice::Keys)));
+        items.push((b2.1, tr(n_("Keys")).to_string(), Some(ExitChoice::Keys)));
     }
-    items.push(("Btn1", b1.1, own("Buttons", "Cancel", n_("Cancel")), None));
+    items.push((b1.1, own("Buttons", "Cancel", n_("Cancel")), None));
     // Each label's width on its button, as drawn (`defeat_button` at the window's scale), plus a margin.
-    let needs: Vec<f32> = items.iter().map(|(_, h, label, _)| chrome::marble_label_width(h * o, label) / o + 12.0).collect();
+    let needs: Vec<f32> = items.iter().map(|(h, label, _)| chrome::marble_label_width(h * o, label) / o + 12.0).collect();
     let row = battle_exit_row(phone, (b3.0, b2.0, b1.0), retreat, true, &needs);
     let mut choice = None;
     let mut cancel = closed;
     let was_asking = *asking;
-    for ((_, bh, label, what), (x, bw)) in items.iter().zip(row.iter()) {
+    for ((bh, label, what), (x, bw)) in items.iter().zip(row.iter()) {
         let b = Rect::new(wx + x * o, wy + by * o, bw * o, bh * o);
         let over = !*asking && b.contains(crate::ui::widgets::pointer().into()) && !input_blocked();
         chrome::defeat_button(b, label, true, over && super::input::is_mouse_button_down(MouseButton::Left));

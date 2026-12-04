@@ -236,11 +236,12 @@ pub fn side_depth(x: u32, y: u32, w: u32, h: u32, state: State) -> Option<(Side,
     }
     let n = BEVEL_DEPTH;
     let dark = profile(state).dark_diagonals;
-    if dt < n && dr < n {
+    // A corner's split only where its two edges are the nearest (a button narrower than two bevels has the far side nearer).
+    if dt < n && dr < n && dt.min(dr) == d {
         let top = if dark { dt < dr } else { dt <= dr };
         return Some(if top { (Side::Top, dt) } else { (Side::Right, dr) });
     }
-    if db < n && dl < n {
+    if db < n && dl < n && db.min(dl) == d {
         let left = if dark { dl < db } else { dl <= db };
         return Some(if left { (Side::Left, dl) } else { (Side::Bottom, db) });
     }
@@ -306,19 +307,6 @@ pub fn assemble(marble: &Image, offset: (i32, i32), layer: &Layer) -> Image {
 /// A button `w` × `h` in `state` with the marble at `offset` and the outline from `steel`.
 pub fn button(marble: &Image, offset: (i32, i32), w: u32, h: u32, state: State, steel: &Image) -> Image {
     assemble(marble, offset, &bevel(w, h, state, steel))
-}
-
-/// `img`'s outline (the pixels [`perimeter_step`] walks) in `rgb` instead of the steel: Razdor's chosen tab.
-pub fn ring(img: &mut Image, rgb: [u8; 3]) {
-    let (w, h) = (img.width, img.height);
-    for y in 0..h {
-        for x in 0..w {
-            if perimeter_step(x, y, w, h).is_some() {
-                let i = ((y * w + x) * 4) as usize;
-                img.rgba[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -599,19 +587,26 @@ mod tests {
         assert!(over.is_empty(), "over the bounds (middle {MIDDLE_MAX}, bevel middle + {BEVEL_OVER_MIDDLE_MAX}): {over:#?}");
     }
 
-    /// A ringed button is the button with every outline pixel in the ring's colour, opaque; nothing inside changes.
+    /// A button narrower than its two bevels (2 × [`BEVEL_DEPTH`]) is made at its own width: the bevels meet in the
+    /// middle, each no deeper than half the width, the outline still on both sides; nothing wider is made.
     #[test]
-    fn a_ring_recolours_the_outline_only() {
+    fn a_narrow_button_has_thinner_bevels() {
         let m = synthetic_marble(10, 8);
         let steel = Image { width: 8, height: 2, rgba: (0..16u8).flat_map(|i| [i * 10, i, 255 - i, 255]).collect() };
-        let (w, h) = (40, 36);
-        let plain = button(&m, offset(State::Up), w, h, State::Up, &steel);
-        let mut ringed = plain.clone();
-        ring(&mut ringed, [255, 209, 107]);
-        for y in 0..h {
-            for x in 0..w {
-                let want = if perimeter_step(x, y, w, h).is_some() { [255, 209, 107, 255] } else { px(&plain, x, y) };
-                assert_eq!(px(&ringed, x, y), want, "({x}, {y})");
+        let h = 36;
+        for w in 1..BEVEL_DEPTH * 2 {
+            for state in [State::Up, State::Down] {
+                let b = button(&m, offset(state), w, h, state, &steel);
+                assert_eq!((b.width, b.height), (w, h), "{w} wide, {state:?}");
+                for y in 0..h {
+                    for x in 0..w {
+                        let (_, d) = side_depth(x, y, w, h, state).expect("no middle in a button this narrow");
+                        let nearest = x.min(w - 1 - x).min(y).min(h - 1 - y);
+                        assert_eq!(d, nearest, "({x}, {y}) of {w} × {h}, {state:?}: the depth is the nearest edge's");
+                        assert!(d <= (w - 1) / 2, "({x}, {y}) of {w} is {d} deep");
+                    }
+                    assert!(perimeter_step(0, y, w, h).is_some() && perimeter_step(w - 1, y, w, h).is_some(), "the outline on both sides of row {y}");
+                }
             }
         }
     }

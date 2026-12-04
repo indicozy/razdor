@@ -82,11 +82,13 @@ pub fn row_cells<const N: usize>(r: Rect) -> [Rect; N] {
     std::array::from_fn(|i| Rect::new(r.x + i as f32 * (w + gap), r.y, w, r.h))
 }
 
-/// A button of the row: a marble button as every other one ([`chrome::button_frame`]), Down and ringed
-/// in gold while `lit` (Razdor's chosen tab). A hover edge marks an unlit one.
+/// A button of the row: a marble button as every other one ([`chrome::button_frame`]), Down while `lit`.
+/// A hover edge marks an unlit one.
 fn row_face(r: Rect, lit: bool, hover: bool) {
-    chrome::button_frame(r, lit, lit.then_some(chrome::GOLD));
-    if hover && !lit {
+    chrome::button_frame(r, lit);
+    if lit {
+        draw_rectangle_lines(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0, 2.0, ACCENT);
+    } else if hover {
         draw_rectangle_lines(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0, 1.0, INK);
     }
 }
