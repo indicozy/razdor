@@ -13,6 +13,11 @@ It runs in a Podman container behind nginx on `https://razdor.indicozy.dev/api` 
 strips `/api`, so the routes are `/v1/...` on the service) and listens on 127.0.0.1. Deploy and operation:
 `server/deploy/README.md`.
 
+The website has two homes. The new site (`site/`, Astro) is served by the owner's server at the root of
+`https://razdor.indicozy.dev/` (the `root-copy` job of `.github/workflows/pages.yml`, pulled by the server).
+GitHub Pages and GitVerse Pages keep the old hand-made site (the `gh-pages` branch) with a notice bar that it moved
+(`tools/site/moved_banner.py`, run by the Pages build and by `tools/gitverse/publish_site.py`); the wiki and `config.json` stay there.
+
 ### Endpoints
 
 | Method and path | What | Auth |

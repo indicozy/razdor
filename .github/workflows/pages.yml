@@ -1,11 +1,9 @@
-# Deploys GitHub Pages (https://indicozy.github.io/razdor/): the Razdor website (site/, Astro) at the root and
-# the player wiki (wiki/, Starlight) under wiki/. Nothing comes from the gh-pages branch any more: the site's
-# pictures are not in git. They are the asset site-art.zip of the pre-release site-art, made by
-# tools/site/art_pack.py from the owner's install; this workflow downloads it at build time. If it is missing
-# the site builds without pictures (every picture degrades gracefully).
-# Pages' source is "GitHub Actions". The owner's server gets the same site at the root of
-# https://razdor.indicozy.dev/ (job root-copy): it is packed as site.tar.gz, the one asset of the pre-release
-# site-latest (docs/specs/own-mirror-2026-11-24.md). The app reads config.json from the Pages root: it must stay.
+# Deploys GitHub Pages (https://indicozy.github.io/razdor/) and the player wiki (wiki/, Starlight) under wiki/.
+# Pages serves the OLD hand-made site (the gh-pages branch, checked out as old-site/) with a notice bar at the
+# top of each page saying the site moved to https://razdor.indicozy.dev (tools/site/moved_banner.py). The new
+# site (site/, Astro) is not on Pages: the owner's server gets it at https://razdor.indicozy.dev/ (job root-copy).
+# The app reads config.json from the Pages root: it must stay.
+# Pages' source is "GitHub Actions".
 name: Pages
 
 on:
@@ -38,6 +36,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/checkout@v5
+        with:
+          ref: gh-pages
+          path: old-site
+
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -52,34 +55,18 @@ jobs:
           RAZDOR_WIKI_BASE: /razdor/wiki
         run: npm ci && npm run build
 
-      # The site's pictures (not in git). A missing pack means a site without pictures, not a failed deploy.
-      - name: Download the site's pictures
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p art-pack
-          if gh release download site-art -p site-art.zip -R "$GITHUB_REPOSITORY" -D art-pack --clobber; then
-            unzip -q -o art-pack/site-art.zip -d site/public
-          else
-            echo "::warning::the site-art release is missing: the site is built without pictures"
-          fi
-
-      - name: Build the site
-        working-directory: site
-        env:
-          RAZDOR_SITE_BASE: /razdor/
-        run: npm ci && npm run build
-
       - name: Assemble the Pages site
         run: |
-          mkdir -p out/wiki
-          cp -r site/dist/. out/
+          mkdir -p out
+          cp -r old-site/. out/
+          rm -rf out/.git out/.github
+          rm -rf out/wiki && mkdir -p out/wiki
           cp -r wiki/dist/. out/wiki/
           # The remote config the app reads (https://indicozy.github.io/razdor/config.json). Source:
           # data/remote/config.json; the owner's server copies it from here (docs/specs/own-mirror-2026-11-24.md).
           cp data/remote/config.json out/config.json
           touch out/.nojekyll
-          python3 -I tools/site/canonical.py out
+          python3 -I tools/site/moved_banner.py out
 
       - uses: actions/upload-pages-artifact@v3
         with:
