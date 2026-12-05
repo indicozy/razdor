@@ -209,7 +209,10 @@ pub fn poll() -> Option<PadState> {
     use gilrs::{Axis, Button as B, EventType, GamepadId, Gilrs};
 
     struct Pads {
-        gilrs: Option<Gilrs>,
+        // Razdor's guard: the Gilrs is never dropped. Its drop at thread exit joins its own
+        // thread, which panics when that thread was already killed (the process ending from
+        // inside a system DLL, backlog 1721). The OS frees it at exit.
+        gilrs: Option<std::mem::ManuallyDrop<Gilrs>>,
         active: Option<GamepadId>,
     }
     local! {
@@ -218,7 +221,7 @@ pub fn poll() -> Option<PadState> {
     PADS.with(|p| {
         let mut p = p.borrow_mut();
         let pads = p.get_or_insert_with(|| Pads {
-            gilrs: Gilrs::new().map_err(|e| razdor::diag!("gamepads: {e}")).ok(),
+            gilrs: Gilrs::new().map_err(|e| razdor::diag!("gamepads: {e}")).ok().map(std::mem::ManuallyDrop::new),
             active: None,
         });
         let Some(gilrs) = pads.gilrs.as_mut() else { return xinput::poll() };
