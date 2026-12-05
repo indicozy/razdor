@@ -87,6 +87,18 @@ impl<T: 'static> Local<T> {
         // never moved or dropped while `f` runs (its mutation goes through the cell types).
         f(unsafe { &*value })
     }
+
+    /// Runs `f` on this thread's value when the table is still there, else `None`: like
+    /// `LocalKey::try_with`. For the code that can run while the thread's values are being
+    /// destroyed (the panic hook, backlog 1721), where `with` would panic.
+    pub fn try_with<R>(&'static self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        // The one std thread local holds every value; destroyed or being destroyed, `with`
+        // below would panic.
+        if SLOTS.try_with(|_| ()).is_err() {
+            return None;
+        }
+        Some(self.with(f))
+    }
 }
 
 impl<T: Copy + 'static> Local<Cell<T>> {
@@ -173,7 +185,7 @@ macro_rules! local {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU8};
 
     local! {
         static COUNTER: Cell<u32> = const { Cell::new(10) };
@@ -200,6 +212,24 @@ mod tests {
     }
     local! {
         static DROPS: Dropper = Dropper;
+    }
+
+    /// Calls `try_with` on another local when its thread ends: std runs the thread-local
+    /// destructors by then, so the table is being destroyed and `try_with` must answer `None`
+    /// instead of panicking (backlog 1721: the panic hook runs in this spot too, and a second
+    /// panic there aborts the process).
+    struct TryInDrop;
+    /// 0 = the drop did not run, 1 = `try_with` got `None`, 2 = it got `Some`.
+    static TRY_IN_DROP: AtomicU8 = AtomicU8::new(0);
+    impl Drop for TryInDrop {
+        fn drop(&mut self) {
+            let got = TRY_IN_DROP_TARGET.try_with(|_| ());
+            TRY_IN_DROP.store(if got.is_none() { 1 } else { 2 }, Ordering::SeqCst);
+        }
+    }
+    local! {
+        static TRY_IN_DROP_TARGET: Cell<u32> = const { Cell::new(0) };
+        static IN_DROP: TryInDrop = TryInDrop;
     }
 
     #[test]
@@ -260,6 +290,18 @@ mod tests {
         assert!(!DROPPED.load(Ordering::SeqCst));
         std::thread::spawn(|| DROPS.with(|_| ())).join().unwrap();
         assert!(DROPPED.load(Ordering::SeqCst), "the thread's value was dropped with the thread");
+    }
+
+    #[test]
+    fn try_with_is_none_while_the_thread_values_are_dropped() {
+        // The thread must end without a panic: its table is destroyed, and the drop of its
+        // value asks another local with `try_with` (backlog 1721).
+        std::thread::spawn(|| IN_DROP.with(|_| ())).join().unwrap();
+        assert_eq!(
+            TRY_IN_DROP.load(Ordering::SeqCst),
+            1,
+            "inside the thread-local destructors `try_with` must answer None"
+        );
     }
 
     /// Fails if std's `thread_local!` comes back anywhere in `src/` but here: each one takes a

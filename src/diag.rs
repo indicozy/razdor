@@ -257,9 +257,20 @@ fn install_panic_hook() {
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "(no message)".into());
         let place = info.location().map_or(String::new(), |l| format!(" at {}:{}", l.file(), l.line()));
-        let quiet = QUIET.with(|q| q.get() > 0);
+        // Razdor's guard: the hook can run inside the thread-local destructors (the process
+        // ending from inside a system DLL, backlog 1721), where `with` panics again and aborts
+        // the log, so ask the flag with `try_with`.
+        let quiet = QUIET.try_with(|q| q.get() > 0).unwrap_or(false);
         if quiet {
             log(&format!("caught panic in thread '{name}'{place}: {msg}"));
+            return;
+        }
+        // Razdor's guard: macroquad's own audio context (made at start; Razdor does not use it
+        // on Windows, `ui::audio::output`) panics this way in its audio thread when the machine
+        // has no sound device (backlog 1722). The game runs on without sound: one line, no
+        // backtrace, no crash report.
+        if audio_thread_panic(&name, info.location().map_or("", |l| l.file())) {
+            log(&format!("audio: the sound thread stopped (no output device?){place}: {msg}"));
             return;
         }
         let bt = std::backtrace::Backtrace::force_capture();
@@ -278,6 +289,14 @@ fn install_panic_hook() {
             }
         }
     }));
+}
+
+/// Whether this is macroquad's own audio thread giving up on the sound device: macroquad makes
+/// its audio context at start and, on Windows, panics in it ("GetDefaultAudioEndPoint failed")
+/// when the machine has no output device (backlog 1722). Razdor does not use that context on
+/// Windows (`ui::audio::output`), so it is not Razdor's failure: the game runs on without sound.
+fn audio_thread_panic(thread: &str, file: &str) -> bool {
+    thread != "main" && file.contains("quad-snd")
 }
 
 /// What a player can do about a failure that has a known cause outside the game, in Russian
@@ -345,7 +364,7 @@ fn redirect_output(file: &File) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_log_file, known_cause, threshold_from};
+    use super::{audio_thread_panic, create_log_file, known_cause, threshold_from};
 
     #[test]
     fn the_debug_mode_turns_the_profiling_on_and_off_at_run_time() {
@@ -392,6 +411,15 @@ mod tests {
         assert!(known_cause("WGL_ARB_pixel_format is required").is_some_and(|h| h.contains("opengl32.dll")));
         assert!(known_cause("WGL: Failed to create dummy context").is_some());
         assert!(known_cause("index out of bounds: the len is 3 but the index is 7").is_none());
+    }
+
+    #[test]
+    fn the_audio_thread_panic_of_a_missing_sound_device_is_recognised() {
+        // macroquad's quad-snd panics here with no output device (backlog 1722).
+        let quad_snd = "C:\\cargo\\registry\\src\\quad-snd-0.2.8\\src\\wasapi_snd.rs";
+        assert!(audio_thread_panic("unnamed", quad_snd));
+        assert!(!audio_thread_panic("main", quad_snd), "the main thread is not the audio thread");
+        assert!(!audio_thread_panic("unnamed", "src/ui/map.rs"), "only quad-snd's own files");
     }
 }
 
