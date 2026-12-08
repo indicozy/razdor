@@ -206,7 +206,16 @@ jobs:
       - name: Build razdor-unsigned.apk (no secrets here)
         env:
           RAZDOR_ANDROID_UNSIGNED: "1"
+          # The unstripped librazdor.so of each ABI, for tools/crash/symbolize.py (the APK stays stripped).
+          RAZDOR_SYMBOLS_DIR: ${{ runner.temp }}/symbols
         run: sh scripts/dist-android.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: razdor-android-symbols
+          path: ${{ runner.temp }}/symbols
+          retention-days: 90
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         with:

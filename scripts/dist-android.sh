@@ -112,7 +112,10 @@ strip_apk_libs() {
         echo "zipalign not found beside $APKSIGNER" >&2
         exit 1
     fi
-    apk_abs="$PWD/$APK"
+    case "$APK" in
+        /*) apk_abs="$APK" ;;
+        *) apk_abs="$PWD/$APK" ;;
+    esac
     work="dist/strip-work"
     rm -rf "$work"
     for pair in aarch64-linux-android:arm64-v8a armv7-linux-androideabi:armeabi-v7a x86_64-linux-android:x86_64; do
