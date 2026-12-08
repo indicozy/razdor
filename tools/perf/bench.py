@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Razdor performance bench: one binary over the fixed scene matrix, for the release check.
 
-The release skill runs it headless on the RTX 4060 (`--gpu-4060`, the release default): a private
-Xvfb, the game drawn by VirtualGL on the 4060's EGL device, uncapped, about 10 minutes, no window and
+The release skill runs it headless on the second RTX 5060 Ti (`--gpu-5060ti`, the release default; the RTX 4060 is gone,
+2026-12-09): a private Xvfb, the game drawn by VirtualGL on that card's EGL device, uncapped, about 10 minutes, no window and
 no owner needed. `compare.py` then judges the result against the last release's baseline. The owner's
 monitor (`--display`) is an optional extra (its 180 Hz cap hides close-up costs); `--xvfb` is software
 GL, relative numbers only. Stdlib only: run it as `python3 -I tools/perf/bench.py ...`, pinned like every
 heavy job (CPUs 8-19 at nice 19; the bench adds that prefix to the game itself, but pin the bench too).
 
-  # the release check: the RTX 4060, headless, uncapped
-  nice -n 19 taskset -c 8-19 python3 -I tools/perf/bench.py --bin <razdor> --gpu-4060 --commit <id> \
+  # the release check: the second RTX 5060 Ti (PCI 05:00.0), headless, uncapped
+  nice -n 19 taskset -c 8-19 python3 -I tools/perf/bench.py --bin <razdor> --gpu-5060ti --commit <id> \
     --label X.Y.Z --out <result.json> --md <table.md>
   # the owner's GPU (a fullscreen window on :0, moved to i3 workspace 6 if asked; optional extra)
   python3 -I tools/perf/bench.py --bin <razdor> --display :0 --workspace 6 --out <result.json>
@@ -22,7 +22,7 @@ Matrix (the same scenes as docs/perf/2026-11-12-atmosphere-performance.md):
   views   flat, 25d (tilted), third (third person), set in the saved settings
   effects off (the game's defaults: no atmosphere), on (sun shadows, clouds, live water, weather, the
           living world, 23:00), set by RAZDOR_* switches
-  --gpu-4060 runs GPU_MATRIX (six cells: rk3-start flat and 25d off; db-zoomout 25d and third, off and
+  --gpu-5060ti runs GPU_MATRIX (six cells: rk3-start flat and 25d off; db-zoomout 25d and third, off and
           on), 3 runs each. A run lasts --seconds (25) after its first frame and its first
           --skip-seconds (5) of frames are dropped (the frame log is written every 5 s, so about 20 s
           are kept). The other backends run each cell --runs (3) times for --frames (400) frames, the
@@ -31,7 +31,7 @@ Matrix (the same scenes as docs/perf/2026-11-12-atmosphere-performance.md):
   # gameplay cells: a JSON file of named cells ({name: {RAZDOR_* switches}}), run on their own, e.g. a
   # hero walking (`walk:<map>:dx,dy`) with the terrain switches; --views flat --effects off keeps them
   # at the game's defaults. Walk cells must step (a walk-step frame) or the run fails.
-  python3 -I tools/perf/bench.py --bin <razdor> --gpu-4060 --cells tools/perf/cells/terrain-ab.json \
+  python3 -I tools/perf/bench.py --bin <razdor> --gpu-5060ti --cells tools/perf/cells/terrain-ab.json \
     --views flat --effects off --scenes tryn-walk-A,tryn-walk-Adesk --size 2400x1080 --out <r.json>
   # --cpus 16-19 pins the bench and the game (default 8-19); CPUs 0-7 are refused.
 
@@ -51,7 +51,7 @@ The game's own switches (RAZDOR_*) are dropped from the environment; the setting
 into a private save dir per run, so the owner's saves and settings are never read or changed.
 
 Exit codes: 0 all cells measured; 1 a run failed (the table says which); 2 usage or a missing install or
-binary; 3 the GPU is not the RTX 4060 (device check) or the renderer is not NVIDIA (no run is made).
+binary; 3 the GPU is not the second RTX 5060 Ti (device check) or the renderer is not NVIDIA (no run is made).
 """
 
 import argparse
@@ -99,9 +99,9 @@ BASE_SETTINGS = {
 CAP_TOLERANCE = 0.97  # a cell within 97%..103% of the refresh rate is capped (held by vsync)
 SCHEMA = 1
 
-# The headless RTX 4060 (--gpu-4060). The card is checked against its PCI address and name first.
-GPU_BACKEND = 'gpu-4060'
-GPU_PCI = '0000:05:00.0'  # the RTX 4060; the 5060 Ti (01:00.0) is never used here
+# The headless second RTX 5060 Ti (--gpu-5060ti). The card is checked against its PCI address and name first.
+GPU_BACKEND = 'gpu-5060ti'
+GPU_PCI = '0000:05:00.0'  # the second RTX 5060 Ti; the first (01:00.0) is the owner's display card, never used here
 
 
 def _card_of(pci):
@@ -115,7 +115,7 @@ def _card_of(pci):
 
 
 GPU_DEVICE = _card_of(GPU_PCI)  # VirtualGL's EGL device
-GPU_NAME = 'RTX 4060'
+GPU_NAME = 'RTX 5060 Ti'
 GPU_MATRIX = [  # the six cells of the release check (scene, view, effects)
     ('rk3-start', 'flat', 'off'), ('rk3-start', '25d', 'off'),
     ('db-zoomout', '25d', 'off'), ('db-zoomout', '25d', 'on'),
@@ -405,17 +405,17 @@ def run_once(args, binary, dt_dir, scene, view, effect, rep, run_dir):
 
 
 def gpu_index_for_device():
-    """The nvidia-smi index of the RTX 4060, after checking that GPU_DEVICE is that card (PCI
+    """The nvidia-smi index of the second RTX 5060 Ti, after checking that GPU_DEVICE is that card (PCI
     GPU_PCI) and that nvidia-smi names it. Exits 3 when it is not."""
     card = os.path.basename(GPU_DEVICE)
     if not os.path.exists(GPU_DEVICE):
-        die(f'{GPU_DEVICE} does not exist: VirtualGL needs the RTX 4060 render device', code=3)
+        die(f'{GPU_DEVICE} does not exist: VirtualGL needs the RTX 5060 Ti render device', code=3)
     try:
         pci = os.path.basename(os.path.realpath(f'/sys/class/drm/{card}/device'))
     except OSError:
         pci = ''
     if pci != GPU_PCI:
-        die(f'{GPU_DEVICE} is PCI {pci or "unknown"}, not the RTX 4060 ({GPU_PCI}); '
+        die(f'{GPU_DEVICE} is PCI {pci or "unknown"}, not the {GPU_NAME} ({GPU_PCI}); '
             f'check /sys/class/drm/{card}/device and set GPU_DEVICE', code=3)
     try:
         out = subprocess.run(['nvidia-smi', '--query-gpu=index,pci.bus_id,name', '--format=csv,noheader'],
@@ -482,7 +482,7 @@ def gpu_env_base(display, xdg):
 
 
 def gpu_renderer(display, xdg):
-    """The renderer string VirtualGL gives on the 4060's device (`glxinfo -B`), exits 3 when not NVIDIA."""
+    """The renderer string VirtualGL gives on the 5060 Ti's device (`glxinfo -B`), exits 3 when not NVIDIA."""
     try:
         out = subprocess.run(PIN + ['vglrun', '-d', GPU_DEVICE, 'glxinfo', '-B'], env=gpu_env_base(display, xdg),
                              capture_output=True, text=True, timeout=120).stdout
@@ -491,13 +491,13 @@ def gpu_renderer(display, xdg):
     m = re.search(r'OpenGL renderer string: (.*)', out)
     renderer = m.group(1).strip() if m else ''
     if 'NVIDIA' not in renderer:
-        die(f'the renderer is {renderer or "unknown"!r}, not NVIDIA: the frames would not come from the RTX 4060',
+        die(f'the renderer is {renderer or "unknown"!r}, not NVIDIA: the frames would not come from the RTX 5060 Ti',
             code=3)
     return renderer
 
 
 def gpu_run_once(args, binary, dt_dir, scene, view, effect, run_dir, display, xdg, gpu_index):
-    """One uncapped run on the RTX 4060: `--seconds` after the first frame, then the game is stopped."""
+    """One uncapped run on the RTX 5060 Ti: `--seconds` after the first frame, then the game is stopped."""
     load1 = os.getloadavg()[0]
     prepare_run_dir(run_dir, view)
     env, csv_path, log_path = game_env(args, dt_dir, scene, effect, run_dir, snapshot=False)
@@ -650,7 +650,7 @@ def run_cells(args, cells, base, result, once):
 
 
 def run_gpu_matrix(args, binary, dt_dir, cells, base, result):
-    """The RTX 4060 matrix: a private Xvfb, the renderer check, the cells, and the Xvfb stopped at the end."""
+    """The RTX 5060 Ti matrix: a private Xvfb, the renderer check, the cells, and the Xvfb stopped at the end."""
     gpu_index = gpu_index_for_device()
     xdg = os.path.join(base, 'xdg')
     shutil.rmtree(xdg, ignore_errors=True)
@@ -715,8 +715,11 @@ def main():
     back = ap.add_mutually_exclusive_group(required=True)
     back.add_argument('--display', metavar=':N', help='run on this display (the owner: :0)')
     back.add_argument('--xvfb', action='store_true', help='software GL on an invisible Xvfb (relative numbers)')
-    back.add_argument('--gpu-4060', '--egl-4060', dest='gpu', action='store_true',
-                      help='the RTX 4060, headless: a private Xvfb, VirtualGL, uncapped (the release check)')
+    back.add_argument('--gpu-5060ti', dest='gpu', action='store_true',
+                      help='the second RTX 5060 Ti (PCI 05:00.0), headless: a private Xvfb, VirtualGL, uncapped '
+                           '(the release check)')
+    # hidden aliases of --gpu-5060ti: the old commands (and the RTX 4060 era) keep working
+    back.add_argument('--gpu-4060', '--egl-4060', dest='gpu', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--workspace', type=int, help='i3 workspace to move the game window to (display runs)')
     ap.add_argument('--out', required=True, help='the result JSON to write')
     ap.add_argument('--md', help='also write the Markdown table here (default: printed to stdout)')
@@ -725,17 +728,17 @@ def main():
                     help='the git commit the binary was built from (the release passes `git rev-parse --short HEAD`)')
     ap.add_argument('--machine', default='unlabelled', help='the machine, for the baseline file')
     ap.add_argument('--dt-dir', help='the install (default: RAZDOR_DT_DIR)')
-    ap.add_argument('--size', help='render size (default: 2560x1440 on a display, 1280x800 on Xvfb, 1024x768 on the 4060)')
+    ap.add_argument('--size', help='render size (default: 2560x1440 on a display, 1280x800 on Xvfb, 1024x768 on the GPU backend)')
     ap.add_argument('--refresh', type=int, help='the monitor rate for the cap check (default 180 on a display, 0 otherwise)')
     ap.add_argument('--scenes', help='comma list of scenes (or cells); default all built-in scenes, or all cells of --cells')
     ap.add_argument('--views', default=','.join(VIEWS), help='comma list, default all')
     ap.add_argument('--effects', default=','.join(EFFECTS), help='comma list, default off,on')
     ap.add_argument('--runs', type=int, default=3)
-    ap.add_argument('--frames', type=int, default=400, help='frames per run (not the 4060 backend)')
-    ap.add_argument('--skip', type=int, default=100, help='frames dropped per run (not the 4060 backend)')
-    ap.add_argument('--seconds', type=float, default=GPU_SECONDS, help='the 4060 backend: seconds per run after the first frame')
+    ap.add_argument('--frames', type=int, default=400, help='frames per run (not the GPU backend)')
+    ap.add_argument('--skip', type=int, default=100, help='frames dropped per run (not the GPU backend)')
+    ap.add_argument('--seconds', type=float, default=GPU_SECONDS, help='the GPU backend: seconds per run after the first frame')
     ap.add_argument('--skip-seconds', type=float, default=GPU_SKIP_SECONDS,
-                    help='the 4060 backend: seconds of frames dropped per run')
+                    help='the GPU backend: seconds of frames dropped per run')
     ap.add_argument('--run-timeout', type=int, default=600, help='seconds per run')
     ap.add_argument('--work', help='scratch folder for the run dirs (default: target/perf-bench)')
     ap.add_argument('--keep', action='store_true', help='keep the run folders (frame CSVs, logs)')
@@ -746,9 +749,9 @@ def main():
         die(f'not an executable: {args.bin}')
     if args.gpu:
         if args.workspace:
-            die('--workspace is for the owner\'s display run, not the 4060 backend')
+            die('--workspace is for the owner\'s display run, not the GPU backend')
         if args.refresh:
-            die('the 4060 backend is uncapped: no --refresh')
+            die('the GPU backend is uncapped: no --refresh')
         if not args.size:
             args.size = GPU_SIZE
         args.refresh = 0
