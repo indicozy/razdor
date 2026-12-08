@@ -73,6 +73,12 @@ New module `src/telemetry/native.rs`, armed by `telemetry::start` once the hub's
   old action ends the process as before; for SIGABRT re-raise with `libc::raise`). Windows: return
   `EXCEPTION_CONTINUE_SEARCH`.
 - Sound device failures stay unreported as now (they are panics, not touched here).
+- The panic hook's trace (backlog 1728, 2026-12-08): Android SIGABRTs ended with Rust's "thread
+  caused non-unwinding panic" and no line from Razdor's hook. The hook's first statement now calls
+  `native::note_hook_entry` (a counter, and the first message in a static ASCII buffer of 200
+  bytes), and every native report ends with `panic hook: entered N` and, when one was kept,
+  `panic message: …`. `entered 0` on an abort means another hook ran. miniquad's own Android hook
+  (logcat only) is off (`Platform::android_panic_hook = false`, `main::conf`).
 
 ## Part B: Android exit reasons
 

@@ -248,6 +248,16 @@ fn summary(path: Option<&std::path::Path>) {
 
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
+        // First thing: a native abort after this point (backlog 1728) shows that the hook ran, and
+        // its message. Built from the payload and location only; no thread lookup yet.
+        let first = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "(no message)".into());
+        let first_place = info.location().map_or(String::new(), |l| format!(" at {}:{}", l.file(), l.line()));
+        crate::telemetry::native::note_hook_entry(&format!("{first}{first_place}"));
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("unnamed").to_string();
         let msg = info

@@ -23,6 +23,8 @@ const REPORT_MAX: usize = 8192;
 const PATH_MAX: usize = 1024;
 /// The longest screen name kept (the rest is cut).
 pub(crate) const SCREEN_MAX: usize = 63;
+/// The longest panic message of the panic hook's entry kept for the report (the rest is cut).
+const HOOK_MSG_MAX: usize = 200;
 
 /// What the handler saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +47,10 @@ pub struct Report<'a> {
     pub screen: &'a [u8],
     /// Unix seconds.
     pub at: u64,
+    /// How many times Razdor's panic hook was entered (0: it never ran, e.g. another hook replaced it).
+    pub hook_entries: usize,
+    /// The message of the first hook entry, cleaned by [`hook_message_bytes`] (empty: none).
+    pub hook_message: &'a [u8],
 }
 
 /// A static that the handler reads. Written only by [`arm`], before the handler is installed, and
@@ -68,10 +74,42 @@ static REPORT: Shared<[u8; REPORT_MAX]> = Shared(UnsafeCell::new([0; REPORT_MAX]
 static PATH: Shared<[u8; PATH_MAX]> = Shared(UnsafeCell::new([0; PATH_MAX]));
 #[cfg(windows)]
 static PATH: Shared<[u16; PATH_MAX]> = Shared(UnsafeCell::new([0; PATH_MAX]));
+/// How many times Razdor's panic hook was entered (`diag`), and the message of the first entry.
+static HOOK_ENTRIES: AtomicUsize = AtomicUsize::new(0);
+static HOOK_MSG_CLAIMED: AtomicBool = AtomicBool::new(false);
+static HOOK_MSG_BUF: [AtomicU8; HOOK_MSG_MAX] = [const { AtomicU8::new(0) }; HOOK_MSG_MAX];
+static HOOK_MSG_LEN: AtomicUsize = AtomicUsize::new(0);
 
 /// Records that a Rust panic was reported: the handler then writes nothing (`crash::note_panic`).
 pub fn note_panicked() {
     PANICKED.store(true, SeqCst);
+}
+
+/// Records that Razdor's panic hook was entered, with its message (`diag`, called first thing in
+/// the hook). Only the first entry's message is kept, so a later abort shows what panicked first.
+/// Lock-free and allocation-free: the hook runs on any thread, and a native abort may follow it.
+pub fn note_hook_entry(message: &str) {
+    HOOK_ENTRIES.fetch_add(1, SeqCst);
+    if HOOK_MSG_CLAIMED.swap(true, SeqCst) {
+        return;
+    }
+    let mut buf = [0u8; HOOK_MSG_MAX];
+    let n = hook_message_bytes(message, &mut buf);
+    for (slot, &b) in HOOK_MSG_BUF.iter().zip(&buf[..n]) {
+        slot.store(b, Relaxed);
+    }
+    HOOK_MSG_LEN.store(n, Release);
+}
+
+/// Copies a panic message for the report: printable ASCII only (a cut inside a multi-byte character
+/// would make the JSON invalid), at most [`HOOK_MSG_MAX`] bytes. Returns the number of bytes written.
+fn hook_message_bytes(message: &str, out: &mut [u8; HOOK_MSG_MAX]) -> usize {
+    let mut n = 0;
+    for b in message.bytes().take(HOOK_MSG_MAX) {
+        out[n] = if (0x20..0x7f).contains(&b) { b } else { b' ' };
+        n += 1;
+    }
+    n
 }
 
 /// Copies the screen name for the handler: ASCII, at most [`SCREEN_MAX`] bytes, no `"`, no `\`
@@ -219,6 +257,14 @@ pub fn format_report(out: &mut [u8], r: &Report) -> usize {
             w.hex_min((ip - r.base) as u64);
         }
     }
+    w.nl();
+    w.str("panic hook: entered ");
+    w.dec(r.hook_entries as u64);
+    if !r.hook_message.is_empty() {
+        w.nl();
+        w.str("panic message: ");
+        w.esc(r.hook_message);
+    }
     w.str("\"}");
     if w.fits {
         w.len
@@ -254,6 +300,13 @@ fn report(kind: Kind, fault: usize) {
     }
     let base = MODULE_BASE.load(Relaxed);
     let at = now_unix();
+    let hook_entries = HOOK_ENTRIES.load(SeqCst);
+    let mut hook_msg = [0u8; HOOK_MSG_MAX];
+    let hook_len = HOOK_MSG_LEN.load(Acquire).min(HOOK_MSG_MAX);
+    for (dst, src) in hook_msg.iter_mut().zip(HOOK_MSG_BUF.iter()).take(hook_len) {
+        *dst = src.load(Relaxed);
+    }
+    let hook_message = &hook_msg[..hook_len];
     // SAFETY: only the first handler run gets here (IN_HANDLER), so nothing else uses the buffer.
     let buf = unsafe { &mut *REPORT.0.get() };
     // The report goes to the file without frames first. The unwinder below walks a stack that may be
@@ -261,7 +314,7 @@ fn report(kind: Kind, fault: usize) {
     // this first write, that fault would leave no report at all. A complete report replaces it.
     let written = format_report(
         buf,
-        &Report { kind, fault, base, frames: &[], screen: &screen[..len], at },
+        &Report { kind, fault, base, frames: &[], screen: &screen[..len], at, hook_entries, hook_message },
     );
     if written > 0 {
         write_file(&buf[..written]);
@@ -270,7 +323,7 @@ fn report(kind: Kind, fault: usize) {
     let n = capture(&mut frames);
     let written = format_report(
         buf,
-        &Report { kind, fault, base, frames: &frames[..n], screen: &screen[..len], at },
+        &Report { kind, fault, base, frames: &frames[..n], screen: &screen[..len], at, hook_entries, hook_message },
     );
     if written > 0 {
         write_file(&buf[..written]);
@@ -522,11 +575,63 @@ mod tests {
     }
 
     fn format(kind: Kind, fault: usize, base: usize, frames: &[usize], screen: &[u8]) -> Vec<u8> {
+        format_hook(kind, fault, base, frames, screen, 0, b"")
+    }
+
+    fn format_hook(
+        kind: Kind,
+        fault: usize,
+        base: usize,
+        frames: &[usize],
+        screen: &[u8],
+        hook_entries: usize,
+        hook_message: &[u8],
+    ) -> Vec<u8> {
         let mut buf = vec![0u8; REPORT_MAX];
-        let n = format_report(&mut buf, &Report { kind, fault, base, frames, screen, at: 1_700_000_000 });
+        let n = format_report(&mut buf, &Report {
+            kind,
+            fault,
+            base,
+            frames,
+            screen,
+            at: 1_700_000_000,
+            hook_entries,
+            hook_message,
+        });
         assert!(n > 0, "the report fits");
         buf.truncate(n);
         buf
+    }
+
+    #[test]
+    fn a_report_without_a_hook_entry_says_entered_zero() {
+        let p = parse(&format(Kind::Signal("SIGABRT"), 0, 0, &[], b""));
+        assert!(p.panic_text.contains("\npanic hook: entered 0"), "{}", p.panic_text);
+        assert!(!p.panic_text.contains("panic message:"), "{}", p.panic_text);
+    }
+
+    #[test]
+    fn a_recorded_hook_message_is_in_the_report_escaped() {
+        let bytes = format_hook(Kind::Signal("SIGABRT"), 0, 0, &[0x1000], b"", 1, b"bad \"x\"\\ here");
+        let p = parse(&bytes);
+        assert!(p.panic_text.contains("\npanic hook: entered 1\n"), "{}", p.panic_text);
+        assert!(p.panic_text.contains("\npanic message: bad \"x\"\\ here"), "{}", p.panic_text);
+    }
+
+    #[test]
+    fn a_newline_in_the_hook_message_does_not_break_the_report() {
+        let p = parse(&format_hook(Kind::Signal("SIGABRT"), 0, 0, &[], b"", 2, b"first\nsecond"));
+        assert!(p.panic_text.contains("panic message: first\nsecond"), "{}", p.panic_text);
+    }
+
+    #[test]
+    fn the_hook_message_is_printable_ascii_and_cut() {
+        let mut out = [0u8; HOOK_MSG_MAX];
+        let n = hook_message_bytes("a\u{e9}b\nc", &mut out);
+        // Each byte of the two-byte "é" becomes a space: the output stays ASCII.
+        assert_eq!(&out[..n], b"a  b c");
+        let n = hook_message_bytes(&"x".repeat(500), &mut out);
+        assert_eq!(n, HOOK_MSG_MAX);
     }
 
     fn parse(bytes: &[u8]) -> Parsed {
@@ -586,6 +691,8 @@ mod tests {
             frames: &frames,
             screen: b"",
             at: 0,
+            hook_entries: 0,
+            hook_message: b"",
         });
         assert_eq!(n, 0);
     }
