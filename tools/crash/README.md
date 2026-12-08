@@ -25,6 +25,10 @@ each built game binary to `$RAZDOR_SYMBOLS_DIR/<version>/<platform>/`, with the 
 | `macos-aarch64`, `macos-x86_64` | `razdor` (one per architecture) |
 
 Set `RAZDOR_SYMBOLS_DIR` to a folder outside git when you build. The folder is machine-local.
+
+CI's Android build (the `android` job of `release.yml`) sets it and uploads the folder as the
+`razdor-android-symbols` artifact of the run, kept 90 days:
+`GH_TOKEN=$(gh auth token -u indicozy) gh run download <run id> -R indicozy/razdor -n razdor-android-symbols`.
 Match the report's version and platform to pick the copy.
 
 ## What the tool does
