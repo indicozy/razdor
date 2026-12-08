@@ -45,33 +45,33 @@ without an Android or iOS file gets no offer on that system.
    en, the `wiki` skill); write the missing ones before the release.
 3. Version: the last number by default; "minor version" bumps the middle (0.4.17 → 0.5.0).
    Set `version` in `Cargo.toml`, then `cargo build --release` (same prefix) so `Cargo.lock` follows.
-3a. Performance check on the RTX 4060, headless (the release default; details and the baseline files
+3a. Performance check on the second RTX 5060 Ti, headless (the release default; details and the baseline files
    in `docs/flows/testing-and-tools.md`, «Performance check»). No window, no owner needed: a private Xvfb
-   and VirtualGL on the 4060, about 8 minutes. Build the binary of step 3 (`target/release/razdor`), then
+   and VirtualGL on the 5060 Ti, about 8 minutes. Build the binary of step 3 (`target/release/razdor`), then
    run the one entry point `tools/perf/check.sh --bin target/release/razdor` (no arguments otherwise: it
-   builds, benches on the 4060 and compares with the newest baseline; `--against vPREV` names the previous
+   builds, benches on the 5060 Ti and compares with the newest baseline; `--against vPREV` names the previous
    release explicitly). Its results go to the folder it prints (`result.json`, `compare.md`), outside the
-   repo. The bench first checks that `/dev/dri/card2` is the RTX 4060 (PCI 05:00.0) and that the renderer
+   repo. The bench first checks that the card at PCI 05:00.0 (its `/dev/dri/cardN`, looked up by address) is the second RTX 5060 Ti and that the renderer
    is NVIDIA; if not, it exits 3 and makes no run: STOP the release and tell the owner. Its exit code is
    compare's:
-   - exit 0: no regression. Copy the printed `result.json` to `tools/perf/baselines/vX.Y.Z-gpu-4060.json` (it goes into the release commit).
+   - exit 0: no regression. Copy the printed `result.json` to `tools/perf/baselines/vX.Y.Z-gpu-5060ti.json` (it goes into the release commit).
    - exit 1 (a regression, or a cell or run that did not run): STOP the release. Give the owner the table
      (the `.md` of compare.py) and wait for his decision: fix it on `main` and run this step again, or
      accept it. Accepted: save the new baseline with the owner's reason in its `meta.accepted`.
    - exit 2 (not comparable: another backend, size or refresh; or the previous release's file is missing):
      the baseline is from another setup or not recorded yet; tell the owner (the file is recorded from the
      previous release's binary, see the docs), do not compare with `--force` on your own.
-   - exit 3: not the RTX 4060 or not NVIDIA: the bench made no run. STOP and tell the owner.
+   - exit 3: not the second RTX 5060 Ti or not NVIDIA: the bench made no run. STOP and tell the owner.
    - The bench needs the install (`RAZDOR_DT_DIR`, from `.env`) and must not run while another heavy
      job is on CPUs 8–19 (the table's «busy machine» warning means the numbers are suspect: rerun).
    - Optional, only when the owner asks for it and is at the desk and not playing: the owner's monitor
      run, `--display :0 --workspace 6` (a fullscreen window on `:0`, 20 minutes), compared with
      `tools/perf/baselines/vPREV.json` the same way.
-   Once per release, before the first 4060 comparison (the main session, not part of the release):
+   Once per release, before the first 5060 Ti comparison (the main session, not part of the release):
    record the previous release's file from its Linux binary (its release download), with its commit:
-   `nice -n 19 taskset -c 8-19 python3 -I -B tools/perf/bench.py --bin <previous release binary> --gpu-4060 --commit <its short commit> --label vPREV --machine "RTX 4060 headless (VirtualGL, private Xvfb)" --out tools/perf/baselines/vPREV-gpu-4060.json`
+   `nice -n 19 taskset -c 8-19 python3 -I -B tools/perf/bench.py --bin <previous release binary> --gpu-5060ti --commit <its short commit> --label vPREV --machine "RTX 5060 Ti (second, PCI 05:00) headless (VirtualGL, private Xvfb)" --out tools/perf/baselines/vPREV-gpu-5060ti.json`
    (v1.4.1: its commit is `31a85c96`). Commit it with the release that uses it.
-   A missing bench (no 4060 on the machine, the owner away and the 4060 busy) does not stop the release by
+   A missing bench (no 5060 Ti on the machine, the owner away and the 5060 Ti busy) does not stop the release by
    itself: say in the report that it was not run.
 3b. Carry-over check before the tag (the owner's decision, 2026-11-15: the data an older release left must
    carry over, e.g. the picture cache, the converted game folders, the mods' compressed pictures). With the

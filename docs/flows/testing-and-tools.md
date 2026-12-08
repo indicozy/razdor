@@ -339,7 +339,7 @@ channels (no player sees them). See `docs/specs/release-targets-2026-11-30.md`.
 
 `tools/perf/` measures a release binary over a fixed matrix and fails a release on a drop against
 the last release's baseline. It is manual (CI has no GPU, so `cargo test` does not run it). The
-release skill runs it at step 3a on the **RTX 4060, headless**: no window, no owner needed. The
+release skill runs it at step 3a on the **second RTX 5060 Ti, headless**: no window, no owner needed. The
 matrix is the one of `docs/perf/2026-11-12-atmosphere-performance.md`:
 
 - scenes: `db-zoomout` (Другой берег, explored, zoomed out to v1.4.1's limit), `db-wholemap` (the
@@ -353,10 +353,10 @@ matrix is the one of `docs/perf/2026-11-12-atmosphere-performance.md`:
 
 Backends (`bench.py`, one of):
 
-- `--gpu-4060` (the release default; `--egl-4060` is an alias). A private Xvfb on a free display
-  (`:90`–`:99`, never `:0`), the game drawn through VirtualGL on the 4060's EGL device
+- `--gpu-5060ti` (the release default; `--gpu-4060` and `--egl-4060` are hidden aliases of it, so old commands still run). A private Xvfb on a free display
+  (`:90`–`:99`, never `:0`), the game drawn through VirtualGL on the 5060 Ti's EGL device
   (the `/dev/dri/cardN` whose PCI address is `0000:05:00.0`, looked up at each run: the number changes between boots). The card is checked first: its PCI address must be `0000:05:00.0` and
-  nvidia-smi must name it RTX 4060, and the renderer must be NVIDIA (`glxinfo` through VirtualGL,
+  nvidia-smi must name it second RTX 5060 Ti, and the renderer must be NVIDIA (`glxinfo` through VirtualGL,
   and the game's own `window open` line per run). Otherwise the bench exits 3 and makes no run.
   Uncapped, 1024×768. Six cells (`GPU_MATRIX`): `rk3-start` flat and 25d (effects off), `db-zoomout`
   25d and third, each with effects off and on. 3 runs per cell; a run lasts 25 s after its first
@@ -370,7 +370,7 @@ Backends (`bench.py`, one of):
 Per run: frame ms (median `total_ms`), CPU work ms (median `work_ms`, the frame probe), p90, load time
 to the first frame, peak RSS, VRAM by PID (`nvidia-smi`, GPU runs), draws and verts when the probe has
 them. Per cell: the median and the runs' values. A cell whose frame rate is within 3% of the refresh
-rate is **capped**: its frame time is the cap, so only CPU work is judged there. The 4060 backend is
+rate is **capped**: its frame time is the cap, so only CPU work is judged there. The 5060 Ti backend is
 uncapped, so its cells are judged on frame ms and CPU work.
 
 An older build without the atmosphere switches (v1.4.1 has none of `RAZDOR_SHADOWS`, `RAZDOR_LIVING`…)
@@ -383,10 +383,11 @@ runs its «on» cells as «off»; the bench says so in the table's note.
   spread (the larger of the two sides' range); a cell with one run only is judged beyond 15%. Both
   capped: CPU work only. A busy machine (1-minute load over 9) is reported.
 - `tools/perf/baselines/`: the numbers a release is compared with. Two kinds:
-  - `<version>-gpu-4060.json`: the 4060 backend, recorded by `bench.py --gpu-4060` from that release's
+  - `<version>-gpu-5060ti.json`: the second 5060 Ti backend (PCI 05:00.0), recorded by `bench.py --gpu-5060ti` from that release's
     binary. The release skill compares with the previous release's file. Recording one (the main
     session, once per release, after the release's binary exists):
-    `nice -n 19 taskset -c 8-19 python3 -I -B tools/perf/bench.py --bin <previous release binary> --gpu-4060 --commit <its short commit> --label <version> --machine "RTX 4060 headless (VirtualGL, private Xvfb)" --out tools/perf/baselines/<version>-gpu-4060.json`.
+    `nice -n 19 taskset -c 8-19 python3 -I -B tools/perf/bench.py --bin <previous release binary> --gpu-5060ti --commit <its short commit> --label <version> --machine "RTX 5060 Ti (second, PCI 05:00) headless (VirtualGL, private Xvfb)" --out tools/perf/baselines/<version>-gpu-5060ti.json`.
+  - The `<version>-gpu-4060.json` files are the RTX 4060's era (the card is gone, 2026-12-09): history, kept, not compared any more.
   - `<version>.json`: the owner's display runs (`v1.4.1.json` and `atmosphere-c3697b09.json` are
     transcribed from the perf doc's tables: medians, no per-run values, no RSS/VRAM per cell). They
     are compared only with a `--display` run.
@@ -394,11 +395,11 @@ runs its «on» cells as «off»; the bench says so in the table's note.
 
 **The one entry point: `tools/perf/check.sh`.** It runs any time, not only at a release, and needs
 no arguments: it builds this checkout's release (pinned, into a target dir under
-`/mnt/ai_models/razdor-scratch/perf-check/`, or `RAZDOR_PERF_SCRATCH`), runs `bench.py --gpu-4060`,
-compares with the newest `tools/perf/baselines/v*-gpu-4060.json` (or `--against <file|version>`),
+`/mnt/ai_models/razdor-scratch/perf-check/`, or `RAZDOR_PERF_SCRATCH`), runs `bench.py --gpu-5060ti`,
+compares with the newest `tools/perf/baselines/v*-gpu-5060ti.json` (or `--against <file|version>`),
 prints the table and exits with compare's code. `--bin <razdor>` skips the build; `--quick` runs one
 run per cell (about 3 minutes; compare judges single runs only beyond 15%). Nothing is written into
-the repo. Exit 3 means the GPU is not the 4060 (or not NVIDIA): no run was made. The release skill
+the repo. Exit 3 means the GPU is not the 5060 Ti (or not NVIDIA): no run was made. The release skill
 calls it at step 3a with the binary of step 3. Check the machine is quiet first (another agent's GPU or
 CPU jobs make the numbers wrong; compare warns only above a 1-minute load of 9).
 
@@ -406,16 +407,16 @@ The same steps by hand (the release check; `<scratch>` is a folder outside the r
 
 ```sh
 CARGO_BUILD_JOBS=12 nice -n 19 taskset -c 8-19 cargo build --release
-nice -n 19 taskset -c 8-19 python3 -I tools/perf/bench.py --bin target/release/razdor --gpu-4060 \
-  --commit "$(git rev-parse --short HEAD)" --label X.Y.Z --machine "RTX 4060 headless (VirtualGL, private Xvfb)" \
-  --out <scratch>/X.Y.Z-gpu-4060.json --md <scratch>/X.Y.Z-gpu-4060.md
-python3 -I tools/perf/compare.py <scratch>/X.Y.Z-gpu-4060.json tools/perf/baselines/vPREV-gpu-4060.json
-cp <scratch>/X.Y.Z-gpu-4060.json tools/perf/baselines/vX.Y.Z-gpu-4060.json   # only after the release is accepted
+nice -n 19 taskset -c 8-19 python3 -I tools/perf/bench.py --bin target/release/razdor --gpu-5060ti \
+  --commit "$(git rev-parse --short HEAD)" --label X.Y.Z --machine "RTX 5060 Ti (second, PCI 05:00) headless (VirtualGL, private Xvfb)" \
+  --out <scratch>/X.Y.Z-gpu-5060ti.json --md <scratch>/X.Y.Z-gpu-5060ti.md
+python3 -I tools/perf/compare.py <scratch>/X.Y.Z-gpu-5060ti.json tools/perf/baselines/vPREV-gpu-5060ti.json
+cp <scratch>/X.Y.Z-gpu-5060ti.json tools/perf/baselines/vX.Y.Z-gpu-5060ti.json   # only after the release is accepted
 ```
 
 Run data (the per-run folders with frame CSVs and logs) goes to `target/perf-bench` unless `--work`
 says otherwise (the release check passes a scratch folder), and is deleted at the end unless `--keep`.
-Tool checks (short runs, not baselines): `--runs 1 --seconds 10 --skip-seconds 2` on the 4060 backend.
+Tool checks (short runs, not baselines): `--runs 1 --seconds 10 --skip-seconds 2` on the 5060 Ti backend.
 
 ## The map editor (briefly)
 
