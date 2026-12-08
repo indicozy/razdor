@@ -1544,6 +1544,9 @@ fn garrison(game: &mut Game, assets: &Assets, f: &Frame, view: &mut BuildingView
     let c = game.content.clone();
     let guards: Vec<_> = game.garrison_here().to_vec();
     let sel = view.garrison_sel.filter(|&(g, n)| if g { n < guards.len() } else { n < game.squad.len() });
+    // A stale selection (the garrison shrank since it was made) is dropped here, so no later
+    // step acts on the old index (Razdor's, a crash in 1.7.0: see `start_garrison_drag`).
+    view.garrison_sel = sel;
     let mut hover = Vec::new();
     let guard_units: Vec<&Unit> = guards.iter().map(|s| &s.unit).collect();
     let top = card_grid(game, assets, f, 35.0, &guard_units, false, sel.filter(|s| s.0).map(|s| s.1));
@@ -1757,11 +1760,19 @@ fn garrison_click(controls: super::unit_drag::Controls, sel: Option<(bool, usize
     }
 }
 
-/// Razdor's drag from the garrison tab's card `s` (a garrison unit, its index).
+/// Razdor's drag from the garrison tab's card `s` (a garrison unit, its index). An index past
+/// the end of its grid starts no drag: Razdor's guard, not the original's. A stale selection
+/// crashed here in 1.7.0 (`guards[j]` with the garrison shorter than the old index).
 fn start_garrison_drag(guards: &[razdor::rules::world::Stationed], squad: &[Unit], s: (bool, usize), c: &razdor::rules::content::Content) {
     match s {
-        (true, j) => super::unit_drag::press_guard(j, guards[j].unit.def, (guards[j].unit.hp, guards[j].unit.max_hp(c)), !guards[j].unit.alive()),
-        (false, i) => super::unit_drag::press(i, squad[i].def, (squad[i].hp, squad[i].max_hp(c)), !squad[i].alive()),
+        (true, j) => {
+            let Some(g) = guards.get(j) else { return };
+            super::unit_drag::press_guard(j, g.unit.def, (g.unit.hp, g.unit.max_hp(c)), !g.unit.alive());
+        }
+        (false, i) => {
+            let Some(u) = squad.get(i) else { return };
+            super::unit_drag::press(i, u.def, (u.hp, u.max_hp(c)), !u.alive());
+        }
     }
 }
 
@@ -3184,6 +3195,15 @@ mod tests {
 
     /// The selected unit pressed again is deselected in both grids (0x4c6f50, 0x4c653c), the
     /// hero's included; another unit pressed while one is selected is selected instead.
+    /// Razdor's guard (a crash in 1.7.0): a drag from a stale index past the end of its grid
+    /// starts nothing and does not panic.
+    #[test]
+    fn a_drag_from_a_stale_garrison_index_does_not_panic() {
+        let c = razdor::rules::content::Content::builtin();
+        super::start_garrison_drag(&[], &[], (true, 2), &c);
+        super::start_garrison_drag(&[], &[], (false, 3), &c);
+    }
+
     #[test]
     fn a_selected_unit_pressed_again_is_deselected() {
         use super::{garrison_click, GarrisonClick, Hit};
