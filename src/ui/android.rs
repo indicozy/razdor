@@ -606,12 +606,21 @@ pub fn read_safe_insets() -> Option<(f32, f32, f32, f32)> {
 }
 
 /// `MainActivity.razdorOnPause` (the native method of `android/MainActivityInject.java`, called
-/// from `onPause`). The app is going to the background, and the frame loop does not run there:
-/// the newest state of the session is written now, on the activity's UI thread, not on a frame.
+/// from `onPause`). The app is going to the background, where the frame loop is parked (no surface;
+/// the miniquad fork blocks there): the newest state of the session is written now, not on a frame.
 /// Declared in the Java inject; the name is the JNI name of the class in `Cargo.toml`'s package.
 #[no_mangle]
 pub extern "C" fn Java_io_github_indicozy_razdor_MainActivity_razdorOnPause(_env: *mut sys::JNIEnv, _class: sys::jclass) {
-    super::session::flush_now();
+    // Razdor's guard (not the original's): the write runs on its own thread and the UI thread waits
+    // at most 2 s, so a slow save on a budget phone cannot make Android report an ANR at onPause
+    // (1.7.0, 2026-12-06: "Waited 5000ms for FocusEvent"). A write still running after that
+    // finishes on its thread.
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        super::session::flush_now();
+        let _ = done_tx.send(());
+    });
+    let _ = done_rx.recv_timeout(std::time::Duration::from_secs(2));
 }
 
 /// Keeps the screen awake (`FLAG_KEEP_SCREEN_ON` on the activity's window, set and cleared on its UI thread by

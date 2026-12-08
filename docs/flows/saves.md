@@ -163,7 +163,8 @@ decision, 2026-10-29; `ui::session`, `save::SESSION`):
 - Leaving the app writes at once (`ui::session::flush_now`, callable from any thread): Android
   `onPause` (the Java inject `android/MainActivityInject.java` declares `razdorOnPause` and calls it
   from `MAIN_ACTIVITY_ON_PAUSE`; the export is `Java_io_github_indicozy_razdor_MainActivity_razdorOnPause`
-  in `ui/android.rs`); iOS's `UIApplicationDidEnterBackgroundNotification` and
+  in `ui/android.rs`, which runs the write on a thread and waits at most 2 s, a Razdor guard against an
+  onPause ANR); iOS's `UIApplicationDidEnterBackgroundNotification` and
   `UIApplicationWillTerminateNotification` (`ui/ios.rs`, an observer registered at start); the
   desktop's SIGTERM and SIGHUP (`install_exit_hooks`: the handler only stores the signal, a watcher
   thread writes the slot and `_exit`s with 128 + the signal, the marker stays so the next launch
