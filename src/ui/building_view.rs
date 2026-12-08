@@ -3193,8 +3193,6 @@ mod tests {
         assert_eq!(garrison_click(Drag, Some((false, 4)), Some(Hit::Unit(2)), None), GarrisonClick::Select((true, 2)));
     }
 
-    /// The selected unit pressed again is deselected in both grids (0x4c6f50, 0x4c653c), the
-    /// hero's included; another unit pressed while one is selected is selected instead.
     /// Razdor's guard (a crash in 1.7.0): a drag from a stale index past the end of its grid
     /// starts nothing and does not panic.
     #[test]
@@ -3204,6 +3202,8 @@ mod tests {
         super::start_garrison_drag(&[], &[], (false, 3), &c);
     }
 
+    /// The selected unit pressed again is deselected in both grids (0x4c6f50, 0x4c653c), the
+    /// hero's included; another unit pressed while one is selected is selected instead.
     #[test]
     fn a_selected_unit_pressed_again_is_deselected() {
         use super::{garrison_click, GarrisonClick, Hit};
