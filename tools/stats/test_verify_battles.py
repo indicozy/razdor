@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -301,6 +302,27 @@ class Main(unittest.TestCase):
             ["--recheck-unverified"], [{"id": "b1"}], lambda _: {"verdict": "unverified", "reason": "a mod"}
         )
         self.assertEqual(posts, [{"schema": 1, "battle_id": "b1", "kind": "unverified", "reason": "a mod"}])
+
+    def test_a_long_reason_is_cut_to_the_server_limit_with_an_ellipsis(self):
+        body = vb.verdict_body("b4", {"verdict": "unverified", "reason": "x" * 260})
+        self.assertEqual(len(body["reason"]), 256)
+        self.assertTrue(body["reason"].endswith("…"))
+
+    def test_control_characters_in_a_reason_become_spaces(self):
+        body = vb.verdict_body("b4", {"verdict": "suspicious", "reason": "round 2\nact\t3"})
+        self.assertEqual(body["reason"], "round 2 act 3")
+        self.assertFalse(any(unicodedata.category(c) == "Cc" for c in body["reason"]))
+
+    def test_a_256_character_reason_is_unchanged(self):
+        reason = "y" * 256
+        self.assertEqual(vb.post_reason(reason), reason)
+
+    def test_an_empty_reason_becomes_no_reason(self):
+        self.assertEqual(vb.post_reason(""), "no reason given")
+        self.assertEqual(vb.post_reason(" \n\t "), "no reason given")
+
+    def test_an_ok_body_has_no_reason(self):
+        self.assertNotIn("reason", vb.verdict_body("b5", {"verdict": "ok", "reason": "a long one " * 40}))
 
     def test_the_recheck_holds_back_a_suspicious_verdict(self):
         code, posts, _ = self.run_main(

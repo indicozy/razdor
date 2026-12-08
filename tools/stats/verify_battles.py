@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,7 +50,18 @@ SCHEMA = 1
 PAGE_SIZE = 1000
 BATCH_SIZE = 100
 REASON_LEN = 80
+MAX_REASON = 256  # the server's limit (crates/wire limits::MAX_TEXT)
 NO_REASON = "no reason given"
+
+
+def post_reason(reason):
+    """A reason the server accepts: control characters become spaces, at most MAX_REASON characters."""
+    clean = "".join(" " if unicodedata.category(c) == "Cc" else c for c in reason or "").strip()
+    if not clean:
+        return NO_REASON
+    if len(clean) > MAX_REASON:
+        clean = clean[: MAX_REASON - 1] + "…"
+    return clean
 
 
 def verdict_body(battle_id, verdict):
@@ -59,9 +71,9 @@ def verdict_body(battle_id, verdict):
     if kind == "ok":
         return {"schema": SCHEMA, "battle_id": battle_id, "kind": "ok"}
     if kind == "suspicious":
-        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "suspicious", "reason": reason or NO_REASON}
+        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "suspicious", "reason": post_reason(reason)}
     if kind == "unverified":
-        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "unverified", "reason": reason or NO_REASON}
+        return {"schema": SCHEMA, "battle_id": battle_id, "kind": "unverified", "reason": post_reason(reason)}
     return None
 
 
