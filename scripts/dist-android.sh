@@ -83,13 +83,24 @@ if [ -n "${RAZDOR_SYMBOLS_DIR:-}" ]; then
 else
     echo "symbols are not kept (set RAZDOR_SYMBOLS_DIR to keep them for tools/crash/symbolize.py)"
 fi
+# cargo-quad-apk links each ABI's library under target/android-artifacts/release/<abi>/build/ (its
+# compile.rs: the bin built as a cdylib there, not in target/<triple>/release), named with cargo's
+# hash: librazdor-<hash>.so. built_lib prints the newest one for an ABI, or stops the build.
+built_lib() {
+    lib=$(ls -t "${CARGO_TARGET_DIR:-target}/android-artifacts/release/$1/build/"librazdor*.so 2>/dev/null | head -n 1)
+    if [ -z "$lib" ]; then
+        echo "no librazdor*.so for $1 in ${CARGO_TARGET_DIR:-target}/android-artifacts/release/$1/build/" >&2
+        ls "${CARGO_TARGET_DIR:-target}/android-artifacts/release/$1/build/" >&2 || true
+        exit 1
+    fi
+    echo "$lib"
+}
 keep_symbols() {
     [ -n "${RAZDOR_SYMBOLS_DIR:-}" ] || return 0
     for pair in aarch64-linux-android:arm64-v8a armv7-linux-androideabi:armeabi-v7a x86_64-linux-android:x86_64; do
-        triple=${pair%%:*}
         dest="$RAZDOR_SYMBOLS_DIR/$SYMBOL_VERSION/android-${pair#*:}"
         mkdir -p "$dest"
-        cp "${CARGO_TARGET_DIR:-target}/$triple/release/razdor" "$dest/librazdor.so"
+        cp "$(built_lib "${pair#*:}")" "$dest/librazdor.so"
         git rev-parse HEAD > "$dest/COMMIT"
     done
     echo "symbols kept in $RAZDOR_SYMBOLS_DIR/$SYMBOL_VERSION/"
@@ -119,10 +130,9 @@ strip_apk_libs() {
     work="dist/strip-work"
     rm -rf "$work"
     for pair in aarch64-linux-android:arm64-v8a armv7-linux-androideabi:armeabi-v7a x86_64-linux-android:x86_64; do
-        triple=${pair%%:*}
         abi=${pair#*:}
         mkdir -p "$work/lib/$abi"
-        cp "${CARGO_TARGET_DIR:-target}/$triple/release/razdor" "$work/lib/$abi/librazdor.so"
+        cp "$(built_lib "$abi")" "$work/lib/$abi/librazdor.so"
         "$strip_tool" --strip-all "$work/lib/$abi/librazdor.so"
         (
             cd "$work"
