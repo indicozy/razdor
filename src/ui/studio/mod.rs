@@ -19,6 +19,7 @@ mod palette;
 mod map_tab;
 mod selection;
 pub mod start;
+mod guards;
 mod watch;
 mod commands;
 mod settings;
@@ -426,6 +427,7 @@ impl StudioScreen {
             if !matches!(asked, Action::None) {
                 action = asked;
             }
+            guards::open_links(ctx);
         });
         let pkg = self.ws.package();
         draw_map_tab(&mut self.canvas, &self.maps, pkg.as_deref(), self.selection.as_ref(), art);
@@ -795,7 +797,10 @@ impl StudioScreen {
         self.drawer = drawer;
         // With the side panels hidden, the Map tab alone fills the window (the layout is kept for later).
         let mut solo = DockState::new(vec![Tab::Map]);
-        let (dock, dock_id) = if on_map && self.side_hidden { (&mut solo, "studio-workspace-solo") } else { (&mut self.docks[idx], "studio-workspace") };
+        // Razdor's guard, backlog 1731: on a narrow window (a phone) the docks would have zero-width leaves.
+        let narrow = guards::too_narrow(ctx);
+        let (dock, dock_id) = if (on_map && self.side_hidden) || narrow { (&mut solo, "studio-workspace-solo") } else { (&mut self.docks[idx], "studio-workspace") };
+        guards::clamp_splits(dock);
         DockArea::new(dock)
             .id(Id::new((dock_id, key)))
             .style(style)

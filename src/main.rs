@@ -14,10 +14,14 @@ use ui::App;
 /// Only one Razdor at a time: an exclusive lock on `razdor.lock` in the runtime folder, held
 /// until the process ends (the OS drops it on exit or crash). A second copy says so and quits
 /// before opening a window. `conf` runs before the window exists, so the check lives there.
-#[cfg(unix)]
+///
+/// Not on Android (backlog 1732): miniquad runs `main` again in the SAME process when the activity
+/// is re-created, the second `flock` fails, and `process::exit` aborts on a destroyed mutex. Android
+/// runs one process per app, so there the lock is not taken at all.
+#[cfg(all(unix, not(target_os = "android")))]
 static LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn single_instance() {
     use std::os::unix::io::AsRawFd;
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -33,12 +37,12 @@ fn single_instance() {
     let _ = LOCK.set(file);
 }
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, not(target_os = "android"))))]
 fn single_instance() {}
 
 /// Lets the next Razdor take the lock (the updated program started again as this one ends).
 fn release_instance() {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     if let Some(file) = LOCK.get() {
         use std::os::unix::io::AsRawFd;
         // SAFETY: flock on a descriptor we own; it only drops the advisory lock.

@@ -162,6 +162,8 @@ pub fn frame(page: &mut StartPage, prefs: &StudioPrefs) -> Action {
     egui_macroquad::ui(|ctx| {
         theme::apply(ctx, prefs.scale);
         action = page.show(ctx);
+        // Razdor's guard, backlog 1730: the link clicks open through the app's opener (see `guards`).
+        super::guards::open_links(ctx);
     });
     egui_macroquad::draw();
     action
