@@ -448,7 +448,9 @@ pub fn arm(pending: &Path) {
     MODULE_BASE.store(base, SeqCst);
     // The range of Razdor's object: a frame past it is another library's (`format_report`). Collected here,
     // not at report time (`dladdr` is not signal safe).
+    // `dl_iterate_phdr` is ELF only: on macOS and iOS the end stays 0, and the report bounds frames by the base only.
     // SAFETY: `module_end` only reads the program headers it is given, and stores into a static.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     unsafe {
         libc::dl_iterate_phdr(Some(module_end), &base as *const usize as *mut libc::c_void);
     }
@@ -475,7 +477,7 @@ pub fn arm(pending: &Path) {
 
 /// `dl_iterate_phdr` callback: the object loaded at `*data` (Razdor's base) and its end, the last byte of its
 /// loadable segments.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 unsafe extern "C" fn module_end(info: *mut libc::dl_phdr_info, _size: libc::size_t, data: *mut libc::c_void) -> libc::c_int {
     // SAFETY: the loader passes a live `dl_phdr_info` and the `usize` that `arm` points to.
     let (info, want) = unsafe { (&*info, *(data as *const usize)) };

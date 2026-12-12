@@ -58,7 +58,7 @@ pub fn check(dir: &Path) {
         }
         ExitAction::Report(panic_text) => {
             let _ = std::fs::write(dir.join(SEEN), timestamp.to_string());
-            let report = Pending { at: timestamp / 1000, screen: "unknown".into(), panic_text };
+            let report = Pending { at: timestamp / 1000, screen: "unknown".into(), panic_text, settings: Default::default() };
             if let Ok(json) = serde_json::to_vec(&report) {
                 let _ = std::fs::write(&pending, json);
             }
