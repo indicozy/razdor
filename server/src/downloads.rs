@@ -152,12 +152,14 @@ pub fn fold_line(map: &mut BTreeMap<(i64, String, String), Agg>, line: &str, tod
     }
 }
 
-/// The log file names the fold reads: `hub.log` and its rotated copies `hub.log.1`, `hub.log.2`, ...
-/// (uncompressed: the logrotate of the host keeps them plain).
+/// The log file names the fold reads: `hub.log` and its rotated copies, numbered (`hub.log.1`, `hub.log.2`,
+/// ...) or dated (`hub.log-20261211`: the host's logrotate has `dateext` on, so only these exist there).
+/// Uncompressed: the logrotate of the host keeps them plain.
 pub fn is_log_name(name: &str) -> bool {
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     match name.strip_prefix("hub.log") {
         Some("") => true,
-        Some(rest) => rest.strip_prefix('.').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        Some(rest) => rest.strip_prefix('.').is_some_and(digits) || rest.strip_prefix('-').is_some_and(digits),
         None => false,
     }
 }
@@ -628,6 +630,9 @@ mod tests {
         assert!(is_log_name("hub.log"));
         assert!(is_log_name("hub.log.1"));
         assert!(is_log_name("hub.log.14"));
+        assert!(is_log_name("hub.log-20261211"));
+        assert!(!is_log_name("hub.log-20261211.gz"));
+        assert!(!is_log_name("hub.log-"));
         assert!(!is_log_name("hub.log.gz"));
         assert!(!is_log_name("razdor-api.log"));
         assert!(!is_log_name("hub.log."));
