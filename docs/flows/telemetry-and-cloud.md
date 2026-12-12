@@ -254,6 +254,18 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
 - The mirror's pauses are per host: `worker::step` takes the first address of the `api` list that is not
   paused.
 - The panic hook writes a file only. Nothing is queued from the hook; the next start queues it.
+- The first panic of a run is the report's panic; later ones (secondary panics, such as miniquad's JNI
+  callbacks after the game thread died) are appended after a `later panic:` line (`crash::note_panic`).
+  The hook adds a `frames:` block of `module+0xoffset` per frame (Unix), readable with the kept symbols.
+- The game's thread (`diag::mark_game_thread`, unnamed on Android) ends the game like `main` does; on
+  Android the hook calls `_exit(1)` after the report. Panics inside `diag::catching` (every non-test
+  `catch_unwind`) are logged and reported but do not end the game.
+- The report's `settings` carry the last `settings:` line and the startup `device:`/`gl:` facts
+  (`crash::set_facts`, fed by `ui::perf_log`), cut to the wire limits.
+- Native reports name each frame's module: frames outside Razdor's loaded range print `?+0x<address>`.
+- The server groups a crash by its first real panic: a secondary group ("panic in a function that cannot
+  unwind", miniquad's `android.rs` SendError) takes the first other `PANIC in thread` line of the log
+  (`analytics::crash_key`); old rows are re-keyed at start (`analytics::rekey_secondary`).
 
 ### Not built yet (the client, phase 3)
 
