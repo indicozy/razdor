@@ -1017,7 +1017,7 @@ impl<'t> Prefetch<'t> {
     /// buffer back. A panic here is left to the search, which meets the same leaf itself.
     fn run(&self, t: Taken, roll: &mut Option<Battle>) -> Battle {
         let mut c = t.node;
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = crate::diag::catching(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             set_patch_globals(t.globals);
             c.play_max_move(t.action);
             if c.outcome() == Outcome::Ongoing {
@@ -1026,7 +1026,7 @@ impl<'t> Prefetch<'t> {
                     rollout(Some(self.tables), self.side, &c, k, roll, (self.salt, self.model, self.human), &mut || false);
                 }
             }
-        }));
+        })));
         c
     }
 

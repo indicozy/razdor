@@ -190,7 +190,7 @@ fn formations_to_try(start: &BattleStart, installed: Formation) -> Vec<Formation
 fn replay_verdict(start: &BattleStart, content: Arc<Content>, entries: &[Entry], claim: &Claim) -> Verdict {
     // The engine is not built to take any record: a panic on a record is a record the engine cannot
     // have played, so it is suspicious, and the nightly run goes on with the next battle.
-    let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(start, content, entries)));
+    let played = crate::diag::catching(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(start, content, entries))));
     let battle = match played {
         Ok(Ok(b)) => b,
         Ok(Err(v)) => return v,

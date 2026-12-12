@@ -73,13 +73,13 @@ pub fn startup() {
     diag::log(&format!("display: {}", display_text()));
     // The crash report's device facts (backlog 1728): the same keys as the `device:` and `gl:` lines.
     let mut facts = BTreeMap::new();
-    for (k, v) in crate::telemetry::crash::pairs(&device) {
+    for (k, v) in razdor::telemetry::crash::pairs(&device) {
         facts.insert(format!("device.{k}"), v);
     }
-    for (k, v) in crate::telemetry::crash::pairs(&gl) {
+    for (k, v) in razdor::telemetry::crash::pairs(&gl) {
         facts.insert(format!("gl.{k}"), v);
     }
-    crate::telemetry::crash::set_facts(facts);
+    razdor::telemetry::crash::set_facts(facts);
     super::sharp::sprite_retain_startup();
     super::static_draw::note_startup();
 }
@@ -323,7 +323,7 @@ fn remember(s: &Settings) {
     let line = settings_line(s);
     diag::log(&format!("settings: {line}"));
     // The crash report's settings: the same keys as this line (backlog 1728).
-    crate::telemetry::crash::set_facts(crate::telemetry::crash::pairs(&line));
+    razdor::telemetry::crash::set_facts(razdor::telemetry::crash::pairs(&line));
     LAST_SETTINGS.with_borrow_mut(|last| *last = Some(line));
 }
 

@@ -577,6 +577,7 @@ mod tests {
         assert!(out.values().all(|v| v.len() <= limits::MAX_SETTING_VALUE));
     }
 
+    #[test]
     fn a_missing_description_is_none_and_a_newline_in_it_stays_on_one_line() {
         let none = ExitInfo { description: None, ..exit(4, 100) };
         let ExitAction::Report(text) = exit_action(Some(1), &none, false) else { panic!("reported") };

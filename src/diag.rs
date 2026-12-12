@@ -32,6 +32,8 @@ static PATH: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
 local! {
     /// Panics expected and caught by the caller ([`quiet`]): logged, never shown.
     static QUIET: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Panics the caller catches on purpose ([`catching`]): logged and reported, but they do not end the game.
+    static CATCHING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Writes a line to the log (and to the terminal when there is one).
@@ -166,6 +168,29 @@ pub fn quiet<T>(f: impl FnOnce() -> T) -> T {
     let r = f();
     QUIET.with(|q| q.set(q.get() - 1));
     r
+}
+
+/// Decrements `CATCHING` on drop, so a panic through `catching` leaves the count right.
+struct CatchingGuard;
+
+impl Drop for CatchingGuard {
+    fn drop(&mut self) {
+        let _ = CATCHING.try_with(|c| c.set(c.get().saturating_sub(1)));
+    }
+}
+
+/// Runs `f`, whose panics the caller catches on purpose (`catch_unwind`, backlog 1728). They are logged and
+/// reported as any panic, but a game thread's panic does not end the process (see `catching_now`).
+pub fn catching<T>(f: impl FnOnce() -> T) -> T {
+    CATCHING.with(|c| c.set(c.get() + 1));
+    let _guard = CatchingGuard;
+    f()
+}
+
+/// Whether the calling thread is inside `catching`: its panic is one the caller handles, not a fatal one.
+/// `try_with`: the hook can run in thread-local destructors, where `with` would panic again.
+fn catching_now() -> bool {
+    CATCHING.try_with(|c| c.get() > 0).unwrap_or(false)
 }
 
 /// Opens the log, redirects the output there when there is no terminal, installs the panic
@@ -341,8 +366,9 @@ fn install_panic_hook() {
         log(&format!("PANIC in thread '{name}'{place}: {msg}\nbacktrace:\n{bt}{frames}"));
         // The crash report of the next start (`telemetry::crash`): a plain file write, nothing else.
         crate::telemetry::crash::note_panic(&format!("{msg}{place}\n{bt}{frames}"));
-        // Only the main thread's (and the game's) panic ends the game (the audio thread's does not).
-        if name == "main" || on_game_thread() {
+        // Only the main thread's (and the game's) panic ends the game (the audio thread's does not), and
+        // not one the caller catches on purpose (`catching`, backlog 1728).
+        if (name == "main" || on_game_thread()) && !catching_now() {
             log("exit: the main thread panicked, the process ends after this report");
             match known_cause(&msg) {
                 Some(help) => {
@@ -435,7 +461,21 @@ fn redirect_output(file: &File) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_thread_panic, create_log_file, known_cause, threshold_from};
+    use super::{audio_thread_panic, create_log_file, catching, catching_now, known_cause, threshold_from};
+
+    #[test]
+    fn a_panic_caught_inside_catching_is_handled_and_the_count_returns_to_zero() {
+        assert!(!catching_now());
+        let caught = catching(|| {
+            assert!(catching_now(), "inside catching the panic is the caller's");
+            std::panic::catch_unwind(|| panic!("handled on purpose"))
+        });
+        assert!(caught.is_err(), "the panic is caught");
+        assert!(!catching_now(), "the count is back to zero after catching");
+        let through = std::panic::catch_unwind(|| catching::<()>(|| panic!("escapes")));
+        assert!(through.is_err());
+        assert!(!catching_now(), "a panic through catching still leaves the count at zero");
+    }
 
     #[test]
     fn the_debug_mode_turns_the_profiling_on_and_off_at_run_time() {

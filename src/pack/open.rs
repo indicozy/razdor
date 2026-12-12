@@ -297,14 +297,14 @@ mod tests {
             for d in report.diagnostics.iter().filter(|d| d.severity == Severity::Error) {
                 *codes.entry(d.code.clone().unwrap_or_else(|| "-".into())).or_default() += 1;
             }
-            let run = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(u64, usize, bool, usize), String> {
+            let run = crate::diag::catching(|| std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(u64, usize, bool, usize), String> {
                 let opened = open(folder, None, lang(), &dt)?;
                 let content = Arc::new(base.with_package(opened.units.clone(), opened.items.clone()));
                 let mut g = Game::from_scenario(content, &opened.scenario, HeroClass::Knight);
                 opened.start(&mut g);
                 let (days, battles, stalled) = play_package_days(&mut g, 30);
                 Ok((days, battles, stalled, g.triggers.fired.len()))
-            }));
+            })));
             let panicked = run.is_err();
             any_panic |= panicked;
             let line = match &run {
