@@ -20,6 +20,32 @@
 - Отчёты о вылетах стали подробнее, чтобы такие ошибки находить быстрее.
 ## 1.7.1 — 2026-12-09
 
+Коммит `909de07d` (тег `v1.7.1`).
+
+SHA-256 выпущенных программ (собраны конвейером выпуска):
+
+```
+1030e1c143b3cd81d748d3cb06bf614cf30d4a087b60ab5a258c291656f54079  razdor
+99784fc95b0cd6452637e1e97f997f4bda5390846366c8778f14718b0ae4ef8d  Razdor.exe
+de237639c53aef83a6e5729f368a327ac568dd0e884b7d757bc645977999985a  razdor-macos
+0ef0473a777fbd95878f083ba53c41d72af7cbd8d12280e99cb88a5bd2b49616  razdor-translate
+314f315284eecc3adbf11cecd42488bcf3dbe7503059392b15c3eddd31774d02  Razdor-translate.exe
+e8155b6cf90a0fba6b40538df6774cefe08332cdc1393864cb52618c84a1b195  razdor-translate-macos
+72de43d180b48f502951aa78f267e1b9cb1a1ecc34999fcc49e3f0445805d52c  razdor.apk
+af11c7eb0bc6e32aa4157c8e288c9f4e9a70aff82c677cfbfb945c820ceb1252  razdor.ipa
+1030e1c143b3cd81d748d3cb06bf614cf30d4a087b60ab5a258c291656f54079  razdor-1.7.1-linux
+99784fc95b0cd6452637e1e97f997f4bda5390846366c8778f14718b0ae4ef8d  Razdor-1.7.1.exe
+de237639c53aef83a6e5729f368a327ac568dd0e884b7d757bc645977999985a  razdor-1.7.1-macos
+72de43d180b48f502951aa78f267e1b9cb1a1ecc34999fcc49e3f0445805d52c  razdor-1.7.1.apk
+af11c7eb0bc6e32aa4157c8e288c9f4e9a70aff82c677cfbfb945c820ceb1252  razdor-1.7.1.ipa
+0ef0473a777fbd95878f083ba53c41d72af7cbd8d12280e99cb88a5bd2b49616  razdor-translate-1.7.1-linux
+314f315284eecc3adbf11cecd42488bcf3dbe7503059392b15c3eddd31774d02  Razdor-translate-1.7.1.exe
+e8155b6cf90a0fba6b40538df6774cefe08332cdc1393864cb52618c84a1b195  razdor-translate-1.7.1-macos
+7c8c1cf89ab0ea353b6fb3ce552518bc887acdb68bcfa79fe3681150f7272071  razdor-ads-1.7.1.zip
+5160e2672749237c42a9625c096c2e5046e153b8f700f7cf177aaee4bce315e1  Razdor-win7.exe
+4fa33219d432cb37955ca61f2455a1aba20938adffc9e7f232c338699f209764  razdor-1.7.1-windows7.zip
+```
+
 ### Исправлено
 
 - Android: свёрнутая игра больше не нагружает процессор. Раньше Android закрывал её в фоне, и при следующем запуске она сообщала об ошибке.
