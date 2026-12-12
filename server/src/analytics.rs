@@ -416,6 +416,84 @@ pub fn panic_key(text: &str) -> (String, String) {
     (loc.chars().take(200).collect(), msg.chars().take(300).collect())
 }
 
+/// Whether a panic follows another one, so its location and message name the secondary panic and not the
+/// cause (backlog 1728): an abort through an `extern` function (`panic in a function that cannot unwind`),
+/// or miniquad's Android `SendError` (`android.rs`).
+pub fn is_secondary(loc: &str, msg: &str) -> bool {
+    msg.starts_with("panic in a function that cannot unwind")
+        || (loc.contains("android.rs") && (loc.contains("SendError") || msg.contains("SendError")))
+}
+
+/// The text of a report before its later panics (`later panic:` sections after the first one).
+fn first_part(text: &str) -> &str {
+    text.split("later panic:").next().unwrap_or(text)
+}
+
+/// A `PANIC in thread '…' at LOC: MSG` line (the game's panic hook) as (loc, msg).
+fn parse_panic_line(line: &str) -> Option<(String, String)> {
+    let rest = line.split("PANIC in thread '").nth(1)?;
+    let (loc, msg) = rest.split_once("' at ")?.1.split_once(": ")?;
+    Some((loc.trim().to_string(), msg.trim().to_string()))
+}
+
+/// The group of a crash report (backlog 1728): the first panic of its log, then of its panic text (both
+/// before any later panic), that is not secondary. The panic text's own group when there is none, or when
+/// it is not secondary.
+pub fn crash_key(panic_text: &str, log: &[String]) -> (String, String) {
+    let text = first_part(panic_text);
+    let (loc, msg) = panic_key(text);
+    if !is_secondary(&loc, &msg) {
+        return (loc, msg);
+    }
+    let from_log = log.iter().flat_map(|entry| entry.lines()).filter_map(parse_panic_line);
+    let from_text = text.lines().filter_map(parse_panic_line);
+    match from_log.chain(from_text).find(|(l, m)| !is_secondary(l, m)) {
+        Some((l, m)) => (l.chars().take(200).collect(), m.chars().take(300).collect()),
+        None => (loc, msg),
+    }
+}
+
+/// The (panic text, log) of a stored report file under `root`'s crash folder, for the re-key.
+pub fn stored_report(root: &std::path::Path, file: &str) -> Option<(String, Vec<String>)> {
+    let zst = std::fs::read(files::path(root, CRASHES, file)).ok()?;
+    let json = files::unzstd(&zst).ok()?;
+    let c: CrashReport = serde_json::from_slice(&json).ok()?;
+    Some((c.panic_text, c.log))
+}
+
+/// The start-up re-key (backlog 1728): a row whose group is secondary takes the group of its report's first
+/// real panic. `report` gives the (panic text, log) of a row's stored report, or None when it cannot be read
+/// (the row keeps its group). Touches only the secondary rows, so a second run changes nothing.
+pub fn rekey_secondary(
+    c: &rusqlite::Connection,
+    report: impl Fn(&str) -> Option<(String, Vec<String>)>,
+) -> rusqlite::Result<usize> {
+    let rows: Vec<(String, String, String, String)> = c
+        .prepare(
+            "SELECT id, report_file, panic_loc, panic_msg FROM crashes
+             WHERE panic_msg LIKE 'panic in a function that cannot unwind%'
+                OR (panic_loc LIKE '%android.rs%' AND (panic_loc LIKE '%SendError%' OR panic_msg LIKE '%SendError%'))",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut moved = 0;
+    for (id, file, loc, msg) in rows {
+        if !is_secondary(&loc, &msg) {
+            continue;
+        }
+        let Some((panic_text, log)) = report(&file) else { continue };
+        let (new_loc, new_msg) = crash_key(&panic_text, &log);
+        if (new_loc.as_str(), new_msg.as_str()) != (loc.as_str(), msg.as_str()) {
+            c.execute(
+                "UPDATE crashes SET panic_loc = ?2, panic_msg = ?3 WHERE id = ?1",
+                params![id, new_loc, new_msg],
+            )?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
 /// `POST /v1/crash`: a crash report. The server keeps its JSON as a zstd file and answers the id
 /// the save upload refers to.
 pub async fn crash(
@@ -432,7 +510,7 @@ pub async fn crash(
         return Err(ApiError::Limited(civil::secs_to_next_day(st.clock.now())));
     }
     budget::analytics_gate(&st)?;
-    let (loc, msg) = panic_key(&c.panic_text);
+    let (loc, msg) = crash_key(&c.panic_text, &c.log);
     let id = files::new_id()?;
     let report = serde_json::to_vec(&c).map_err(|e| ApiError::Internal(e.to_string()))?;
     budget::analytics_gate(&st)?;
@@ -932,6 +1010,74 @@ pub async fn write_blocking(st: &AppState, path: std::path::PathBuf, bytes: Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_panics_take_the_first_real_panic_of_the_log() {
+        // The Android shape: ndk-context's panic, then miniquad's SendError and the abort of a panic in a
+        // function that cannot unwind (the panic text names the secondary one).
+        let log = vec![
+            "[ 360.861] PANIC in thread 'main' at /r/ndk-context-0.1.1/src/lib.rs:72: android context was not initialized".to_string(),
+            "[ 360.862] PANIC in thread 'unnamed' at /r/miniquad-0.4.5/src/native/android.rs:93: called `Result::unwrap()` on an `Err` value: SendError { .. }".to_string(),
+        ];
+        let text = "thread 'main' panicked at library/core/src/panicking.rs:225:5:\npanic in a function that cannot unwind\nstack";
+        assert_eq!(
+            crash_key(text, &log),
+            ("/r/ndk-context-0.1.1/src/lib.rs:72".to_string(), "android context was not initialized".to_string())
+        );
+        // The egui_dock shape, and only the text before a later panic counts.
+        let log = vec![
+            "[ 9.000] PANIC in thread 'main' at /r/egui_dock-0.1.0/src/dock_area/leaf.rs:1093: assertion `left != right` failed".to_string(),
+        ];
+        let text = "thread 'main' panicked at library/core/src/panicking.rs:225:5:\npanic in a function that cannot unwind\nlater panic: thread 'main' panicked at src/other.rs:1:1:\nboom";
+        assert_eq!(
+            crash_key(text, &log),
+            (
+                "/r/egui_dock-0.1.0/src/dock_area/leaf.rs:1093".to_string(),
+                "assertion `left != right` failed".to_string()
+            )
+        );
+        // No real panic anywhere: the original group stays.
+        let text = "thread 'main' panicked at library/core/src/panicking.rs:225:5:\npanic in a function that cannot unwind";
+        assert_eq!(crash_key(text, &[]).1, "panic in a function that cannot unwind");
+        // A real panic is kept as it is.
+        assert_eq!(crash_key("thread 'main' panicked at src/a.rs:1:2:\nboom", &log).1, "boom");
+    }
+
+    #[test]
+    fn rekey_moves_only_the_secondary_rows_and_is_idempotent() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::schema::STATS).unwrap();
+        let secondary = "panic in a function that cannot unwind";
+        for (id, loc, msg, file) in [
+            ("a", "library/core/src/panicking.rs:225", secondary, "a.json.zst"),
+            ("b", "library/core/src/panicking.rs:225", secondary, "gone.json.zst"),
+            ("c", "src/real.rs:3", "boom", "c.json.zst"),
+        ] {
+            c.execute(
+                "INSERT INTO crashes (id, install_id, received_at, day, razdor, platform, game, screen, panic_loc,
+                 panic_msg, has_save, report_file) VALUES (?1, 'i', 0, 0, 'v', 'p', 'g', 's', ?2, ?3, 0, ?4)",
+                params![id, loc, msg, file],
+            )
+            .unwrap();
+        }
+        let report = |file: &str| match file {
+            "a.json.zst" => Some((
+                "thread 'main' panicked at library/core/src/panicking.rs:225:5:\npanic in a function that cannot unwind".to_string(),
+                vec!["[ 1.0] PANIC in thread 'main' at src/lib.rs:72: android context was not initialized".to_string()],
+            )),
+            _ => None,
+        };
+        assert_eq!(rekey_secondary(&c, report).unwrap(), 1);
+        let group = |id: &str| -> (String, String) {
+            c.query_row("SELECT panic_loc, panic_msg FROM crashes WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+        };
+        assert_eq!(group("a"), ("src/lib.rs:72".to_string(), "android context was not initialized".to_string()));
+        assert_eq!(group("b"), ("library/core/src/panicking.rs:225".to_string(), secondary.to_string()));
+        assert_eq!(group("c"), ("src/real.rs:3".to_string(), "boom".to_string()));
+        // The second run finds nothing to move.
+        assert_eq!(rekey_secondary(&c, report).unwrap(), 0);
+    }
 
     #[test]
     fn panic_grouping_takes_location_and_message() {

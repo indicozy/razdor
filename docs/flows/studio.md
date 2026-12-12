@@ -70,6 +70,7 @@ keeps the workspace for every frame). Example: `studio:<folder>:<map>:ws=story:t
 
 Desktop first (the owner, Q11/Q14). On phones the Studio is for landscape only (the owner, 2026-12-01); an
 upright phone is not a layout goal. The Story workspace shows a note that it is made for desktop screens.
+On a window narrower than two 160-point leaves the workspace's tabs are shown in one panel (`guards::narrow_layout`, kept between frames, the saved layout untouched; backlog 1731), and dock splits are held to 0.1–0.9 (`guards::clamp_splits`).
 
 ## Not finished (2026-12-01)
 

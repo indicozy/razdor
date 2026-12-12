@@ -10,6 +10,7 @@
 //! activity's (`android/MainActivityInject.java`: `razdorDeviceInfo`, `razdorDisplayInfo`,
 //! `razdorThermalInfo`). No serial number or id is written.
 
+use std::collections::BTreeMap;
 use super::audio::Settings;
 use super::{bench, frame_cap, frame_state, map_scale, quality_preset, terrain, world_view, App};
 use macroquad::miniquad::gl;
@@ -65,9 +66,20 @@ pub fn profile_once() {
 
 /// The lines of the window's start, once it is open (`main`): the device, the GL driver and the display.
 pub fn startup() {
-    diag::log(&format!("device: {}", device_text()));
-    diag::log(&gl_line());
+    let device = device_text();
+    let gl = gl_line();
+    diag::log(&format!("device: {device}"));
+    diag::log(&gl);
     diag::log(&format!("display: {}", display_text()));
+    // The crash report's device facts (backlog 1728): the same keys as the `device:` and `gl:` lines.
+    let mut facts = BTreeMap::new();
+    for (k, v) in razdor::telemetry::crash::pairs(&device) {
+        facts.insert(format!("device.{k}"), v);
+    }
+    for (k, v) in razdor::telemetry::crash::pairs(&gl) {
+        facts.insert(format!("gl.{k}"), v);
+    }
+    razdor::telemetry::crash::set_facts(facts);
     super::sharp::sprite_retain_startup();
     super::static_draw::note_startup();
 }
@@ -310,6 +322,8 @@ fn settings_closed(s: &Settings) {
 fn remember(s: &Settings) {
     let line = settings_line(s);
     diag::log(&format!("settings: {line}"));
+    // The crash report's settings: the same keys as this line (backlog 1728).
+    razdor::telemetry::crash::set_facts(razdor::telemetry::crash::pairs(&line));
     LAST_SETTINGS.with_borrow_mut(|last| *last = Some(line));
 }
 

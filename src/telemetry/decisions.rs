@@ -71,7 +71,7 @@ pub fn decisions(fetched: &[u8], content: Arc<Content>, budget: MaxBudget) -> Re
         row_context.insert("formation_cols".into(), json!(setup.formation.cols));
         row_context.insert("experiments_applied".into(), json!(true));
         // The engine is not built to take any record: a panic is a replay that does not count.
-        let played = catch_unwind(AssertUnwindSafe(|| replay(&start, setup, &entries, budget, &row_context)));
+        let played = crate::diag::catching(|| catch_unwind(AssertUnwindSafe(|| replay(&start, setup, &entries, budget, &row_context))));
         if let Ok(Ok((rows, battle))) = played {
             if result_of(&battle).is_ok_and(|got| got == claim.outcome) {
                 return Ok(rows);

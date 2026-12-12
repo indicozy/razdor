@@ -31,7 +31,81 @@ pub(super) struct Pending {
     pub(super) at: u64,
     pub(super) screen: String,
     pub(super) panic_text: String,
+    /// The settings and device facts of the crashed run (`set_facts`); absent in older pending files.
+    #[serde(default)]
+    pub(super) settings: BTreeMap<String, String>,
 }
+
+/// The settings and device facts the next crash report carries (backlog 1728): set by the app
+/// (`set_facts`), read by the panic hook. Limited to the wire's sizes.
+static FACTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Adds facts to the ones a crash report carries (a key set again takes the new value): the settings (the
+/// `settings:` log line's keys) and the device's (`device.*`, `gl.*`). The whole set is cut to the wire's limits.
+pub fn set_facts(facts: BTreeMap<String, String>) {
+    if let Ok(mut f) = FACTS.lock() {
+        f.extend(facts);
+        *f = limited(std::mem::take(&mut *f));
+    }
+}
+
+/// The facts cut to the wire's limits (`limits::MAX_SETTINGS` entries, keys of `MAX_KEY` bytes, values of
+/// `MAX_SETTING_VALUE` bytes), at character boundaries.
+pub fn limited(facts: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    facts
+        .into_iter()
+        .take(limits::MAX_SETTINGS)
+        .map(|(k, v)| (cut_bytes(k, limits::MAX_KEY), cut_bytes(v, limits::MAX_SETTING_VALUE)))
+        .collect()
+}
+
+fn cut_bytes(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s
+}
+
+/// The `key=value` pairs of a log line (`settings:`, `device:`, `gl:`): a value in quotes may hold spaces;
+/// a token without `=` is skipped.
+pub fn pairs(line: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut rest = line.trim();
+    while !rest.is_empty() {
+        let Some(eq) = rest.find('=') else { break };
+        let key = rest[..eq].rsplit(' ').next().unwrap_or_default().to_string();
+        let after = &rest[eq + 1..];
+        let (value, next) = if let Some(q) = after.strip_prefix('"') {
+            match q.find('"') {
+                Some(end) => (q[..end].to_string(), &q[end + 1..]),
+                None => (q.to_string(), ""),
+            }
+        } else {
+            match after.find(' ') {
+                Some(end) => (after[..end].to_string(), &after[end..]),
+                None => (after.to_string(), ""),
+            }
+        };
+        if !key.is_empty() {
+            out.insert(key, value);
+        }
+        rest = next.trim_start();
+    }
+    out
+}
+
+/// The panic text of a process's crash report: the first panic, then each later one after a line
+/// `later panic:` (backlog 1728), cut to the wire's panic limit.
+pub fn merge_panics(first: &str, later: &str) -> String {
+    cut(format!("{first}\nlater panic:\n{later}"), limits::MAX_PANIC_CHARS)
+}
+
+/// Whether this process has written its first panic's report (`note_panic`).
+static FIRST_PANIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The screen the player has open, for a report (`set_screen`, from the app's frame loop).
 static SCREEN: Mutex<String> = Mutex::new(String::new());
@@ -98,9 +172,22 @@ pub fn note_panic(text: &str) {
     }
     let Some(dir) = state::telemetry_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
-    let pending = Pending { at: super::now_secs(), screen: screen(), panic_text: text.to_string() };
+    // The first panic of the process is the cause: a later one (a secondary panic) is appended to it.
+    let first = !FIRST_PANIC.swap(true, std::sync::atomic::Ordering::SeqCst);
+    let file = dir.join(PENDING);
+    let panic_text = if first {
+        text.to_string()
+    } else {
+        let kept = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Pending>(&b).ok());
+        match kept {
+            Some(p) => merge_panics(&p.panic_text, text),
+            None => text.to_string(),
+        }
+    };
+    let settings = FACTS.try_lock().map(|f| f.clone()).unwrap_or_default();
+    let pending = Pending { at: super::now_secs(), screen: screen(), panic_text, settings };
     if let Ok(json) = serde_json::to_vec(&pending) {
-        let _ = std::fs::write(dir.join(PENDING), json);
+        let _ = std::fs::write(file, json);
     }
 }
 
@@ -224,7 +311,6 @@ pub fn collect(
     previous_log: Option<&Path>,
     paths: &Paths,
     game: &str,
-    settings: BTreeMap<String, String>,
     save: Option<PathBuf>,
 ) -> Option<Ask> {
     let file = hub.dir().join(PENDING);
@@ -252,7 +338,7 @@ pub fn collect(
         game: game.to_string(),
         screen: if pending.screen.is_empty() { "unknown".to_string() } else { pending.screen.clone() },
         at: pending.at,
-        settings,
+        settings: limited(pending.settings.clone()),
         panic_text: cut(paths.clean(&pending.panic_text), limits::MAX_PANIC_CHARS),
         log,
         has_save: save.is_some(),
@@ -309,7 +395,7 @@ mod tests {
     }
 
     fn write_pending(dir: &Path, panic_text: &str) {
-        let p = Pending { at: 1_700_000_000, screen: "map".into(), panic_text: panic_text.into() };
+        let p = Pending { at: 1_700_000_000, screen: "map".into(), panic_text: panic_text.into(), settings: BTreeMap::new() };
         std::fs::write(dir.join(PENDING), serde_json::to_vec(&p).unwrap()).unwrap();
     }
 
@@ -347,7 +433,7 @@ mod tests {
         write_pending(&dir, "boom at /home/alice/Games/DT/src/x.rs");
         let log = previous_log(&dir, 3);
         let paths = Paths::new(Some(Path::new("/home/alice")), Some(Path::new("/home/alice/Games/DT")), None, &[]);
-        let ask = collect(&hub, Some(&log), &paths, "dt", BTreeMap::new(), None).expect("a question");
+        let ask = collect(&hub, Some(&log), &paths, "dt", None).expect("a question");
         assert_eq!(ask.save, None);
         let item = hub.queue().metas().find(|m| m.path == paths::CRASH).cloned().expect("queued");
         assert_eq!(item.token.as_deref(), Some(ask.token.as_str()));
@@ -366,10 +452,10 @@ mod tests {
         let (hub, dir) = hub("no");
         std::fs::create_dir_all(&dir).unwrap();
         write_pending(&dir, "boom");
-        assert!(collect(&hub, None, &Paths::default(), "dt", BTreeMap::new(), None).is_none());
+        assert!(collect(&hub, None, &Paths::default(), "dt", None).is_none());
         assert!(dir.join(PENDING).exists(), "unknown consent keeps the file for the next start");
         hub.set_consent(Consent::No, "1.5.4");
-        assert!(collect(&hub, None, &Paths::default(), "dt", BTreeMap::new(), None).is_none());
+        assert!(collect(&hub, None, &Paths::default(), "dt", None).is_none());
         assert!(!dir.join(PENDING).exists(), "a no drops it");
         assert!(hub.queue().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -384,7 +470,7 @@ mod tests {
         write_pending(&dir, "boom");
         let save = dir.join("game.rzsave");
         std::fs::write(&save, b"SAVEBYTES").unwrap();
-        let ask = collect(&hub, None, &Paths::default(), "dt", BTreeMap::new(), Some(save.clone())).unwrap();
+        let ask = collect(&hub, None, &Paths::default(), "dt", Some(save.clone())).unwrap();
         // The question is answered no: nothing more is queued.
         assert!(answer(&hub, false).is_none());
         assert!(question().is_none());
@@ -454,6 +540,41 @@ mod tests {
             assert_eq!(exit_action(Some(1), &exit(reason, 100), false), ExitAction::Seen, "reason {reason}");
         }
         assert_eq!(exit_action(Some(1), &exit(4, 100), true), ExitAction::Seen, "a pending report exists");
+    }
+
+    #[test]
+    fn the_first_panic_stays_and_later_ones_follow_it_within_the_limit() {
+        let text = merge_panics("first boom", "second");
+        assert_eq!(text, "first boom\nlater panic:\nsecond");
+        let long = "x".repeat(limits::MAX_PANIC_CHARS);
+        let cut = merge_panics(&long, "later");
+        assert_eq!(cut.len(), limits::MAX_PANIC_CHARS, "the total stays at the limit");
+        assert!(!cut.contains("later panic:"), "a later panic past the limit is cut away");
+    }
+
+    #[test]
+    fn a_log_line_gives_its_pairs_with_quoted_values_whole() {
+        let p = pairs("manufacturer=\"Google\" model=\"Pixel 8 Pro\" ram_mb=12288 soc=\"\"");
+        assert_eq!(p.get("manufacturer").map(String::as_str), Some("Google"));
+        assert_eq!(p.get("model").map(String::as_str), Some("Pixel 8 Pro"));
+        assert_eq!(p.get("ram_mb").map(String::as_str), Some("12288"));
+        assert_eq!(p.get("soc").map(String::as_str), Some(""));
+        let s = pairs("quality=high frame_cap=60 display=Fullscreen");
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.get("display").map(String::as_str), Some("Fullscreen"));
+    }
+
+    #[test]
+    fn the_facts_are_cut_to_the_wire_limits() {
+        let mut m = BTreeMap::new();
+        m.insert("k".repeat(limits::MAX_KEY + 5), "v".repeat(limits::MAX_SETTING_VALUE + 9));
+        for i in 0..limits::MAX_SETTINGS + 10 {
+            m.insert(format!("n{i:04}"), "1".into());
+        }
+        let out = limited(m);
+        assert_eq!(out.len(), limits::MAX_SETTINGS);
+        assert!(out.keys().all(|k| k.len() <= limits::MAX_KEY));
+        assert!(out.values().all(|v| v.len() <= limits::MAX_SETTING_VALUE));
     }
 
     #[test]

@@ -410,8 +410,8 @@ fn converted_maps_play_like_the_originals() {
         if !diff_lines.is_empty() { skipped += 1; continue; }
 
         let content = Arc::new(Content::from_dt(&sample.install));
-        let orig = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play_days(&content, &scenario, 30)));
-        let back = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play_days(&content, &compiled.scenario, 30)));
+        let orig = crate::diag::catching(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play_days(&content, &scenario, 30))));
+        let back = crate::diag::catching(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play_days(&content, &compiled.scenario, 30))));
         let label = format!("{}/{}", sample.install_name, sample.map_name);
         played += 1;
         match (orig, back) {

@@ -42,6 +42,8 @@ pub struct Report<'a> {
     pub fault: usize,
     /// The address the executable is loaded at (0 when unknown).
     pub base: usize,
+    /// The end of the executable's loaded range (0 when unknown: every address from `base` is Razdor's).
+    pub end: usize,
     pub frames: &'a [usize],
     /// The screen name, already cleaned by [`clean_screen`].
     pub screen: &'a [u8],
@@ -67,6 +69,8 @@ static IN_HANDLER: AtomicBool = AtomicBool::new(false);
 /// Set by `crash::note_panic`: after a panic the abort must not overwrite the panic's report.
 static PANICKED: AtomicBool = AtomicBool::new(false);
 static MODULE_BASE: AtomicUsize = AtomicUsize::new(0);
+/// The end of Razdor's loaded range, read at `arm` (Unix; 0 when unknown).
+static MODULE_END: AtomicUsize = AtomicUsize::new(0);
 static SCREEN_BUF: [AtomicU8; SCREEN_MAX + 1] = [const { AtomicU8::new(0) }; SCREEN_MAX + 1];
 static SCREEN_LEN: AtomicUsize = AtomicUsize::new(0);
 static REPORT: Shared<[u8; REPORT_MAX]> = Shared(UnsafeCell::new([0; REPORT_MAX]));
@@ -252,9 +256,13 @@ pub fn format_report(out: &mut [u8], r: &Report) -> usize {
     for &ip in r.frames {
         w.nl();
         w.addr(ip as u64);
-        if r.base != 0 && ip >= r.base {
+        if r.base != 0 && ip >= r.base && (r.end == 0 || ip < r.end) {
             w.str(" razdor+0x");
             w.hex_min((ip - r.base) as u64);
+        } else {
+            // Another library's frame (or below the base): its absolute address, marked as not Razdor's.
+            w.str(" ?+0x");
+            w.hex_min(ip as u64);
         }
     }
     w.nl();
@@ -314,7 +322,7 @@ fn report(kind: Kind, fault: usize) {
     // this first write, that fault would leave no report at all. A complete report replaces it.
     let written = format_report(
         buf,
-        &Report { kind, fault, base, frames: &[], screen: &screen[..len], at, hook_entries, hook_message },
+        &Report { kind, fault, base, end: MODULE_END.load(Relaxed), frames: &[], screen: &screen[..len], at, hook_entries, hook_message },
     );
     if written > 0 {
         write_file(&buf[..written]);
@@ -323,7 +331,7 @@ fn report(kind: Kind, fault: usize) {
     let n = capture(&mut frames);
     let written = format_report(
         buf,
-        &Report { kind, fault, base, frames: &frames[..n], screen: &screen[..len], at, hook_entries, hook_message },
+        &Report { kind, fault, base, end: MODULE_END.load(Relaxed), frames: &frames[..n], screen: &screen[..len], at, hook_entries, hook_message },
     );
     if written > 0 {
         write_file(&buf[..written]);
@@ -438,6 +446,12 @@ pub fn arm(pending: &Path) {
         }
     };
     MODULE_BASE.store(base, SeqCst);
+    // The range of Razdor's object: a frame past it is another library's (`format_report`). Collected here,
+    // not at report time (`dladdr` is not signal safe).
+    // SAFETY: `module_end` only reads the program headers it is given, and stores into a static.
+    unsafe {
+        libc::dl_iterate_phdr(Some(module_end), &base as *const usize as *mut libc::c_void);
+    }
     // The old actions are kept first, so the handler can hand the signal back to them.
     let mut olds: [libc::sigaction; SIGNALS.len()] = std::array::from_fn(|_| unsafe { std::mem::zeroed() });
     for (old, &sig) in olds.iter_mut().zip(SIGNALS.iter()) {
@@ -457,6 +471,27 @@ pub fn arm(pending: &Path) {
         }
     }
     ARMED.store(true, SeqCst);
+}
+
+/// `dl_iterate_phdr` callback: the object loaded at `*data` (Razdor's base) and its end, the last byte of its
+/// loadable segments.
+#[cfg(unix)]
+unsafe extern "C" fn module_end(info: *mut libc::dl_phdr_info, _size: libc::size_t, data: *mut libc::c_void) -> libc::c_int {
+    // SAFETY: the loader passes a live `dl_phdr_info` and the `usize` that `arm` points to.
+    let (info, want) = unsafe { (&*info, *(data as *const usize)) };
+    if info.dlpi_addr as usize != want {
+        return 0;
+    }
+    let mut end = 0usize;
+    for i in 0..info.dlpi_phnum as usize {
+        // SAFETY: the loader's program header table has `dlpi_phnum` entries.
+        let ph = unsafe { &*info.dlpi_phdr.add(i) };
+        if ph.p_type == libc::PT_LOAD {
+            end = end.max(info.dlpi_addr as usize + ph.p_vaddr as usize + ph.p_memsz as usize);
+        }
+    }
+    MODULE_END.store(end, SeqCst);
+    1
 }
 
 /// Windows: the path is kept as UTF-16, and the unhandled exception filter writes the report.
@@ -578,6 +613,15 @@ mod tests {
         format_hook(kind, fault, base, frames, screen, 0, b"")
     }
 
+    /// A report whose Razdor's range ends at `end`.
+    fn format_ranged(base: usize, end: usize, frames: &[usize]) -> Vec<u8> {
+        let r = Report { kind: Kind::Signal("SIGSEGV"), fault: 0, base, end, frames, screen: b"", at: 0, hook_entries: 0, hook_message: b"" };
+        let mut out = vec![0u8; REPORT_MAX];
+        let n = format_report(&mut out, &r);
+        out.truncate(n);
+        out
+    }
+
     fn format_hook(
         kind: Kind,
         fault: usize,
@@ -592,6 +636,7 @@ mod tests {
             kind,
             fault,
             base,
+            end: 0,
             frames,
             screen,
             at: 1_700_000_000,
@@ -663,9 +708,22 @@ mod tests {
         let frames = [0x0000_0000_0040_1000, base + 0x12_a1f0];
         let p = parse(&format(Kind::Signal("SIGSEGV"), 0, base, &frames, b""));
         let lines: Vec<&str> = p.panic_text.lines().collect();
-        let below = lines.iter().position(|l| *l == "0x0000000000401000").expect("the frame below the base");
-        assert!(!lines[below].contains("razdor+"));
+        let below = lines.iter().position(|l| l.starts_with("0x0000000000401000")).expect("the frame below the base");
+        assert_eq!(lines[below], "0x0000000000401000 ?+0x401000", "not Razdor's: its absolute address");
         assert!(lines.contains(&"0x000055d0c0b2a1f0 razdor+0x12a1f0"));
+    }
+
+    #[test]
+    fn a_frame_past_razdors_range_is_another_modules_and_one_inside_it_is_razdors() {
+        let base = 0x0000_55d0_c0a0_0000;
+        let end = base + 0x40_0000;
+        let frames = [base + 0x12_a1f0, 0x0000_7f00_0037_f943, base + 0x40_0000];
+        let p = parse(&format_ranged(base, end, &frames));
+        let text = p.panic_text.clone();
+        let lines: Vec<&str> = p.panic_text.lines().collect();
+        assert!(lines.contains(&"0x000055d0c0b2a1f0 razdor+0x12a1f0"));
+        assert!(lines.contains(&"0x00007f000037f943 ?+0x7f000037f943"), "another library's frame: {text}");
+        assert!(lines.contains(&"0x000055d0c0e00000 ?+0x55d0c0e00000"), "the end is past Razdor's range");
     }
 
     #[test]
@@ -688,6 +746,7 @@ mod tests {
             kind: Kind::Signal("SIGSEGV"),
             fault: 0,
             base: 0,
+            end: 0,
             frames: &frames,
             screen: b"",
             at: 0,

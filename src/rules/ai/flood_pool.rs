@@ -404,7 +404,7 @@ impl Job {
                 }
             }
         };
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(*input)));
+        let result = crate::diag::catching(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(*input))));
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         *st = State::Done(result.map(Box::new));
         self.done.notify_all();

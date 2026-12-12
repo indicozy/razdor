@@ -19,6 +19,7 @@ mod palette;
 mod map_tab;
 mod selection;
 pub mod start;
+mod guards;
 mod watch;
 mod commands;
 mod settings;
@@ -194,6 +195,9 @@ pub struct StudioScreen {
     ws: Workspace,
     /// The one workspace's docks (`WsKind::ALL` order) and the shown one (`ws_kind`).
     docks: [DockState<Tab>; 2],
+    /// The narrow window's dock (backlog 1731): the shown workspace's index and its tabs in one leaf, kept
+    /// between frames so a tab click sticks. Not saved; rebuilt when the workspace or its tab count changes.
+    narrow_dock: Option<(usize, DockState<Tab>)>,
     ws_kind: WsKind,
     /// The layouts are made (the first frame, at the window's width): before that the docks are nominal.
     laid_out: bool,
@@ -298,6 +302,7 @@ impl StudioScreen {
         Ok(StudioScreen {
             ws,
             docks: WsKind::ALL.map(|k| default_dock(k, workspaces::NOMINAL_W, false)),
+            narrow_dock: None,
             ws_kind: WsKind::Map,
             laid_out: false,
             width: workspaces::NOMINAL_W,
@@ -426,6 +431,7 @@ impl StudioScreen {
             if !matches!(asked, Action::None) {
                 action = asked;
             }
+            guards::open_links(ctx);
         });
         let pkg = self.ws.package();
         draw_map_tab(&mut self.canvas, &self.maps, pkg.as_deref(), self.selection.as_ref(), art);
@@ -795,7 +801,29 @@ impl StudioScreen {
         self.drawer = drawer;
         // With the side panels hidden, the Map tab alone fills the window (the layout is kept for later).
         let mut solo = DockState::new(vec![Tab::Map]);
-        let (dock, dock_id) = if on_map && self.side_hidden { (&mut solo, "studio-workspace-solo") } else { (&mut self.docks[idx], "studio-workspace") };
+        // Razdor's guard, backlog 1731: on a narrow window (a phone) the docks would have zero-width leaves.
+        let narrow = guards::too_narrow(ctx);
+        // Backlog 1731: a narrow window keeps this workspace's tabs in one leaf, not only the Map.
+        if narrow {
+            let tabs = self.docks[idx].iter_all_tabs().count();
+            let stale = match &self.narrow_dock {
+                Some((at, dock)) => *at != idx || dock.iter_all_tabs().count() != tabs,
+                None => true,
+            };
+            if stale {
+                self.narrow_dock = Some((idx, guards::narrow_layout(&self.docks[idx])));
+            }
+        } else {
+            self.narrow_dock = None;
+        }
+        let (dock, dock_id) = if on_map && self.side_hidden {
+            (&mut solo, "studio-workspace-solo")
+        } else if let Some((_, stored)) = self.narrow_dock.as_mut().filter(|_| narrow) {
+            (stored, "studio-workspace-narrow")
+        } else {
+            (&mut self.docks[idx], "studio-workspace")
+        };
+        guards::clamp_splits(dock);
         DockArea::new(dock)
             .id(Id::new((dock_id, key)))
             .style(style)
@@ -1218,6 +1246,7 @@ impl StudioScreen {
     fn lay_out(&mut self, ctx: &egui::Context, prefs: &StudioPrefs, zoom_before: f32) {
         // The window's width in points at the studio's scale (the rectangle is in points at `zoom_before`).
         self.width = ctx.screen_rect().width() * zoom_before / theme::zoom(self.scale(prefs));
+        self.narrow_dock = None;
         for kind in WsKind::ALL {
             let fresh = default_dock(kind, self.width, self.side && kind == WsKind::Map);
             let saved = if self.snapshot { None } else { prefs.layouts.get(kind.key()).and_then(|j| serde_json::from_str::<DockState<Tab>>(j).ok()) };
@@ -1246,6 +1275,7 @@ impl StudioScreen {
     fn reset_layout(&mut self, prefs: &mut StudioPrefs) {
         let kind = self.ws_kind;
         self.docks[kind.index()] = default_dock(kind, self.width, false);
+        self.narrow_dock = None;
         prefs.layouts.remove(kind.key());
     }
 
