@@ -246,6 +246,56 @@ fn summary(path: Option<&std::path::Path>) {
     log(&s);
 }
 
+/// The game's thread (backlog 1728): on Android it is unnamed, so its panic is treated as the main thread's
+/// (it ends the game). Set by `mark_game_thread` at the start of the game's main.
+static GAME_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+
+/// Marks the calling thread as the game's thread (see `GAME_THREAD`). Called once, at the start of the game.
+pub fn mark_game_thread() {
+    let _ = GAME_THREAD.set(std::thread::current().id());
+}
+
+/// Whether the calling thread is the game's (`mark_game_thread`).
+fn on_game_thread() -> bool {
+    GAME_THREAD.get() == Some(&std::thread::current().id())
+}
+
+/// The most frames a panic's `frames:` block lists.
+#[cfg(unix)]
+const FRAMES_LISTED: usize = 64;
+
+/// The `frames:` block of a panic (backlog 1728): each return address as `module+0xoffset`, the module being
+/// the file name (no folder) of the object holding the address, the offset from its base. An address in no
+/// object is `?+0xaddress`. The std backtrace shows `<unknown>` for every frame on Android, so this is the
+/// readable one. Unix only.
+#[cfg(unix)]
+fn frames_text() -> String {
+    let mut ips = Vec::with_capacity(FRAMES_LISTED);
+    // SAFETY: the callback only collects the instruction pointers; the trace runs on the panicking thread.
+    unsafe {
+        backtrace::trace_unsynchronized(|frame| {
+            ips.push(frame.ip() as usize);
+            ips.len() < FRAMES_LISTED
+        });
+    }
+    let mut out = String::from("\nframes:");
+    for ip in ips {
+        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+        // SAFETY: `dladdr` fills the zeroed info for any address; the name is read only when it is set.
+        let known = unsafe { libc::dladdr(ip as *const libc::c_void, &mut info) != 0 };
+        if known && !info.dli_fname.is_null() && !info.dli_fbase.is_null() {
+            // SAFETY: `dli_fname` is a NUL-terminated name owned by the loader while the object is loaded.
+            let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_string_lossy();
+            let name = Path::new(&*path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            let offset = ip - info.dli_fbase as usize;
+            out.push_str(&format!("\n  {name}+0x{offset:x}"));
+        } else {
+            out.push_str(&format!("\n  ?+0x{ip:x}"));
+        }
+    }
+    out
+}
+
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         // First thing: a native abort after this point (backlog 1728) shows that the hook ran, and
@@ -284,11 +334,15 @@ fn install_panic_hook() {
             return;
         }
         let bt = std::backtrace::Backtrace::force_capture();
-        log(&format!("PANIC in thread '{name}'{place}: {msg}\nbacktrace:\n{bt}"));
+        #[cfg(unix)]
+        let frames = frames_text();
+        #[cfg(not(unix))]
+        let frames = String::new();
+        log(&format!("PANIC in thread '{name}'{place}: {msg}\nbacktrace:\n{bt}{frames}"));
         // The crash report of the next start (`telemetry::crash`): a plain file write, nothing else.
-        crate::telemetry::crash::note_panic(&format!("{msg}{place}\n{bt}"));
-        // Only the main thread's panic ends the game (the audio thread's does not).
-        if name == "main" {
+        crate::telemetry::crash::note_panic(&format!("{msg}{place}\n{bt}{frames}"));
+        // Only the main thread's (and the game's) panic ends the game (the audio thread's does not).
+        if name == "main" || on_game_thread() {
             log("exit: the main thread panicked, the process ends after this report");
             match known_cause(&msg) {
                 Some(help) => {
@@ -297,6 +351,13 @@ fn install_panic_hook() {
                 }
                 None => fatal(&format!("{msg}{place}")),
             }
+            // Razdor's guard, 1728: on Android the game's unnamed thread ends the process here, after the
+            // report. `_exit` skips the atexit teardown and a second native report.
+            #[cfg(target_os = "android")]
+            // SAFETY: `_exit` only ends the process; nothing after it runs.
+            unsafe {
+                libc::_exit(1)
+            };
         }
     }));
 }
@@ -421,6 +482,28 @@ mod tests {
         assert!(known_cause("WGL_ARB_pixel_format is required").is_some_and(|h| h.contains("opengl32.dll")));
         assert!(known_cause("WGL: Failed to create dummy context").is_some());
         assert!(known_cause("index out of bounds: the len is 3 but the index is 7").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_panic_frames_name_a_module_and_an_offset_for_each_frame() {
+        let text = super::frames_text();
+        assert!(text.starts_with("\nframes:"), "{text}");
+        let frames: Vec<&str> = text.lines().skip(2).collect();
+        assert!(!frames.is_empty(), "the test's own frames are listed");
+        for f in &frames {
+            let f = f.trim();
+            assert!(f.contains("+0x"), "{f}: a module name then the offset");
+            assert!(!f.contains('/'), "{f}: the file name only, no folder");
+        }
+    }
+
+    #[test]
+    fn the_game_thread_is_the_one_marked() {
+        assert!(!super::on_game_thread(), "nothing is marked before mark_game_thread");
+        super::mark_game_thread();
+        assert!(super::on_game_thread());
+        assert!(!std::thread::spawn(super::on_game_thread).join().unwrap(), "another thread is not the game's");
     }
 
     #[test]

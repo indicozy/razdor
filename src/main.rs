@@ -230,6 +230,9 @@ extern "system" {
 
 #[macroquad::main(conf)]
 async fn main() {
+    // Razdor's guard, 1728: the game's thread is marked, so its panic ends the game like the main thread's
+    // (on Android the game's thread is unnamed).
+    razdor::diag::mark_game_thread();
     // Closing the window sets a flag instead of leaving the loop, so the exit goes through
     // `exit_now`.
     prevent_quit();

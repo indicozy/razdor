@@ -396,7 +396,7 @@ pub fn set_context(game: &str, lang: &str) {
     let newest = saves.as_deref().and_then(crash::newest_save);
     #[cfg(target_os = "android")]
     android_exit::check(hub.dir());
-    let _ = crash::collect(hub, previous.as_deref(), &names, game, BTreeMap::new(), newest);
+    let _ = crash::collect(hub, previous.as_deref(), &names, game, newest);
 }
 
 /// The install is loaded (`installed`: a game install was found) and the language is set: the game
