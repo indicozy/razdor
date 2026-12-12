@@ -1,6 +1,6 @@
 //! Guards for the Studio's egui frames on Android (Razdor's guards, backlogs 1730 and 1731).
 
-use egui_dock::{DockState, Node};
+use egui_dock::{DockState, Node, NodeIndex, SurfaceIndex, TabIndex};
 use egui_macroquad::egui;
 
 /// The narrowest a dock leaf may be: below twice this the docks are not drawn (a narrow phone).
@@ -57,6 +57,42 @@ pub(super) fn clamp_splits<Tab>(dock: &mut DockState<Tab>) {
     }
 }
 
+/// The index, among all tabs in iteration order, of the active tab of the focused leaf.
+fn focused_tab_position<Tab>(dock: &DockState<Tab>) -> Option<usize> {
+    let (surface, node) = dock.focused_leaf()?;
+    let active = match &dock[surface][node] {
+        Node::Leaf { active, .. } => active.0,
+        _ => return None,
+    };
+    let mut within = 0;
+    let mut last: Option<(SurfaceIndex, NodeIndex)> = None;
+    for (position, ((s, n), _)) in dock.iter_all_tabs().enumerate() {
+        if last != Some((s, n)) {
+            last = Some((s, n));
+            within = 0;
+        }
+        if (s, n) == (surface, node) && within == active {
+            return Some(position);
+        }
+        within += 1;
+    }
+    None
+}
+
+/// A one-leaf layout holding every tab of `dock` in its order, with the focused tab active. It is
+/// drawn on a narrow window (backlog 1731) so no workspace hides its tabs behind the Map alone.
+/// The saved layout is not touched.
+pub(super) fn narrow_layout<Tab: Clone>(dock: &DockState<Tab>) -> DockState<Tab> {
+    let tabs: Vec<Tab> = dock.iter_all_tabs().map(|(_, tab)| tab.clone()).collect();
+    let focused = focused_tab_position(dock);
+    let mut narrow = DockState::new(tabs);
+    if let Some(position) = focused {
+        narrow.set_active_tab((SurfaceIndex::main(), NodeIndex::root(), TabIndex(position)));
+        narrow.set_focused_node_and_surface((SurfaceIndex::main(), NodeIndex::root()));
+    }
+    narrow
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +127,29 @@ mod tests {
             }
         }
         assert!(seen >= 2);
+    }
+
+    #[test]
+    fn narrow_layout_keeps_every_tab_in_one_leaf() {
+        use egui_dock::NodeIndex;
+        let mut dock = DockState::new(vec!["a", "b"]);
+        dock.main_surface_mut().split_right(NodeIndex::root(), 0.5, vec!["c", "d"]);
+        let narrow = narrow_layout(&dock);
+        let tabs: Vec<&str> = narrow.iter_all_tabs().map(|(_, tab)| *tab).collect();
+        assert_eq!(tabs, vec!["a", "b", "c", "d"]);
+        assert_eq!(narrow.iter_all_tabs().count(), 4);
+        assert_eq!(narrow.main_surface().iter().count(), 1);
+        // The saved layout keeps its splits.
+        assert!(dock.main_surface().iter().count() > 1);
+    }
+
+    #[test]
+    fn narrow_layout_activates_the_focused_tab() {
+        use egui_dock::NodeIndex;
+        let mut dock = DockState::new(vec!["a", "b", "c"]);
+        dock.set_focused_node_and_surface((SurfaceIndex::main(), NodeIndex::root()));
+        dock.set_active_tab((SurfaceIndex::main(), NodeIndex::root(), TabIndex(2)));
+        let mut narrow = narrow_layout(&dock);
+        assert_eq!(narrow.find_active_focused().map(|(_, tab)| *tab), Some("c"));
     }
 }

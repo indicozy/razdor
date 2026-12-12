@@ -799,7 +799,16 @@ impl StudioScreen {
         let mut solo = DockState::new(vec![Tab::Map]);
         // Razdor's guard, backlog 1731: on a narrow window (a phone) the docks would have zero-width leaves.
         let narrow = guards::too_narrow(ctx);
-        let (dock, dock_id) = if (on_map && self.side_hidden) || narrow { (&mut solo, "studio-workspace-solo") } else { (&mut self.docks[idx], "studio-workspace") };
+        // Backlog 1731: a narrow window keeps this workspace's tabs in one leaf, not only the Map.
+        let mut narrow_docks: DockState<Tab>;
+        let (dock, dock_id) = if on_map && self.side_hidden {
+            (&mut solo, "studio-workspace-solo")
+        } else if narrow {
+            narrow_docks = guards::narrow_layout(&self.docks[idx]);
+            (&mut narrow_docks, "studio-workspace-narrow")
+        } else {
+            (&mut self.docks[idx], "studio-workspace")
+        };
         guards::clamp_splits(dock);
         DockArea::new(dock)
             .id(Id::new((dock_id, key)))
