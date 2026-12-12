@@ -1737,7 +1737,7 @@ dependencies = [
 [[package]]
 name = "miniquad"
 version = "0.4.11"
-source = "git+https://github.com/indicozy/miniquad?rev=6bf314d2029c1f867f82201a868c8b2685b30435#6bf314d2029c1f867f82201a868c8b2685b30435"
+source = "git+https://github.com/indicozy/miniquad?rev=03b74043ac86aaa1d3e570fa39f099eb701e82fd#03b74043ac86aaa1d3e570fa39f099eb701e82fd"
 dependencies = [
  "libc",
  "ndk-sys",
