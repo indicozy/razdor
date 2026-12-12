@@ -66,6 +66,7 @@ impl AppState {
         }
         let stats = Db::open(&root.join("stats.sqlite"), schema::STATS)?;
         stats.setup(schema::migrate_stats)?;
+        stats.setup(|c| crate::analytics::rekey_secondary(c, |f| crate::analytics::stored_report(&root, f)))?;
         let cloud = Db::open(&root.join("cloud.sqlite"), schema::CLOUD)?;
         let now = clock.now();
         cloud.setup(|c| schema::migrate_cloud(c, now))?;
