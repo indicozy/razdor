@@ -446,7 +446,8 @@ The game's side (`src/ui/cloud_store.rs`, `src/ui/cloud_view.rs`; the bin, not t
   its origin device and a session's title live in a `<save>.rzsave.cloud` sidecar (the load list reads it).
   A «Продолжить» from the cloud lands as an ordinary save; the session slot stays this device's own.
   Marks: `rules::marks::Records` (merged in `set_marks`, written by the worker). Synced settings: the
-  language (`ui::language::Settings`, settings.json), the speeds, hints, keys and AI strength (`audio.json`);
+  speeds, hints, keys and AI strength (`audio.json`). The language is not synced: it stays on each device
+  (owner, 2026-12-13), and a pulled `"language"` value from an older device or the cloud is ignored;
   `cloud/synced.json` keeps each key's value and when this device first saw it. A pulled value reaches the
   running game too: `take_cloud_pulled` (each frame) applies it to the in-memory settings and the keymap.
   Hub: the installed items (`installed.json`). Benchmark reports: each finished run is kept as a pending

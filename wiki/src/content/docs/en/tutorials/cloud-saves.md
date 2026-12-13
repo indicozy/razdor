@@ -30,7 +30,7 @@ The same section has these rows:
 
 * **Saves of the game you play.** Each device keeps its manual saves, quick saves and the Continue slot of the game or mod it plays, in the cloud. Autosaves are not sent.
 * **Run marks.** For each map the best mark is kept (see [run marks](/razdor/wiki/en/differences/run-marks/)).
-* **Settings.** Language, speeds, hints, keys and AI strength. Settings that belong to a device, such as the screen and sound, stay on it.
+* **Settings.** Speeds, hints, keys and AI strength. Settings that belong to a device, such as the language, the screen and sound, stay on it.
 * **The list of Hub maps and mods you have installed.** Another device uses it to offer the same maps and mods.
 * **Performance test reports.**
 
