@@ -25,7 +25,6 @@ use razdor_wire::SCHEMA;
 use serde::{Deserialize, Serialize};
 
 use super::audio::Settings;
-use super::language::Settings as Chosen;
 
 /// The device's name as the player sees it in the load list.
 pub fn device_name() -> &'static str {
@@ -346,7 +345,7 @@ impl Local for Store {
         let now = razdor::telemetry::now_secs();
         let mut seen = SyncState::load();
         let mut values = BTreeMap::new();
-        for (key, value) in synced_values(&Settings::load(), &Chosen::load()) {
+        for (key, value) in synced_values(&Settings::load()) {
             let changed_at = match seen.values.get(&key) {
                 Some(s) if s.value == value => s.changed_at,
                 _ => now,
@@ -360,16 +359,9 @@ impl Local for Store {
 
     fn set_settings(&mut self, settings: SyncedSettings) {
         let mut s = Settings::load();
-        let mut chosen = Chosen::load();
         let mut seen = SyncState::load();
-        let mut pulled = Vec::new();
-        for (key, v) in settings.values {
-            apply_synced(&mut s, &mut chosen, &key, &v.value);
-            pulled.push((key.clone(), v.value.clone()));
-            seen.values.insert(key, Seen { value: v.value, changed_at: v.changed_at });
-        }
+        let pulled = apply_pulled(&mut s, &mut seen, settings.values);
         s.save();
-        chosen.save();
         seen.save();
         // The running game takes the same values (`ui::audio`), or its next save writes the old ones back.
         if let Ok(mut q) = PULLED.lock() {
@@ -491,11 +483,11 @@ fn mark_level(level: Level) -> MarkLevel {
     }
 }
 
-/// The synced settings of this device, by key: device-independent values only (language, the
-/// speeds, hints, hotkeys, the AI strength). Graphics, screen and sound are never here.
-pub fn synced_values(s: &Settings, chosen: &Chosen) -> BTreeMap<String, String> {
+/// The synced settings of this device, by key: device-independent values only (the speeds, hints,
+/// hotkeys, the AI strength). Graphics, screen, sound and the language are never here: the language
+/// stays on each device (backlog 1733).
+pub fn synced_values(s: &Settings) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    out.insert("language".into(), js(&chosen.language));
     out.insert("anim_speed".into(), js(&s.anim_speed));
     out.insert("walk_speed".into(), js(&s.walk_speed));
     out.insert("scroll_speed".into(), js(&s.scroll_speed));
@@ -515,16 +507,23 @@ pub fn take_pulled() -> Vec<(String, String)> {
     PULLED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
 }
 
-/// Writes one synced value into the settings (a value that does not read is ignored).
-pub fn apply_synced(s: &mut Settings, chosen: &mut Chosen, key: &str, value: &str) {
-    if key == "language" {
-        set_json(value, &mut chosen.language);
-    } else {
-        apply_synced_audio(s, key, value);
+/// Applies a pulled set of values to the settings and the sync state, and returns the applied
+/// `(key, JSON value)` pairs. A `"language"` value (older devices and the cloud still send it) is
+/// ignored: the language is local to each device.
+fn apply_pulled(s: &mut Settings, seen: &mut SyncState, values: BTreeMap<String, SettingValue>) -> Vec<(String, String)> {
+    let mut pulled = Vec::new();
+    for (key, v) in values {
+        if key == "language" {
+            continue;
+        }
+        apply_synced_audio(s, &key, &v.value);
+        pulled.push((key.clone(), v.value.clone()));
+        seen.values.insert(key, Seen { value: v.value, changed_at: v.changed_at });
     }
+    pulled
 }
 
-/// The synced values kept in the audio settings (everything but the language).
+/// The synced values kept in the audio settings.
 pub fn apply_synced_audio(s: &mut Settings, key: &str, value: &str) {
     match key {
         "anim_speed" => set_json(value, &mut s.anim_speed),
@@ -586,39 +585,52 @@ mod tests {
 
     #[test]
     fn only_device_independent_settings_are_synced() {
-        let values = synced_values(&Settings::default(), &Chosen::default());
+        let values = synced_values(&Settings::default());
         let keys: Vec<&str> = values.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["ai_strength", "anim_speed", "hints_off", "keys", "language", "scroll_speed", "walk_speed"]);
+        assert_eq!(keys, ["ai_strength", "anim_speed", "hints_off", "keys", "scroll_speed", "walk_speed"]);
     }
 
     #[test]
     fn a_synced_value_is_applied_and_a_broken_one_ignored() {
-        let (mut s, mut c) = (Settings::default(), Chosen::default());
-        apply_synced(&mut s, &mut c, "anim_speed", "0.5");
+        let mut s = Settings::default();
+        apply_synced_audio(&mut s, "anim_speed", "0.5");
         assert_eq!(s.anim_speed, Some(0.5));
-        apply_synced(&mut s, &mut c, "anim_speed", "not json");
+        apply_synced_audio(&mut s, "anim_speed", "not json");
         assert_eq!(s.anim_speed, Some(0.5));
-        apply_synced(&mut s, &mut c, "ai_strength", "[true,false]");
+        apply_synced_audio(&mut s, "ai_strength", "[true,false]");
         assert_eq!((s.expert_ai, s.max_ai), (Some(true), false));
-        apply_synced(&mut s, &mut c, "graphics", "0");
-        assert_eq!(synced_values(&s, &c)["ai_strength"], "[true,false]");
+        apply_synced_audio(&mut s, "graphics", "0");
+        assert_eq!(synced_values(&s)["ai_strength"], "[true,false]");
     }
 
     #[test]
     fn pulled_settings_apply_to_the_running_settings_and_come_back_the_same() {
-        let (mut src, chosen) = (Settings::default(), Chosen::default());
+        let mut src = Settings::default();
         apply_synced_audio(&mut src, "anim_speed", "0.5");
         apply_synced_audio(&mut src, "ai_strength", "[true,false]");
         let mut dst = Settings::default();
-        for (key, value) in synced_values(&src, &chosen) {
-            if key != "language" {
-                apply_synced_audio(&mut dst, &key, &value);
-            }
+        for (key, value) in synced_values(&src) {
+            apply_synced_audio(&mut dst, &key, &value);
         }
         assert_eq!((dst.anim_speed, dst.expert_ai, dst.max_ai), (Some(0.5), Some(true), false));
-        assert_eq!(synced_values(&dst, &chosen), synced_values(&src, &chosen));
+        assert_eq!(synced_values(&dst), synced_values(&src));
         apply_synced_audio(&mut dst, "no_such_key", "1");
-        assert_eq!(synced_values(&dst, &chosen), synced_values(&src, &chosen), "an unknown key changes nothing");
+        assert_eq!(synced_values(&dst), synced_values(&src), "an unknown key changes nothing");
+    }
+
+    #[test]
+    fn a_pulled_language_is_ignored_and_the_rest_applies() {
+        let mut s = Settings::default();
+        let mut seen = SyncState::default();
+        let at = |value: &str| SettingValue { value: value.into(), changed_at: 7 };
+        let values = BTreeMap::from([
+            ("language".to_string(), at("\"en\"")),
+            ("anim_speed".to_string(), at("0.5")),
+        ]);
+        let pulled = apply_pulled(&mut s, &mut seen, values);
+        assert_eq!(pulled, [("anim_speed".to_string(), "0.5".to_string())], "the language is not applied");
+        assert!(!seen.values.contains_key("language"), "the language is not in the sync state");
+        assert_eq!(s.anim_speed, Some(0.5));
     }
 
     #[test]

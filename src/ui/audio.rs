@@ -976,13 +976,9 @@ impl Audio {
     /// the result (`saved` stays as it was, so an unsaved change of this copy is kept).
     pub fn take_cloud_pulled(&mut self) {
         for (key, value) in super::cloud_store::take_pulled() {
-            if key == "language" {
-                super::language::apply_pulled_code(&value);
-            } else {
-                super::cloud_store::apply_synced_audio(&mut self.settings, &key, &value);
-                if key == "keys" {
-                    super::keymap::load(&self.settings.keys);
-                }
+            super::cloud_store::apply_synced_audio(&mut self.settings, &key, &value);
+            if key == "keys" {
+                super::keymap::load(&self.settings.keys);
             }
         }
     }
