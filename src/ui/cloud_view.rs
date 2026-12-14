@@ -453,6 +453,7 @@ fn restore(phrase: &str) {
         return;
     };
     if account::store_key(&dir, &key).is_ok() {
+        cloud_store::forget_account_cache();
         let _ = std::fs::remove_file(dir.join("off"));
         cloud_store::request_by_player(Job::Sync);
     }

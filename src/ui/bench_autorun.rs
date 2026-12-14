@@ -23,6 +23,7 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use razdor::local;
 
@@ -112,6 +113,19 @@ local! {
     static WAIT_LOGGED: Cell<bool> = const { Cell::new(false) };
     /// The run in progress was started from the trigger file (its end writes the finished or error file).
     static FROM_FILE: Cell<bool> = const { Cell::new(false) };
+    /// When the trigger file was last looked for (see [`look_due`]).
+    static LAST_LOOK: Cell<Option<Instant>> = Cell::new(None);
+    /// What the last look found: the trigger file is there.
+    static LOOK_FOUND: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The trigger file is looked for at most this often: a file check every frame is not needed.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+
+/// True when the trigger file should be looked for again: never looked for, or the last look was
+/// at least [`LOOK_EVERY`] before `now`.
+fn look_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.saturating_duration_since(at) >= LOOK_EVERY)
 }
 
 /// Each frame of the app: starts the trigger file's run when the install is loaded and the main menu is up.
@@ -121,7 +135,12 @@ pub fn tick(app: &mut App) {
     }
     let Some(dir) = razdor::platform::app_dir() else { return };
     let path = dir.join(TRIGGER);
-    if !path.is_file() {
+    let now = Instant::now();
+    if look_due(LAST_LOOK.with(Cell::get), now) {
+        LAST_LOOK.with(|l| l.set(Some(now)));
+        LOOK_FOUND.with(|f| f.set(path.is_file()));
+    }
+    if !LOOK_FOUND.with(Cell::get) {
         return;
     }
     if app.dt_content.is_none() {
@@ -265,5 +284,14 @@ mod tests {
         assert!(parse("everything\n").is_err());
         assert!(parse("all\nspeed=4\n").is_err());
         assert!(parse("all\nmap=X\nlater\n").is_err());
+    }
+
+    #[test]
+    fn the_trigger_is_looked_for_at_once_then_every_two_seconds() {
+        let t0 = Instant::now();
+        assert!(look_due(None, t0), "never looked for: look now");
+        assert!(!look_due(Some(t0), t0), "just looked: wait");
+        assert!(!look_due(Some(t0), t0 + Duration::from_millis(1999)), "under two seconds: wait");
+        assert!(look_due(Some(t0), t0 + Duration::from_secs(2)), "two seconds on: look again");
     }
 }

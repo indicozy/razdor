@@ -134,6 +134,11 @@ local! {
     static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
     /// The folder an import writes to this frame (`dt::game_import::target`), None when not offered.
     static TARGET: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// The inputs `TARGET` was computed from (loaded, install, unpack) and its result. Cleared when a job
+    /// ends, so a finished import or download recomputes it. `dt::game_import::target` canonicalizes both
+    /// folders, so it must not run every frame: Razdor's own guard (per-frame canonicalize opened file
+    /// handles 60+ times a second; a Windows crash, 1.7.2).
+    static TARGET_KEY: RefCell<Option<((bool, Option<PathBuf>, Option<PathBuf>), Option<PathBuf>)>> = const { RefCell::new(None) };
     static DOWNLOAD_REQUESTED: Cell<bool> = const { Cell::new(false) };
     static REPAIR_REQUESTED: Cell<bool> = const { Cell::new(false) };
     /// The last game download's failure, one line, for the no-install screen (None: none).
@@ -207,6 +212,18 @@ fn snapshot_offer() -> bool {
     std::env::var_os("RAZDOR_SNAPSHOT").is_some() && std::env::var_os("RAZDOR_SCENE_IMPORT").is_some()
 }
 
+/// The value for `key`: the one in `slot` when the key is unchanged, else `compute()`, which is then kept.
+fn cached<K: PartialEq, V: Clone>(slot: &mut Option<(K, V)>, key: K, compute: impl FnOnce() -> V) -> V {
+    if let Some((k, v)) = slot.as_ref() {
+        if *k == key {
+            return v.clone();
+        }
+    }
+    let v = compute();
+    *slot = Some((key, v.clone()));
+    v
+}
+
 /// Each frame: sets the folder an import writes to, opens a requested picker, takes its answer and
 /// finishes a job. True when the install may have changed (the caller reloads it).
 /// `install` is the base install's folder and `loaded` whether a usable install is loaded. Without
@@ -214,7 +231,10 @@ fn snapshot_offer() -> bool {
 /// that is not loaded (broken, unreadable) never blocks an import or the automatic download.
 pub fn tick(install: Option<&Path>, loaded: bool) -> bool {
     let unpack = platform::unpack_dir();
-    let target = if loaded { import::target(install, unpack.as_deref()) } else { unpack.clone() };
+    let key = (loaded, install.map(Path::to_path_buf), unpack.clone());
+    let target = TARGET_KEY.with_borrow_mut(|slot| {
+        cached(slot, key, || if loaded { import::target(install, unpack.as_deref()) } else { unpack.clone() })
+    });
     TARGET.with_borrow_mut(|t| *t = target);
     if REQUESTED.with(|r| r.replace(false)) && !busy() && offered() {
         start_picker();
@@ -552,6 +572,7 @@ fn finish_job() -> bool {
     if !ended {
         return false;
     }
+    TARGET_KEY.with_borrow_mut(|k| *k = None);
     let Some(mut job) = JOB.with_borrow_mut(Option::take) else { return false };
     let downloading = job.progress.is_some();
     let result = job.handle.take().map(|h| h.join());
@@ -969,8 +990,21 @@ fn download_window(bytes: u64, all: u64, cancel: Option<&gdrive::Progress>, titl
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_archive, parse_picked_fd, remove_copies_in, should_auto};
+    use super::{auto_archive, cached, parse_picked_fd, remove_copies_in, should_auto};
     use razdor::hub::{Catalog, GameRef};
+
+    #[test]
+    fn the_target_is_recomputed_only_when_its_key_changes() {
+        let mut slot: Option<(u8, u8)> = None;
+        let mut calls = 0;
+        assert_eq!(cached(&mut slot, 1, || { calls += 1; 10 }), 10);
+        assert_eq!(cached(&mut slot, 1, || { calls += 1; 10 }), 10);
+        assert_eq!(calls, 1);
+        assert_eq!(cached(&mut slot, 2, || { calls += 1; 20 }), 20);
+        assert_eq!(calls, 2);
+        assert_eq!(cached(&mut slot, 2, || { calls += 1; 20 }), 20);
+        assert_eq!(calls, 2);
+    }
 
     #[test]
     fn the_automatic_download_follows_the_loaded_install_only() {
