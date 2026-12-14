@@ -12,6 +12,8 @@ const NOTIFICATIONS: [&str; 2] = ["UIApplicationDidEnterBackgroundNotification",
 
 /// The selector's method: the app's state changed (the notification's object is not used).
 extern "C" fn app_state_changed(_this: &Object, _cmd: Sel, _notification: ObjcId) {
+    // The app is left: the cloud's saves go up too (queued; `cloud_store`).
+    super::cloud_store::push_when_left();
     super::session::flush_now();
 }
 

@@ -615,6 +615,8 @@ pub extern "C" fn Java_io_github_indicozy_razdor_MainActivity_razdorOnPause(_env
     // at most 2 s, so a slow save on a budget phone cannot make Android report an ANR at onPause
     // (1.7.0, 2026-12-06: "Waited 5000ms for FocusEvent"). A write still running after that
     // finishes on its thread.
+    // The app is left: the cloud's saves go up too (queued; `cloud_store`).
+    super::cloud_store::push_when_left();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         super::session::flush_now();

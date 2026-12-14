@@ -153,14 +153,9 @@ pub fn run(hub: &Hub, transport: &dyn Transport, api: &dyn Fn() -> Vec<String>, 
     }
 }
 
-/// Sleeps `secs` seconds, or until a new item is queued.
+/// Sleeps `secs` seconds (at least one), or until a new item is queued: no wake-up in between.
 fn sleep_until_kicked(hub: &Hub, secs: u64) {
-    for _ in 0..secs.max(1) {
-        if hub.take_kick() {
-            return;
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    hub.wait_kick(Duration::from_secs(secs.max(1)));
 }
 
 #[cfg(test)]
