@@ -8,12 +8,15 @@
 //! exists (or when the player turns the cloud on); with no account nothing is sent. The snapshots'
 //! made-up cloud states are in `cloud_view` and here (`RAZDOR_SCENE_CLOUD`); no test runs the worker.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use razdor::cloud::account;
+use razdor::local;
 use razdor::cloud::sync::{Local, LocalSave};
 use razdor::cloud::{Cloud, Job};
 use razdor::rules::marks::{Level, Record, RunMark, Records};
@@ -54,6 +57,10 @@ static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 static STARTING: AtomicBool = AtomicBool::new(false);
 /// The off switch's file in the cloud folder: while it is there, nothing is sent (the key stays).
 const OFF_FILE: &str = "off";
+local! {
+    /// The last read of the account key by [`has_account`] on this thread: when, and the answer.
+    static ACCOUNT_SEEN: Cell<Option<(Instant, bool)>> = Cell::new(None);
+}
 
 /// The account key is here and the cloud is not switched off.
 pub fn on() -> bool {
@@ -61,9 +68,31 @@ pub fn on() -> bool {
     account::load_key(&dir).is_some() && !dir.join(OFF_FILE).exists()
 }
 
-/// The account exists on this device (switched on or off).
+/// The account exists on this device (switched on or off). Read from disk at most once per
+/// [`ACCOUNT_TTL`] on each thread (the menu asks every frame); [`forget_account_cache`] drops it.
 pub fn has_account() -> bool {
-    cloud_dir().is_some_and(|d| account::load_key(&d).is_some())
+    let now = Instant::now();
+    if let Some(had) = cached_account(ACCOUNT_SEEN.with(Cell::get), now) {
+        return had;
+    }
+    let had = cloud_dir().is_some_and(|d| account::load_key(&d).is_some());
+    ACCOUNT_SEEN.with(|c| c.set(Some((now, had))));
+    had
+}
+
+/// Drops the cached answer of [`has_account`] on this thread: call it right after the key file is
+/// stored or removed on the UI thread, so the change shows at once.
+pub fn forget_account_cache() {
+    ACCOUNT_SEEN.with(|c| c.set(None));
+}
+
+/// How long an answer of [`has_account`] is kept.
+const ACCOUNT_TTL: Duration = Duration::from_secs(2);
+
+/// The cached answer, when it is still fresh at `now`: `seen` is the last read and its answer.
+fn cached_account(seen: Option<(Instant, bool)>, now: Instant) -> Option<bool> {
+    let (at, had) = seen?;
+    (now.saturating_duration_since(at) < ACCOUNT_TTL).then_some(had)
 }
 
 /// The worker's state for the settings rows (a copy); `None` until it starts.
@@ -656,5 +685,14 @@ mod tests {
     #[test]
     fn the_device_names_are_the_players_words() {
         assert!(matches!(device_name(), "ПК" | "телефон"));
+    }
+
+    #[test]
+    fn the_account_answer_is_kept_for_two_seconds_and_no_longer() {
+        let t0 = Instant::now();
+        assert_eq!(cached_account(None, t0), None, "nothing read yet: read the disk");
+        assert_eq!(cached_account(Some((t0, true)), t0 + Duration::from_millis(1999)), Some(true));
+        assert_eq!(cached_account(Some((t0, false)), t0 + Duration::from_millis(500)), Some(false));
+        assert_eq!(cached_account(Some((t0, true)), t0 + Duration::from_secs(2)), None, "two seconds on: read again");
     }
 }
