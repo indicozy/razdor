@@ -471,7 +471,7 @@ impl Builder<'_> {
                 Some(Choice { id: c.id.clone(), text: c.text.clone(), cond, then })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(DialogDef { id: d.id.clone(), title: d.title.clone(), text: d.text.clone(), speaker, choices })
+        Some(DialogDef { id: d.id.clone(), title: d.title.clone(), text: d.text.clone(), speaker, picture: d.picture.clone(), choices })
     }
 }
 
@@ -604,12 +604,14 @@ mod tests {
             ),
             (
                 "dialogs/gate.toml",
-                "[[dialog]]\nid = \"gate\"\ntitle = \"gate.title\"\ntext = \"gate.text\"\nspeaker = \"dt:knight\"\n\n[[dialog.choice]]\nid = \"pay\"\ntext = \"gate.pay\"\nthen = [ { give_gold = -10 } ]\n",
+                "[[dialog]]\nid = \"gate\"\ntitle = \"gate.title\"\ntext = \"gate.text\"\nspeaker = \"dt:knight\"\npicture = \"pictures/gate.png\"\n\n[[dialog.choice]]\nid = \"pay\"\ntext = \"gate.pay\"\nthen = [ { give_gold = -10 } ]\n",
             ),
         ]);
+        // The picture file is left out on purpose: its only error is D005 (missing), the rest is clean.
         let report = pack_check::check(&pkg);
-        assert!(!report.has_errors(), "{}", report.to_text());
+        assert!(report.diagnostics.iter().all(|d| d.severity != crate::pack::Severity::Error || d.code.as_deref() == Some("D005")), "{}", report.to_text());
         let story = compile(&pkg, "en", "demo", &NoScenario, 9).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(story.dialogs[0].picture.as_deref(), Some("pictures/gate.png"));
         assert_eq!(story.triggers.len(), 4);
         assert_eq!(story.dialogs.len(), 1);
         assert_eq!(story.dialogs[0].speaker, Some(unit("knight")));

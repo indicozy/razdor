@@ -389,7 +389,7 @@ mod tests {
     }
 
     fn dialog(id: &str, choices: Vec<Choice>) -> DialogDef {
-        DialogDef { id: id.into(), title: "t".into(), text: "x".into(), speaker: None, choices }
+        DialogDef { id: id.into(), title: "t".into(), text: "x".into(), speaker: None, picture: None, choices }
     }
 
     fn choice(id: &str, cond: Vec<Cond>, then: Vec<Act>) -> Choice {

@@ -569,6 +569,8 @@ pub struct Dialog {
     pub title: String,
     pub text: String,
     pub speaker: Option<Ref>,
+    /// The package path of the picture the window shows in place of the speaker's portrait.
+    pub picture: Option<String>,
     pub choices: Vec<Choice>,
 }
 
@@ -620,6 +622,9 @@ pub struct RawDialog {
     pub text: String,
     #[serde(default)]
     pub speaker: Option<String>,
+    /// `pictures/<name>.png`, a path inside the package.
+    #[serde(default)]
+    pub picture: Option<String>,
     #[serde(default)]
     pub choice: Vec<Spanned<RawChoice>>,
 }
@@ -637,6 +642,12 @@ pub struct RawChoice {
 
 /// The most choices a dialog window shows (its buttons stack under the text).
 pub const MAX_CHOICES: usize = 5;
+
+/// The most choices the game's dialog window shows (the list window that shows more does not exist yet).
+pub const WINDOW_CHOICES: usize = 2;
+
+/// The largest picture a dialog may show, in pixels (the DT event picture's size).
+pub const PICTURE_MAX: (u32, u32) = (640, 480);
 
 /// Reads a `when` table.
 pub fn parse_event(t: &Table) -> Res<Event> {
@@ -1161,7 +1172,7 @@ pub fn parse_dialog(raw: &RawDialog) -> Res<Dialog> {
             })
         })
         .collect::<Res<Vec<_>>>()?;
-    Ok(Dialog { id: raw.id.clone(), title: raw.title.clone(), text: raw.text.clone(), speaker, choices })
+    Ok(Dialog { id: raw.id.clone(), title: raw.title.clone(), text: raw.text.clone(), speaker, picture: raw.picture.clone(), choices })
 }
 
 /// The story's rules across the whole package (run by `check`): every variable a trigger
@@ -1234,6 +1245,12 @@ pub fn check(pkg: &Package, r: &mut Report) {
         }
         if d.value.choices.len() > MAX_CHOICES {
             coded_at(r, "D002", &d.file, d.line, &format!("dialog[{}]", d.value.id), format!("dialog `{}` has {} choices", d.value.id, d.value.choices.len()), format!("a window shows at most {MAX_CHOICES}: split the dialog"));
+        }
+        if d.value.choices.len() > WINDOW_CHOICES {
+            r.warning_at("D003", &d.file, Some(d.line), Some(&format!("dialog[{}]", d.value.id)), format!("dialog `{}` has {} choices", d.value.id, d.value.choices.len()), Some(format!("the game's window shows at most {WINDOW_CHOICES} choices: keep two, or split the dialog")));
+        }
+        if let Some(p) = &d.value.picture {
+            check_picture(pkg, d, p, r);
         }
         let mut ids = BTreeSet::new();
         for c in &d.value.choices {
@@ -1602,6 +1619,30 @@ fn unsupported(r: &mut Report, file: &str, line: u32, field: &str, name: &str) {
 }
 
 /// A diagnostic with its stable code and the field path it is about.
+/// A dialog's picture: a path inside the package (D004), present (D005), a PNG (D006), at most
+/// [`PICTURE_MAX`] (D007). A later check stops at the first problem with the file.
+fn check_picture(pkg: &Package, d: &Located<Dialog>, path: &str, r: &mut Report) {
+    let field = format!("dialog[{}].picture", d.value.id);
+    let inside = !path.is_empty() && std::path::Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !inside {
+        coded_at(r, "D004", &d.file, d.line, &field, format!("picture `{path}` is not a path inside the package"), "write a relative path under the package, such as pictures/gate.png");
+        return;
+    }
+    let Some(bytes) = pkg.files.get(path) else {
+        coded_at(r, "D005", &d.file, d.line, &field, format!("picture `{path}` is not in the package"), "add the PNG file at that path, or fix the name");
+        return;
+    };
+    let size = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().map(|reader| {
+        let info = reader.info();
+        (info.width, info.height)
+    });
+    match size {
+        Err(e) => coded_at(r, "D006", &d.file, d.line, &field, format!("picture `{path}` is not a PNG ({e})"), "save the picture as a PNG file"),
+        Ok((w, h)) if w > PICTURE_MAX.0 || h > PICTURE_MAX.1 => coded_at(r, "D007", &d.file, d.line, &field, format!("picture `{path}` is {w} by {h} pixels"), format!("a dialog picture is at most {} by {} pixels", PICTURE_MAX.0, PICTURE_MAX.1)),
+        Ok(_) => {}
+    }
+}
+
 fn coded_at(r: &mut Report, code: &'static str, file: &str, line: u32, field: &str, message: impl Into<String>, hint: impl Into<String>) {
     r.error_at(code, file, Some(line), Some(field), message, Some(hint.into()));
 }
@@ -2472,5 +2513,87 @@ mod map_refs_tests {
         let story = "[[trigger]]\nid = \"a\"\nwhen = { event = \"hero_meets_army\", army = \"e\" }\nonce = false\nthen = [ { dialog = \"d\" } ]\n";
         let dialogs = "[[dialog]]\nid = \"d\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"c\"\ntext = \"t.x\"\nthen = [ { dialog = \"e2\" } ]\n\n[[dialog]]\nid = \"e2\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"go\"\ntext = \"t.x\"\nthen = [ { remove_army = \"e\" } ]\n";
         assert!(greeter_warnings(&package_with_army_at("19, 19", story, dialogs)).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use crate::pack::check::check;
+    use crate::pack::files::Files;
+    use crate::pack::load::Package;
+
+    /// A PNG of `w` by `h` pixels, made here (never a game's picture).
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&vec![0u8; (w * h) as usize]).unwrap();
+        }
+        out
+    }
+
+    /// A package with one dialog `gate` (its `picture` line, its choices) and the extra files.
+    fn package(picture: &str, choices: usize, extra: &[(&str, Vec<u8>)]) -> Package {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"t.x\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", "[gate]\ntitle = \"The gate\"\ntext = \"Who goes there?\"\nc = \"Pay\"\n");
+        let mut dialog = format!("[[dialog]]\nid = \"gate\"\ntitle = \"gate.title\"\ntext = \"gate.text\"\n{picture}\n");
+        for i in 0..choices {
+            dialog.push_str(&format!("\n[[dialog.choice]]\nid = \"c{i}\"\ntext = \"gate.c\"\n"));
+        }
+        f.insert("dialogs/gate.toml", dialog.into_bytes());
+        for (path, bytes) in extra {
+            f.insert(path, bytes.clone());
+        }
+        Package::parse(f).0
+    }
+
+    /// The codes of the errors `check` reports for the dialog's picture and choices.
+    fn codes(pkg: &Package) -> Vec<String> {
+        check(pkg).diagnostics.iter().filter(|d| d.severity == crate::pack::Severity::Error).filter_map(|d| d.code.clone()).collect()
+    }
+
+    #[test]
+    fn a_valid_picture_passes() {
+        let pkg = package("picture = \"pictures/gate.png\"", 2, &[("pictures/gate.png", png_bytes(640, 480))]);
+        assert!(!codes(&pkg).iter().any(|c| c.starts_with("D00")), "{:?}", codes(&pkg));
+        assert_eq!(pkg.dialogs[0].value.picture.as_deref(), Some("pictures/gate.png"));
+    }
+
+    #[test]
+    fn a_missing_picture_is_d005() {
+        assert_eq!(codes(&package("picture = \"pictures/gate.png\"", 1, &[])).iter().filter(|c| *c == "D005").count(), 1);
+    }
+
+    #[test]
+    fn a_picture_outside_the_package_is_d004() {
+        for path in ["../gate.png", "/abs/gate.png", "pictures/../../x.png", ""] {
+            let pkg = package(&format!("picture = \"{path}\""), 1, &[]);
+            assert!(codes(&pkg).contains(&"D004".to_string()), "{path}: {:?}", codes(&pkg));
+        }
+    }
+
+    #[test]
+    fn a_picture_that_is_not_png_is_d006() {
+        let pkg = package("picture = \"pictures/gate.png\"", 1, &[("pictures/gate.png", b"GIF89a not a png".to_vec())]);
+        assert!(codes(&pkg).contains(&"D006".to_string()), "{:?}", codes(&pkg));
+    }
+
+    #[test]
+    fn a_picture_larger_than_640_by_480_is_d007() {
+        for (w, h) in [(641, 480), (640, 481), (1024, 768)] {
+            let pkg = package("picture = \"pictures/gate.png\"", 1, &[("pictures/gate.png", png_bytes(w, h))]);
+            assert!(codes(&pkg).contains(&"D007".to_string()), "{w}x{h}: {:?}", codes(&pkg));
+        }
+    }
+
+    #[test]
+    fn three_choices_are_d003() {
+        let pkg = package("", 3, &[]);
+        let warned = |pkg: &Package| check(pkg).diagnostics.iter().any(|d| d.severity == crate::pack::Severity::Warning && d.code.as_deref() == Some("D003"));
+        assert!(warned(&pkg), "{:?}", codes(&pkg));
+        assert!(!warned(&package("", 2, &[])));
     }
 }
