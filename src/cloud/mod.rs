@@ -146,6 +146,10 @@ pub struct Shared {
     /// A sync failed (not offline, not full): the automatic syncs wait until the player asks again
     /// («Синхронизировать», turning the cloud on) or the app restarts. Never hammer the server.
     pub paused: bool,
+    /// An offline round waits for its retry (the worker's `retry`): the automatic requests wait too,
+    /// so each one does not run at once and skip the backoff. Set when the retry is stored, cleared
+    /// when it is taken or a job succeeds.
+    pub retry_pending: bool,
 }
 
 /// The handle the UI keeps. Cheap to call: requests are queued, state is read from a copy.
@@ -188,9 +192,9 @@ impl Cloud {
     /// Queues an automatic request (the start, the exit, minimising). Never waits. While the syncs are
     /// paused after a failure, a sync, pull, push or refresh is dropped; the player's own jobs are not.
     pub fn request(&self, job: Job) {
-        let paused = lock(&self.shared).paused;
-        if paused && matches!(job, Job::Sync | Job::Pull | Job::Push | Job::Refresh) {
-            crate::diag!("cloud: {job:?} skipped: paused after a failed sync");
+        let skip = skip_reason(&lock(&self.shared), &job);
+        if let Some(why) = skip {
+            crate::diag!("cloud: {job:?} skipped: {why}");
             return;
         }
         self.enqueue(job);
@@ -250,6 +254,21 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Why an automatic request is not queued now (`None`: it is). The player's own jobs are never
+/// skipped here (`request_by_player`).
+fn skip_reason(sh: &Shared, job: &Job) -> Option<&'static str> {
+    if !matches!(job, Job::Sync | Job::Pull | Job::Push | Job::Refresh) {
+        return None;
+    }
+    if sh.paused {
+        Some("paused after a failed sync")
+    } else if sh.retry_pending {
+        Some("an offline retry is waiting")
+    } else {
+        None
+    }
+}
+
 struct Worker {
     local: Box<dyn Local>,
     net: Arc<dyn Net>,
@@ -267,7 +286,10 @@ impl Worker {
     fn run(mut self, rx: mpsc::Receiver<Job>) {
         loop {
             let due = match &self.retry {
-                Some((at, _)) if *at <= Instant::now() => self.retry.take().map(|(_, job)| job),
+                Some((at, _)) if *at <= Instant::now() => {
+                    lock(&self.shared).retry_pending = false;
+                    self.retry.take().map(|(_, job)| job)
+                }
                 _ => None,
             };
             let due_was_none = due.is_none();
@@ -310,6 +332,7 @@ impl Worker {
                 let mut sh = lock(&self.shared);
                 sh.phase = if sh.linked { Phase::Idle } else { Phase::Off };
                 sh.last_error = None;
+                sh.retry_pending = false;
                 if download.is_some() {
                     sh.download_failed = None;
                 }
@@ -340,6 +363,7 @@ impl Worker {
                     self.backoff_secs = next_backoff(self.backoff_secs);
                     let wait = retry_wait_secs(self.backoff_secs, random_u64().unwrap_or(20), server_wait);
                     self.retry = Some((Instant::now() + Duration::from_secs(wait), job));
+                    lock(&self.shared).retry_pending = true;
                 }
             }
         }
@@ -650,5 +674,43 @@ mod tests {
         assert!(cloud.finish(Duration::from_secs(5)));
         assert_eq!(bodies.lock().expect("lock").len(), 2, "nothing is sent for a linked device");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A handle whose requests the test reads from the channel (no worker runs them).
+    fn handle_without_worker(retry_pending: bool) -> (Cloud, mpsc::Receiver<Job>) {
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(Shared { retry_pending, ..Shared::default() }));
+        (Cloud { tx, shared, queued: Arc::new(AtomicUsize::new(0)) }, rx)
+    }
+
+    #[test]
+    fn an_automatic_request_waits_while_an_offline_retry_is_pending() {
+        let (cloud, rx) = handle_without_worker(true);
+        cloud.request(Job::Push);
+        cloud.request(Job::Sync);
+        assert!(rx.try_recv().is_err(), "no automatic request is queued while the retry waits");
+        assert_eq!(cloud.queued.load(Ordering::SeqCst), 0);
+
+        cloud.request_by_player(Job::Push);
+        assert!(matches!(rx.try_recv(), Ok(Job::Push)), "the player's own job is still queued");
+        assert_eq!(cloud.queued.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn automatic_requests_run_again_once_the_retry_is_gone() {
+        let (cloud, rx) = handle_without_worker(true);
+        lock(&cloud.shared).retry_pending = false;
+        cloud.request(Job::Push);
+        assert!(matches!(rx.try_recv(), Ok(Job::Push)));
+    }
+
+    #[test]
+    fn skip_reason_is_for_the_automatic_jobs_only() {
+        let paused = Shared { paused: true, ..Shared::default() };
+        let waiting = Shared { retry_pending: true, ..Shared::default() };
+        assert_eq!(skip_reason(&paused, &Job::Pull), Some("paused after a failed sync"));
+        assert_eq!(skip_reason(&waiting, &Job::Refresh), Some("an offline retry is waiting"));
+        assert_eq!(skip_reason(&waiting, &Job::Link), None, "a link is not automatic");
+        assert_eq!(skip_reason(&Shared::default(), &Job::Sync), None);
     }
 }

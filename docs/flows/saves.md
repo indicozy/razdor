@@ -158,7 +158,7 @@ decision, 2026-10-29; `ui::session`, `save::SESSION`):
   Battle start (`saves::battle`, with the foe taken off) sets it and writes it at once. The slot is
   written every 30 s of play when the game changed (the hash is of the JSON from the `"game"` field on,
   so the meta's time alone does not count), and when the window loses its focus, even in a battle
-  (the last savable state). Only where F5 may fire on the map (the quick save's guard of the frame),
+  (the last savable state). The periodic write does not push to the cloud (only the leave paths do). Only where F5 may fire on the map (the quick save's guard of the frame),
   and never in a test play or a battle.
 - Leaving the app writes at once (`ui::session::flush_now`, callable from any thread): Android
   `onPause` (the Java inject `android/MainActivityInject.java` declares `razdorOnPause` and calls it
@@ -166,11 +166,11 @@ decision, 2026-10-29; `ui::session`, `save::SESSION`):
   in `ui/android.rs`, which runs the write on a thread and waits at most 2 s, a Razdor guard against an
   onPause ANR); iOS's `UIApplicationDidEnterBackgroundNotification` and
   `UIApplicationWillTerminateNotification` (`ui/ios.rs`, an observer registered at start); the
-  desktop's SIGTERM and SIGHUP (`install_exit_hooks`: the handler only stores the signal, a watcher
-  thread writes the slot and `_exit`s with 128 + the signal, the marker stays so the next launch
+  desktop's SIGTERM and SIGHUP (`install_exit_hooks`: the handler stores the signal and writes one byte
+  to a self-pipe; the watcher thread, blocked on the pipe, writes the slot and `_exit`s with 128 + the signal, the marker stays so the next launch
   offers to continue; SIGINT is left alone). Windows: nothing extra, since the focus loss already
   writes and miniquad does not deliver the logoff or shutdown messages. The frame loop does not run
-  in the background, so these hooks are the only writes at the moment of leaving.
+  in the background, so these hooks are the only writes at the moment of leaving. Each of them also queues the cloud push (`cloud_store::push_when_left`); the focus loss does too, and the exit's `finish_on_exit` waits for it.
 - A lost game is never written: `look` and `save_now` skip it (`keepable`, Razdor's own rule),
   so the slot keeps the last living state written before the loss, and the marker is left as it
   was. Three cases count as lost: the hero's army has fallen (`Game::army_fallen`); the map's

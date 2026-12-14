@@ -328,6 +328,8 @@ async fn main() {
     }
     ui::snapshot::stage(&mut app);
     let snapshot = ui::snapshot::target();
+    // An off-screen scene run (`RAZDOR_SCENE`): its frames keep the cap (`frame_cap::background_cap`).
+    let scene_run = std::env::var_os("RAZDOR_SCENE").is_some();
     let quiet = ui::snapshot::quiet();
     let quit_after = quit_after();
     let mut frames = 0u64;
@@ -463,7 +465,11 @@ async fn main() {
         // The performance reports' frame time: the work and the drawing, without the wait for the next frame (`ui::perf_analytics`).
         ui::perf_analytics::frame(&app, started.elapsed());
         next_frame().await;
-        pacer.pace(ui::frame_cap::current(), snapshot.is_none() && !ui::trailer::active());
+        // Razdor's own: an unfocused or minimised window draws at most `IDLE_FPS` a second (`frame_cap::background_cap`).
+        // The frames that measure or show the game (a snapshot, an off-screen scene, a running performance test, the trailer) keep their cap.
+        let exempt = snapshot.is_some() || scene_run || ui::bench::running() || ui::trailer::active();
+        let cap = ui::frame_cap::background_cap(ui::frame_cap::current(), ui::cursor::has_focus(), exempt);
+        pacer.pace(cap, snapshot.is_none() && !ui::trailer::active());
         // The performance test's frame: its work and its whole time (`ui::bench`, a no-op when no test runs).
         ui::bench::sample(&mut app, work, started.elapsed());
         if frames == 1 {

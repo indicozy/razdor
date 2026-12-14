@@ -57,8 +57,9 @@ pub struct Hub {
     /// Serializes the state's read-modify-write within this process. The file is the truth: every
     /// access reloads it, so several game windows on one folder see each other's pings and ids.
     state: Mutex<()>,
-    /// Set when an item is queued: the sender wakes up at once.
-    kick: AtomicBool,
+    /// Set when an item is queued: the sender wakes up at once (`wait_kick`).
+    kick: Mutex<bool>,
+    kicked: std::sync::Condvar,
     /// Battle records refused for the hour's cap, since the start (`enqueue_frame_at`'s callers count them).
     battles_dropped: AtomicU64,
 }
@@ -74,7 +75,8 @@ impl Hub {
             dir: dir.to_path_buf(),
             queue: Mutex::new(queue),
             state: Mutex::new(()),
-            kick: AtomicBool::new(false),
+            kick: Mutex::new(false),
+            kicked: std::sync::Condvar::new(),
             battles_dropped: AtomicU64::new(0),
         })
     }
@@ -293,12 +295,25 @@ impl Hub {
     }
 
     fn kick(&self) {
-        self.kick.store(true, Ordering::SeqCst);
+        *self.kick.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.kicked.notify_all();
     }
 
-    /// True once after each queued item (or a kick): the sender's wake-up.
-    pub fn take_kick(&self) -> bool {
-        self.kick.swap(false, Ordering::SeqCst)
+    /// Waits up to `timeout` for a kick (a queued item): true when one came (it is taken), false
+    /// when the time ran out. A kick that came before the wait is taken at once.
+    pub fn wait_kick(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut kicked = self.kick.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if std::mem::take(&mut *kicked) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            kicked = self.kicked.wait_timeout(kicked, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
     }
 }
 
@@ -556,6 +571,42 @@ mod tests {
         drop(hub);
         let again = Hub::open(&dir, razdor_wire::limits::CLIENT_QUEUE_BYTES).unwrap();
         assert_eq!(again.install_id(), id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_kick_wakes_the_wait_early() {
+        let (hub, dir) = hub("kick-wakes");
+        let hub = Arc::new(hub);
+        let sender = hub.clone();
+        let started = std::time::Instant::now();
+        let kicker = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            sender.kick();
+        });
+        assert!(hub.wait_kick(std::time::Duration::from_secs(20)), "the kick ends the wait");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "well before the timeout");
+        kicker.join().expect("the kicker ends");
+        assert!(!hub.wait_kick(std::time::Duration::from_millis(10)), "the kick was taken: the next wait times out");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_no_kick_the_wait_times_out_after_its_time() {
+        let (hub, dir) = hub("kick-times-out");
+        let started = std::time::Instant::now();
+        assert!(!hub.wait_kick(std::time::Duration::from_millis(120)));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(120), "no early wake-up without a kick");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_kick_before_the_wait_is_taken_at_once() {
+        let (hub, dir) = hub("kick-before");
+        hub.kick();
+        let started = std::time::Instant::now();
+        assert!(hub.wait_kick(std::time::Duration::from_secs(20)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

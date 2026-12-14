@@ -89,9 +89,9 @@ fn writer() -> &'static Sender<Job> {
 /// Writes the newest savable state now when it is not on disk yet. Callable from any thread
 /// (no macroquad calls): the platform hooks call it when the app is left, and the desktop's
 /// signal watcher. A state already written does nothing; no state (the session ended) does nothing.
+/// The cloud push is not here: the periodic write calls this too (`Job::Write`); the leave paths
+/// push on their own (`cloud_store::push_when_left`).
 pub fn flush_now() {
-    // The app is left: the cloud's saves go up too (queued; `cloud_store`).
-    super::cloud_store::push_when_left();
     let _guard = lock(&WRITE_LOCK);
     let Some(snapshot) = lock(&LATEST).clone() else { return };
     if *lock(&WRITTEN) == Some(snapshot.hash) {
@@ -199,6 +199,10 @@ impl Keeper {
         if lost || (savable && now - self.last_write >= EVERY) {
             self.last_write = now;
             if unwritten() {
+                // The focus loss is a leave: the cloud's saves go up too (queued; `cloud_store`).
+                if lost {
+                    super::cloud_store::push_when_left();
+                }
                 self.send_write();
             }
         }
@@ -274,15 +278,39 @@ impl Keeper {
 
 /// Desktop (Linux, macOS): SIGTERM and SIGHUP (the session logs out, the machine shuts down,
 /// `kill`) write the session slot and end the process, leaving the marker, so the next launch
-/// offers to continue. The handler only stores the signal number; a watcher thread does the
-/// writing, outside the signal context. SIGINT is left alone.
+/// offers to continue. The handler only stores the signal number and writes one byte to a pipe;
+/// a watcher thread, blocked on the pipe, does the writing outside the signal context. SIGINT is
+/// left alone.
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 pub fn install_exit_hooks() {
     use std::sync::atomic::{AtomicI32, Ordering};
     static SIGNAL: AtomicI32 = AtomicI32::new(0);
+    // The write end of the self-pipe the handler wakes the watcher with (-1: no pipe).
+    static WAKE: AtomicI32 = AtomicI32::new(-1);
     extern "C" fn on_signal(sig: libc::c_int) {
         SIGNAL.store(sig, Ordering::SeqCst);
+        // Async-signal-safe: `write` is on the list; a full pipe (the watcher is behind) drops the
+        // byte, which is harmless as the watcher reads SIGNAL after each byte.
+        let fd = WAKE.load(Ordering::SeqCst);
+        let byte = 1u8;
+        // SAFETY: `write` of one byte from a live stack value to the pipe's write end (non-blocking).
+        unsafe {
+            libc::write(fd, &byte as *const u8 as *const libc::c_void, 1);
+        }
     }
+    let mut fds: [libc::c_int; 2] = [-1; 2];
+    // SAFETY: `pipe` writes two descriptors into the array of two.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        razdor::diag!("session: no signal pipe, the signals end the app without the session write");
+        return;
+    }
+    let (rfd, wfd) = (fds[0], fds[1]);
+    // SAFETY: fcntl on the descriptors just made; the write end must not block the handler.
+    unsafe {
+        let flags = libc::fcntl(wfd, libc::F_GETFL);
+        libc::fcntl(wfd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    WAKE.store(wfd, Ordering::SeqCst);
     for sig in [libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: a zeroed sigaction gets the handler and an empty mask, as sigaction takes it.
         unsafe {
@@ -293,14 +321,22 @@ pub fn install_exit_hooks() {
             libc::sigaction(sig, &action, std::ptr::null_mut());
         }
     }
-    std::thread::spawn(|| loop {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    std::thread::spawn(move || loop {
+        let mut byte = 0u8;
+        // SAFETY: `read` of one byte into a live stack value from the pipe's read end.
+        let n = unsafe { libc::read(rfd, &mut byte as *mut u8 as *mut libc::c_void, 1) };
         let sig = SIGNAL.load(Ordering::SeqCst);
         if sig != 0 {
+            // The leave paths push the cloud's saves (queued); the exit's push is not waited for.
+            super::cloud_store::push_when_left();
             flush_now();
             razdor::diag!("session: signal {sig}, the session slot written and the app ends");
             // SAFETY: `_exit` only ends the process; no Rust state is used after it (as `main::exit_now`).
             unsafe { libc::_exit(128 + sig) }
+        }
+        // Interrupted by another signal: wait again. Any other error leaves nothing to wake this thread.
+        if n < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return;
         }
     });
 }

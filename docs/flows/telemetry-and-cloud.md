@@ -163,7 +163,8 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   refused.
 - `src/telemetry/worker.rs`: `step` sends at most one due item. It takes the item under the queue's lock,
   releases the lock, posts, then takes the lock again to record the answer. `run` is the thread's loop
-  (kill switch first; sleeps until a kick or the next due time).
+  (kill switch first; waits on `Hub::wait_kick`, a Condvar that `kick` notifies, until a kick or the next
+  due time: no 1 s poll).
 - `src/telemetry/transport.rs`: `Transport` (a trait, so the tests inject their own) and `Live`, which
   calls `update::post`.
 - `src/update.rs` `post` (desktop: `curl` with the body on stdin) and `src/update/phone.rs` `post`
@@ -415,7 +416,9 @@ The code is `src/cloud/` (no macroquad). The UI phase calls only `cloud::Cloud`;
   `Throttled`), a retryable job (the syncs, `Refresh`, `CreateAccount`) retries after 1 minute, doubling up
   to 6 hours. Each wait is `jittered(backoff, random)`: the backoff times a factor from 0.8 to 1.2 (the OS's
   random bytes; never under 1 s). The wait is then `max(` that, the server's `Retry-After` `)`
-  (`retry_wait_secs`). Without an account nothing is sent.
+  (`retry_wait_secs`). Without an account nothing is sent. While that retry waits (`Shared::retry_pending`,
+  set when the worker stores it, cleared when it is taken or a job succeeds), `request` also drops the
+  automatic Sync, Pull, Push and Refresh (logged), so the backoff is not bypassed.
   A failed sync (any error but offline or full) sets `paused`: `request` then drops the automatic
   Sync, Pull, Push and Refresh (the start, the exit, minimising) and logs each drop. Only the player's
   requests run, through `request_by_player` («Синхронизировать», the recovery phrase, turning the cloud on),
