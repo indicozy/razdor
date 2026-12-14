@@ -156,6 +156,12 @@ pub struct Dialog {
     /// Razdor's package feature: the window of a package story's ending (`package_victory`); its
     /// OK goes to the main menu (or the studio).
     pub package_end: bool,
+    /// Razdor's package feature: the id of the package story's dialog this window shows (set for
+    /// the windows `story::package_dialog` makes). Its answer goes to `Game::answer_story_dialog`.
+    pub package: Option<String>,
+    /// The choice ids of that dialog, in the story's order: Yes is the first, No the second
+    /// (`story::package_answer`). Empty for a plain «OK» window.
+    pub package_choices: Vec<String>,
     /// The launch's «Продолжить игру?» (`session`): a question whose Yes loads the session slot
     /// (`App::check_session`); not a scenario question.
     pub resume: bool,
@@ -175,6 +181,8 @@ impl Dialog {
         Dialog {
             resource_report: false,
             package_end: false,
+            package: None,
+            package_choices: Vec::new(),
             title: title.into(),
             text: Vec::new(),
             marked: None,

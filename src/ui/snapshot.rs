@@ -49,6 +49,7 @@
 //! the event window (their size in dp, the window's width following the screen), on the desktop.
 //! `RAZDOR_TOUCHPAD=1` turns the touchpad mode on (also off the phone: `touchpad::allow_offscreen`), so its cursor shows in a snapshot.
 //! `RAZDOR_SNAPSHOT_FPS=1` and `RAZDOR_SNAPSHOT_DEBUG=1` turn the FPS counter and the debug mode's strip on, whatever the scene.
+//! `pack:<folder>[:<map>]` starts the package at that folder as a game (the hero a knight, `App::start_package`) and shows its first dialog (`story::package_dialog`).
 //! `RAZDOR_KEYBOARD=<px>` is the on-screen keyboard's height (physical px) a phone reports: the
 //! windows with a name field (`classes:<map>`, `save:<map>`) move above it.
 //!
@@ -818,6 +819,17 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             };
             app.open_studio(&folder)?;
             app.studio_preselect(map, army, opts)?;
+            return Ok(());
+        }
+        // `pack:<folder>[:<map>]`: the package started as a game (`App::start_package`); its first dialogs are shown.
+        "pack" => {
+            let folder = parts.next().filter(|f| !f.is_empty()).ok_or("pack: name a package folder")?;
+            let map = parts.next().filter(|m| !m.is_empty());
+            app.start_package(std::path::Path::new(folder), map, razdor::rules::content::HeroClass::Knight)?;
+            let Some(game) = app.game.as_mut() else { return Err("pack: no game".into()) };
+            let events = game.drain_events();
+            let mut message = None;
+            super::world_view::handle_events(game, events, &mut message, &mut app.dialogs);
             return Ok(());
         }
         "custom" => {

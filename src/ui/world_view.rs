@@ -6899,8 +6899,8 @@ pub(super) fn handle_events(game: &mut Game, events: Vec<Event>, message: &mut O
             // The battle waits for the messages of the same moment (a meeting's words) to be
             // read: the app starts it once no dialog is open (`App::frame`).
             Event::Encounter(_) => {}
-            // A package dialog: its window comes with S3-K of the Studio round (Razdor packages only).
-            Event::Package(_) => {}
+            // Razdor's package feature: a package story's dialog opens its window in the event window.
+            Event::Package(p) => dialogs.push_back(super::story::package_dialog(game, &p)),
             Event::Arrived(l) => {
                 if game.foe.is_some() {
                 } else if let Some(o) = game.village_offer() {

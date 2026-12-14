@@ -879,6 +879,7 @@ impl App {
         self.map_view.open_around_hero(&game);
         razdor::diag::play(&game.clock.label(), &play_game_line(&game, "package play"));
         self.game = Some(game);
+        story::set_package_root(Some(opened.path.clone()));
         self.pack = Some(opened);
         self.screen = Screen::WorldMap;
         Ok(())
@@ -2245,7 +2246,9 @@ impl App {
                 let closed = self.dialogs.pop_front();
                 let offer = closed.as_ref().is_some_and(|d| d.offer);
                 let offer_result = closed.as_ref().is_some_and(|d| d.village_event && !d.offer);
-                let asked = closed.as_ref().is_some_and(|d| d.question && !d.offer && !d.resume);
+                // Razdor's package feature: a package dialog's answer goes to its story, not the event engine.
+                let package = closed.as_ref().and_then(|d| d.package.clone().map(|id| (id, d.package_choices.clone())));
+                let asked = closed.as_ref().is_some_and(|d| d.question && !d.offer && !d.resume && d.package.is_none());
                 // «Продолжить игру?» (the launch after the app ended): Yes loads the session slot;
                 // a failed load is told in a plain window (this is the main menu).
                 if let (true, Some(Close::Yes)) = (closed.as_ref().is_some_and(|d| d.resume), Some(close)) {
@@ -2288,6 +2291,11 @@ impl App {
                 // A village's offer: the answer goes to the village.
                 if let (true, Some(game)) = (offer, self.game.as_mut()) {
                     next = next.or(building_view::answer_offer(game, close == Close::Yes, &mut self.dialogs));
+                }
+                if let (Some((id, choices)), Some(game)) = (package, self.game.as_mut()) {
+                    let events = story::answer_package(game, &id, &choices, close);
+                    let after = world_view::handle_events(game, events, &mut self.message, &mut self.dialogs);
+                    next = next.or(after);
                 }
                 // A scenario question: the answer goes to the event engine.
                 if let (true, Some(game)) = (asked, self.game.as_mut()) {
@@ -2438,6 +2446,7 @@ impl App {
         // Razdor's package feature: leaving the game for the main menu (or the selection) clears its package.
         if matches!(next, Some(Screen::MainMenu | Screen::ScenarioSelect)) {
             self.pack = None;
+            story::set_package_root(None);
         }
         #[cfg(feature = "studio")]
         if self.studio_return.is_some() && matches!(next, Some(Screen::MainMenu | Screen::ScenarioSelect)) {
