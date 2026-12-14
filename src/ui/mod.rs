@@ -438,6 +438,10 @@ pub struct App {
     /// game returns to the studio on it (Studio round S9).
     #[cfg(feature = "studio")]
     studio_return: Option<std::path::PathBuf>,
+    /// Razdor's package feature: the package opened for the game on screen (`start_package`). Its
+    /// story is attached to saves (`save::Install::pack`), so a package save loads with it. Cleared
+    /// when the game is left for the main menu. None without a package.
+    pack: Option<razdor::pack::open::Opened>,
     /// The F1 key list is open over the screen.
     help: bool,
     /// The key list was opened this frame by a button (`ExitChoice::Keys`): the press that
@@ -568,6 +572,7 @@ impl App {
             test_play: false,
             #[cfg(feature = "studio")]
             studio_return: None,
+            pack: None,
             help: false,
             help_fresh: false,
             custom: None,
@@ -828,50 +833,55 @@ impl App {
                 self.studio = None;
                 self.screen = Screen::MainMenu;
             }
-            studio::Action::Play { folder, map } => self.play_package(&folder, &map),
+            studio::Action::Play { folder, map } => self.play_package(&folder, &map, razdor::rules::content::HeroClass::Knight),
         }
     }
 
-    /// The studio's «Играть»: the package's map `map` opened as a game with its story, on the
-    /// install's content plus the package's units and items. What stops it (no install, a package
-    /// that does not check or compile, units or items the content lacks) goes to the studio's log.
+    /// The studio's «Играть»: the package's map `map` opened as a game with its story and the hero
+    /// `hero` (the studio keeps a Knight for now). The game goes back to the studio when it is left.
+    /// What stops it goes to the studio's log.
     #[cfg(feature = "studio")]
-    fn play_package(&mut self, folder: &std::path::Path, map: &str) {
-        let report = |app: &mut App, line: String| {
-            if let Some(s) = app.studio.as_mut() {
-                s.report(line);
+    fn play_package(&mut self, folder: &std::path::Path, map: &str, hero: razdor::rules::content::HeroClass) {
+        match self.start_package(folder, Some(map), hero) {
+            Ok(()) => {
+                self.message = Some(tr("Playing from Razdor Studio: Esc > Main menu returns to the studio.").to_string());
+                self.studio_return = Some(folder.to_path_buf());
             }
-        };
-        let Some(dt) = self.assets.dt.as_ref() else {
-            report(self, tr("Playing needs the game's install (RAZDOR_DT_DIR).").to_string());
-            return;
-        };
-        let opened = match razdor::pack::open::open(folder, Some(map), razdor::pack::open::lang(), &dt.install) {
-            Ok(o) => o,
             Err(e) => {
-                report(self, e);
-                return;
+                if let Some(s) = self.studio.as_mut() {
+                    s.report(e);
+                }
             }
+        }
+    }
+
+    /// Razdor's package feature: opens the package in `folder` (its map `map`, else the first) as a
+    /// game with its story and the hero `hero`, on the install's content plus the package's units and
+    /// items. The package is kept in `self.pack` for the game's saves. Errors come back as text.
+    pub fn start_package(&mut self, folder: &std::path::Path, map: Option<&str>, hero: razdor::rules::content::HeroClass) -> Result<(), String> {
+        let Some(dt) = self.assets.dt.as_ref() else {
+            return Err(tr("Playing needs the game's install (RAZDOR_DT_DIR).").to_string());
         };
+        let opened = razdor::pack::open::open(folder, map, razdor::pack::open::lang(), &dt.install)?;
         let base = self.dt_content.clone().unwrap_or_else(|| self.demo.clone());
         let content = Arc::new(base.with_package(opened.units.clone(), opened.items.clone()));
         // Razdor's crash guard, as a save's restore has it: units or items the content lacks.
         let lacking = razdor::rules::map_refs::unknown(&opened.scenario, &content);
         if !lacking.is_empty() {
-            report(self, razdor::trf!("The map uses units or items the game lacks: {ids}", ids = lacking.text()));
-            return;
+            return Err(razdor::trf!("The map uses units or items the game lacks: {ids}", ids = lacking.text()));
         }
-        let mut game = Game::from_scenario(content, &opened.scenario, razdor::rules::content::HeroClass::Knight);
+        let mut game = Game::from_scenario(content, &opened.scenario, hero);
         opened.start(&mut game);
         self.dialogs.clear();
-        self.message = Some(tr("Playing from Razdor Studio: Esc > Main menu returns to the studio.").to_string());
+        self.message = None;
         self.map_view.reset();
         self.map_view.forget_map();
         self.map_view.open_around_hero(&game);
-        razdor::diag::play(&game.clock.label(), &play_game_line(&game, "studio play"));
+        razdor::diag::play(&game.clock.label(), &play_game_line(&game, "package play"));
         self.game = Some(game);
-        self.studio_return = Some(folder.to_path_buf());
+        self.pack = Some(opened);
         self.screen = Screen::WorldMap;
+        Ok(())
     }
 
     /// The content custom battles are fought with: the install's, else the demo's.
@@ -1017,7 +1027,7 @@ impl App {
     /// same map file only). A pending battle starts again; a pending question is asked again.
     /// The battle under way played again from the game as it began (`BattleView::restart_state`).
     fn restart_battle(&mut self, meta: &save::SaveMeta, bytes: &[u8]) {
-        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: None });
+        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: self.pack.as_ref() });
         let restored = save::decode(bytes).and_then(|(_, game)| save::restore(meta, game, self.demo.clone(), install.as_ref()));
         match restored {
             Ok(mut game) => {
@@ -1036,7 +1046,7 @@ impl App {
     }
 
     fn load(&mut self, path: &std::path::Path) {
-        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: None });
+        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: self.pack.as_ref() });
         match save::load(path, self.demo.clone(), install.as_ref()) {
             Ok(mut game) => {
                 // Loading a save made earlier in the same run does not clear what the run has used (1532).
@@ -2252,6 +2262,12 @@ impl App {
                 // The defeat report's OK ends the game: back to the main menu (0x4c206c with
                 // the defeat mark 0xae6d23 → 0x4bfb34). Razdor's «Загрузить последнее
                 // сохранение» loads the newest save instead (the owner's request).
+                // Razdor's package feature: the package's victory window's OK goes to the main menu (or the studio).
+                if closed.as_ref().is_some_and(|d| d.package_end) {
+                    self.dialogs.clear();
+                    self.game = None;
+                    next = Some(Screen::MainMenu);
+                }
                 if closed.as_ref().is_some_and(|d| d.defeat && d.event.is_none()) {
                     if close == Close::LoadLast {
                         self.load_last_save();
@@ -2383,6 +2399,15 @@ impl App {
                 Some(ScriptEnd::Defeat(_)) => next = Some(self.defeat_end(true)),
                 _ => {}
             }
+            // Razdor's package feature: a package story's ending (`victory` or `defeat` action) opens its
+            // window once the others are read; its OK leaves the game (P3). Only a package has an ending.
+            if let (true, Some(end)) = (self.pack.is_some(), self.game.as_ref().and_then(Game::story_end)) {
+                let d = match end {
+                    razdor::rules::triggers::Ending::Victory => dialog::Dialog::package_victory(),
+                    razdor::rules::triggers::Ending::Defeat => dialog::Dialog::defeat(last_save_path().is_some()),
+                };
+                self.dialogs.push_back(d);
+            }
             // A world spell that killed the whole army loses the game: the defeat report,
             // 250 ms later (0x4906eb → 0x4af658).
             if next.is_none() && !matches!(self.screen, Screen::Battle(..)) && self.game.as_ref().is_some_and(Game::army_fallen) {
@@ -2410,6 +2435,10 @@ impl App {
             return;
         }
         // Leaving a game started from the studio's «Играть» returns to the studio (Studio round S9).
+        // Razdor's package feature: leaving the game for the main menu (or the selection) clears its package.
+        if matches!(next, Some(Screen::MainMenu | Screen::ScenarioSelect)) {
+            self.pack = None;
+        }
         #[cfg(feature = "studio")]
         if self.studio_return.is_some() && matches!(next, Some(Screen::MainMenu | Screen::ScenarioSelect)) {
             self.studio_return = None;
@@ -2609,4 +2638,32 @@ mod mod_switch_tests {
         assert!(built.install.is_none() && built.scenarios.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A package opened straight into the game (`--pack <folder> [--map <id>] [--hero <class>]`).
+pub struct PackRequest {
+    pub folder: PathBuf,
+    pub map: Option<String>,
+    pub hero: razdor::rules::content::HeroClass,
+}
+
+/// Razdor's package feature: the `--pack` request of the command line, None without the flag.
+/// The map is the package's first when none is named, the hero a Knight.
+pub fn pack_requested() -> Option<Result<PackRequest, String>> {
+    let args: Vec<String> = std::env::args().collect();
+    if !args.iter().any(|a| a == "--pack") {
+        return None;
+    }
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).filter(|a| !a.starts_with("--")).cloned();
+    use razdor::rules::content::HeroClass;
+    let hero = match value("--hero").as_deref() {
+        None | Some("knight") => HeroClass::Knight,
+        Some("archmage") => HeroClass::Archmage,
+        Some("ranger") => HeroClass::Ranger,
+        Some(other) => return Some(Err(format!("--hero: no class {other} (knight, archmage, ranger)"))),
+    };
+    Some(match value("--pack") {
+        Some(folder) => Ok(PackRequest { folder: PathBuf::from(folder), map: value("--map"), hero }),
+        None => Err("--pack: name a package folder".into()),
+    })
 }
