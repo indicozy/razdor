@@ -17,6 +17,14 @@ display with a scripted scene; never open a visible window unless asked.
 | Replays | `src/rules/replay.rs` | yes | whole scenarios played headless; dumps (`RAZDOR_DUMP=<map prefix>` prints a map's buildings, armies and events) |
 | Binary tests | `src/ui/**` `#[cfg(test)]` | some | UI logic that has no macroquad state (layouts, labels, catalogs) |
 
+**The io budget** (`tests/io_budget.rs`, `tools/io-budget/shim.c`) is an integration test that needs the
+install and a Linux desktop with `Xvfb` and `cc`; it skips otherwise. It compiles the shim (an LD_PRELOAD logger of
+file calls), starts a private Xvfb, and runs the main menu, the world map and a battle for 25 s each with private XDG
+folders. A warm-up run first finishes the one-time work of a fresh data folder (the holiday mod and the English maps),
+so it is not counted. It counts the calls on each path in the window 10-25 s after the first logged call, only the
+calls of razdor itself and not of the processes it starts (`/proc/`, `/sys/`, `/dev/` and non-file fds are ignored). It fails when a path has more than 15 calls in that window (more than one a second) or
+when the window is empty: a per-frame file check, like the bench trigger's, shows as hundreds of calls on one path.
+
 The difftest **action list** (`difftest::Action`, JSON lines with an `op`: new_game, click_map,
 wait, answer, ok, cast, …) is played by `difftest::Runner`; `razdor --replay
 <list.jsonl>` runs it headless from the command line (`difftest::cli`). The pipeline that

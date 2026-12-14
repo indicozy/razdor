@@ -37,6 +37,7 @@ without an Android or iOS file gets no offer on that system.
    are changed (a new commit, then this step again). Exit 2 is a network error on
    this machine: rerun it; if it persists, report it and do not skip the check.
 2. Run the full suite with the install: `RAZDOR_DT_DIR=… cargo test --release` (with the core pinning prefix from `CLAUDE.local.md`, if present, and `RAZDOR_PERF_BUDGET_SCALE` on slow cores; lib and bins;
+   this suite includes the io budget test (`tests/io_budget.rs`: no disk file touched more than once a second in a scene; needs `Xvfb` and `cc`);
    the lib failing stops cargo before the bins, so run `--bins` too if it does). Report any
    failure; a failure that also fails on the previous release's commit is pre-existing, say so.
    Then the community map smoke test (`community_maps_smoke`, with `RAZDOR_COMMUNITY_DIR` from
