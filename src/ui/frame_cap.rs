@@ -122,6 +122,23 @@ pub fn battery_cap(base: u32, battery: bool, idle: bool) -> u32 {
     }
 }
 
+/// Razdor's own rule, not the original game's: while the window is unfocused or minimised, the loop draws
+/// no more than [`IDLE_FPS`] frames a second, so a game left in the background uses little CPU and GPU.
+/// Audio and downloads run on their own threads and do not depend on the frame rate, so they are not
+/// slowed. `exempt` keeps the full cap where the frame rate is measured or shown: a snapshot, an
+/// off-screen `RAZDOR_SCENE` run, a running performance test, the trailer. A window that never got a
+/// focus event (an off-screen Xvfb run) counts as focused: [`crate::ui::cursor::has_focus`] starts true.
+/// `cap` is [`current`]'s encoding: 0 for no cap.
+pub fn background_cap(cap: u32, focused: bool, exempt: bool) -> u32 {
+    if focused || exempt {
+        cap
+    } else if cap == 0 || cap > IDLE_FPS {
+        IDLE_FPS
+    } else {
+        cap
+    }
+}
+
 /// «Экономия батареи» is on (`audio::Settings::battery_saver`, pushed by [`set_battery`]).
 static BATTERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The map frame just drawn changed nothing the player can act on (`world_view::note_idle_frame`).
@@ -200,6 +217,29 @@ mod tests {
         assert_eq!(battery_cap(60, true, false), 60, "a busy frame keeps the cap");
         assert_eq!(battery_cap(0, true, false), 0, "a busy frame with no cap is not paced");
         assert_eq!(battery_cap(60, false, true), 60, "the saver off: no change");
+    }
+
+    #[test]
+    fn a_focused_window_keeps_the_cap() {
+        assert_eq!(background_cap(0, true, false), 0, "focused, no cap: no cap");
+        assert_eq!(background_cap(60, true, false), 60);
+        assert_eq!(background_cap(5, true, false), 5);
+    }
+
+    #[test]
+    fn an_unfocused_window_is_capped_at_the_idle_rate() {
+        assert_eq!(background_cap(0, false, false), 10, "no cap: 10");
+        assert_eq!(background_cap(60, false, false), 10, "a higher cap: 10");
+        assert_eq!(background_cap(30, false, false), 10);
+        assert_eq!(background_cap(5, false, false), 5, "a lower cap stays");
+        assert_eq!(background_cap(10, false, false), 10);
+    }
+
+    #[test]
+    fn an_exempt_run_keeps_the_cap_even_unfocused() {
+        assert_eq!(background_cap(0, false, true), 0);
+        assert_eq!(background_cap(60, false, true), 60);
+        assert_eq!(background_cap(5, false, true), 5);
     }
 
     #[test]
