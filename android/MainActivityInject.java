@@ -46,6 +46,22 @@ import java.net.URL;
 // (MAIN_ACTIVITY_ON_PAUSE below). Runs on the activity's UI thread; no game work is done here.
 private static native void razdorOnPause();
 
+// Android 16 (API 36) and newer: the system no longer sends KEYCODE_BACK to the view for an app that
+// targets SDK 36; BACK finishes the activity instead. So from API 36 the back gesture is registered
+// here and sent to the game as the Esc key (QuadSurface.onKey does this below API 36, where the key
+// still reaches the view, so registering there is not needed).
+private void razdorTakeBack() {
+    getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+            new android.window.OnBackInvokedCallback() {
+                @Override
+                public void onBackInvoked() {
+                    QuadNative.surfaceOnKeyDown(android.view.KeyEvent.KEYCODE_BACK);
+                    QuadNative.surfaceOnKeyUp(android.view.KeyEvent.KEYCODE_BACK);
+                }
+            });
+}
+
 // Razdor's self-update on Android (src/update/phone.rs calls these through the JNI, on the
 // update's own thread; the game never waits on them). Each returns "" when it worked, else why
 // not. The download is plain HttpURLConnection (the phone has no curl); the install hands the
@@ -1435,6 +1451,9 @@ if (Build.VERSION.SDK_INT >= 30) {
 setVolumeControlStream(AudioManager.STREAM_MUSIC);
 razdorPreferTopRefreshRate();
 razdorWatchSurfaceFrameRate();
+if (Build.VERSION.SDK_INT >= 36) {
+    razdorTakeBack();
+}
 
 //% END
 
