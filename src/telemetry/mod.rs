@@ -64,7 +64,12 @@ pub struct Hub {
     battles_dropped: AtomicU64,
     /// Set once the consent is known (not Unknown): `question_due` then stops reading the file.
     answered: AtomicBool,
+    /// The consent as this process last read or set it, and when (see `consent_now`).
+    consent_seen: Mutex<Option<(std::time::Instant, Consent)>>,
 }
+
+/// How long `consent_now` keeps the consent it read: another game window may change the file.
+const CONSENT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Hub {
     /// Opens the state and the queue in `dir`. Consent items left while the consent is not yes are purged.
@@ -81,6 +86,7 @@ impl Hub {
             kicked: std::sync::Condvar::new(),
             battles_dropped: AtomicU64::new(0),
             answered: AtomicBool::new(false),
+            consent_seen: Mutex::new(None),
         })
     }
 
@@ -111,6 +117,8 @@ impl Hub {
                 crate::diag!("telemetry: the state is not saved: {e}");
             }
         }
+        // Keeps `consent_now` in step with any change made here.
+        *self.consent_seen.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), st.consent));
         out
     }
 
@@ -118,9 +126,23 @@ impl Hub {
         self.with_state(|s| s.consent)
     }
 
-    /// The consent as the file holds it, read without writing the state (the play events check it once a second).
+    /// The consent, read without writing the state (the play events check it once a second). The answer
+    /// is kept for a minute; `set_consent` and the other changes here update it at once.
     pub fn consent_now(&self) -> Consent {
-        state::load(&self.dir).consent
+        self.consent_now_at(std::time::Instant::now())
+    }
+
+    /// `consent_now` as of `now`: the file is read again when the kept answer is a minute old.
+    fn consent_now_at(&self, now: std::time::Instant) -> Consent {
+        let mut seen = self.consent_seen.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, consent)) = *seen {
+            if now.saturating_duration_since(at) < CONSENT_TTL {
+                return consent;
+            }
+        }
+        let consent = state::load(&self.dir).consent;
+        *seen = Some((now, consent));
+        consent
     }
 
     /// Sets the player's answer. `version` is the Razdor version the question was answered in. A
@@ -558,6 +580,32 @@ mod tests {
         assert!(!hub.question_due("1.7.3"));
         std::fs::remove_file(dir.join("state.json")).unwrap();
         assert!(!hub.question_due("1.7.3"), "an answered question is not read from the disk again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn consent_now_does_not_reread_the_file_within_a_minute() {
+        let (hub, dir) = hub("consent-cache");
+        let other = Hub::open(&dir, razdor_wire::limits::CLIENT_QUEUE_BYTES).unwrap();
+        hub.set_consent(Consent::No, "1.7.3");
+        let t0 = std::time::Instant::now();
+        assert_eq!(hub.consent_now_at(t0), Consent::No);
+        // A second game window on the same folder answers yes.
+        other.set_consent(Consent::Yes, "1.7.3");
+        let minute = std::time::Duration::from_secs(60);
+        assert_eq!(hub.consent_now_at(t0 + minute - std::time::Duration::from_secs(1)), Consent::No, "kept for a minute");
+        assert_eq!(hub.consent_now_at(t0 + minute + std::time::Duration::from_secs(1)), Consent::Yes, "read again after a minute");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn consent_now_follows_set_consent_at_once() {
+        let (hub, dir) = hub("consent-set");
+        assert_eq!(hub.consent_now(), Consent::Unknown);
+        hub.set_consent(Consent::Yes, "1.7.3");
+        assert_eq!(hub.consent_now(), Consent::Yes);
+        hub.set_consent(Consent::No, "1.7.3");
+        assert_eq!(hub.consent_now(), Consent::No);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

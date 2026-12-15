@@ -199,7 +199,8 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   and `battle_requested` (`saves::battle`) start the `map` and `battle_entry` loads. A window is sent every
   ten minutes and at `session_end`; nothing is sent without the consent yes.
 - `src/telemetry/events.rs`: `Tracker`, the play events (pure, time-injected: every call takes `now` and the
-  hub). Records only with the consent yes (`Hub::consent_now`, read without writing the state); batches at most
+  hub). Records only with the consent yes (`Hub::consent_now`, read without writing the state: the answer is kept
+  a minute in memory and updated at once by `set_consent`, so the state file is not read every second); batches at most
   once a minute (at once at 200 pending, and at the session's end) into `paths::EVENTS` with `Class::Consent`.
   The open map run is `<app data>/telemetry/runs.json` (temporary name, then rename; a read error is no run).
   A run with no time in the map for 7 days is closed as Abandoned at its last time in the map (`sweep`, on the

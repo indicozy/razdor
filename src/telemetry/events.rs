@@ -102,6 +102,9 @@ pub struct Tracker {
     run_saved_at: u64,
     windows: BTreeMap<String, u32>,
     hints: u32,
+    /// Set once `runs.json` was removed for a no; cleared when `save_run` writes it again. Stops the
+    /// removal from repeating every second.
+    runs_gone: bool,
 }
 
 impl Tracker {
@@ -118,6 +121,7 @@ impl Tracker {
             run_saved_at: 0,
             windows: BTreeMap::new(),
             hints: 0,
+            runs_gone: false,
         }
     }
 
@@ -136,7 +140,10 @@ impl Tracker {
         self.hints = 0;
         self.run = None;
         self.session_start = None;
-        let _ = std::fs::remove_file(self.dir.join(RUNS_FILE));
+        if !self.runs_gone {
+            let _ = std::fs::remove_file(self.dir.join(RUNS_FILE));
+            self.runs_gone = true;
+        }
         false
     }
 
@@ -162,13 +169,15 @@ impl Tracker {
         self.run_saved_at = now;
         let Some(run) = &self.run else {
             let _ = std::fs::remove_file(self.dir.join(RUNS_FILE));
+            self.runs_gone = true;
             return;
         };
         let Ok(text) = serde_json::to_vec_pretty(run) else { return };
         let tmp = self.dir.join("runs.json.part");
         let written = std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&tmp, text)).and_then(|_| std::fs::rename(&tmp, self.dir.join(RUNS_FILE)));
-        if let Err(e) = written {
-            crate::diag!("telemetry: the run is not saved: {e}");
+        match written {
+            Ok(()) => self.runs_gone = false,
+            Err(e) => crate::diag!("telemetry: the run is not saved: {e}"),
         }
     }
 
@@ -662,6 +671,20 @@ mod tests {
             t.tick(&hub, T0 + s, false);
         }
         assert_eq!(t.run().map(|r| r.seconds_in_map), Some(10));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_no_removes_the_runs_file_once_and_leaves_a_later_one_alone() {
+        let (hub, dir) = hub("runs-gone", Consent::No);
+        let file = dir.join(RUNS_FILE);
+        std::fs::write(&file, b"{}").unwrap();
+        let mut tracker = Tracker::new(&dir);
+        assert!(!tracker.gate(&hub));
+        assert!(!file.exists(), "the first no removes a leftover file");
+        std::fs::write(&file, b"{}").unwrap();
+        assert!(!tracker.gate(&hub));
+        assert!(file.exists(), "a file made after the removal is not removed again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
