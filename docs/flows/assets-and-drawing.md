@@ -1053,6 +1053,8 @@ against the commit before the feature). The mill sails do not turn: the depth cu
   (`Audio::new` at start, `Audio::set_install` when a game is downloaded, imported or a mod is switched:
   `needs_load` decides, the same folder keeps its sounds). `audio::cue_on_release` repeats a cue on
   the mouse release, as the original's hire button does.
+  A jukebox track is read and resampled on a `music-load` thread (`Backend::start_load`); `Audio::frame`
+  plays it when it lands (`poll_pending`), and any later change drops the load, so the frame never waits for a decode.
 - `src/ui/jukebox.rs`: which track plays for a `Mood` (menu, map rotation, battle,
   triumph, defeat), crossfades (`Fade`, `SCREEN_FADE`, `ROTATION_FADE`). The map
   rotation's picks are draws of the game's generator (`rules::music`, `App::rotate_music`),

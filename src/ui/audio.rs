@@ -21,6 +21,7 @@ use razdor::local;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use output::{play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound};
 use serde::{Deserialize, Serialize};
@@ -820,6 +821,26 @@ impl Track {
     }
 }
 
+/// A track being read on the music-load thread (`Backend::start_load`), not yet played.
+struct Pending {
+    track: &'static str,
+    file: String,
+    /// The fade in's seconds, as the change asked.
+    secs: f32,
+    /// The holiday look and whether its file was the source, as they were when the load started.
+    holiday: bool,
+    from_file: bool,
+    started: web_time::Instant,
+    rx: mpsc::Receiver<Loaded>,
+}
+
+/// What the music-load thread sends: the WAV and its length in seconds, or the failure
+/// (message, and whether a retry may help), plus the holiday file's read error if it failed.
+struct Loaded {
+    result: Result<(Vec<u8>, f64), (String, bool)>,
+    holiday: Option<String>,
+}
+
 /// The loaded sounds of an install.
 struct Backend {
     dir: PathBuf,
@@ -843,6 +864,8 @@ struct Backend {
     bell_failed: bool,
     /// A holiday music file that could not be read was logged (once per run).
     holiday_warned: bool,
+    /// The jukebox's track being read on the music-load thread, not yet played.
+    pending: Option<Pending>,
 }
 
 pub struct Audio {
@@ -1020,15 +1043,20 @@ impl Audio {
         let mut change = b.jukebox.update(mood, crate::ui::clock::now());
         // The holiday look switched on or off while the menu's music plays, or its holiday file landed
         // after the music started (the launch's download): it starts again from the other file.
-        let landed = super::holiday_start::take_landed();
+        // While a load is pending this waits: no second load of the same source each frame, and the
+        // landed flag is kept for the frame after the load lands.
+        let waiting = b.pending.is_some();
+        let landed = !waiting && super::holiday_start::take_landed();
         let file_now = landed && holiday_menu_file(jukebox::MENU).is_some();
         if change.is_none()
+            && !waiting
             && b.music.as_ref().is_some_and(|t| t.track == jukebox::MENU && (t.holiday != super::holiday::on() || super::holiday_start::pickup_due(landed, file_now, t.file)))
         {
             change = Some(Change::Play(jukebox::MENU));
         }
-        b.apply(change, &self.settings, self.log);
-        // A long frame (a track decoded) moves the fades at most a tenth of a second.
+        b.apply(change, self.log);
+        b.poll_pending(self.settings.music_gain(), self.log);
+        // A long frame moves the fades at most a tenth of a second.
         b.fade(crate::ui::clock::frame_dt().min(0.1), self.settings.music_gain());
     }
 }
@@ -1076,7 +1104,7 @@ impl Backend {
             }
         }
         let jukebox = Jukebox::new(|t| table.background(t).is_some());
-        Ok(Backend { dir: dir.to_path_buf(), table, raw_rate, sfx, music: None, fading: Vec::new(), next_fade: jukebox::SCREEN_FADE, played: false, jukebox, bell: None, bell_failed: false, holiday_warned: false })
+        Ok(Backend { dir: dir.to_path_buf(), table, raw_rate, sfx, music: None, fading: Vec::new(), next_fade: jukebox::SCREEN_FADE, played: false, jukebox, bell: None, bell_failed: false, holiday_warned: false, pending: None })
     }
 
     fn play_effect(&mut self, c: Cue, settings: &Settings, log: bool) {
@@ -1129,26 +1157,70 @@ impl Backend {
         self.bell.as_ref()
     }
 
-    /// The music of `track` as decoded PCM: the holiday look's file when `holiday_menu_file` gives
-    /// one, else the install's own. A holiday file that cannot be read is logged once and the
-    /// install's track plays.
-    fn read_track(&mut self, track: &str, file: &str) -> Result<Pcm, DtError> {
-        if let Some(path) = holiday_menu_file(track) {
-            match read_ogg_pcm(&path) {
-                Ok(pcm) => return Ok(pcm),
-                Err(e) => {
-                    if !self.holiday_warned {
-                        self.holiday_warned = true;
-                        razdor::diag!("holiday menu music {}: {e}; the install's track", path.display());
-                    }
-                }
-            }
+    /// Starts reading `track` (its `file`) on the music-load thread. `poll_pending` plays it when it
+    /// lands; a later change drops it. The holiday file is picked here, on the UI thread.
+    fn start_load(&mut self, track: &'static str, file: String, secs: f32) {
+        let holiday_path = holiday_menu_file(track);
+        let holiday = super::holiday::on();
+        let from_file = holiday_path.is_some();
+        let (tx, rx) = mpsc::channel();
+        let (dir, raw_rate, job_file) = (self.dir.clone(), self.raw_rate, file.clone());
+        let job = move || {
+            let (read, holiday) = read_track_pcm(&dir, &job_file, raw_rate, holiday_path.as_deref());
+            // The receiver is gone when the load was dropped: nothing to do then.
+            let _ = tx.send(Loaded { result: wav_of(read), holiday });
+        };
+        if let Err(e) = std::thread::Builder::new().name("music-load".into()).spawn(job) {
+            // The job was dropped with the sender: the poll reads that as "cannot be played".
+            razdor::diag!("music-load thread: {e}");
         }
-        sound::read_sound(&self.dir, file, self.raw_rate)
+        self.pending = Some(Pending { track, file, secs, holiday, from_file, started: web_time::Instant::now(), rx });
     }
 
-    /// Stops every track at once (the app is quitting).
+    /// Plays the pending load if it has landed. Nothing is played for a load that was dropped.
+    fn poll_pending(&mut self, gain: f32, log: bool) {
+        let Some(p) = self.pending.take() else { return };
+        let Some(loaded) = received(p.rx.try_recv()) else {
+            self.pending = Some(p);
+            return;
+        };
+        if let Some(msg) = first_warning(&mut self.holiday_warned, loaded.holiday) {
+            razdor::diag!("{msg}");
+        }
+        self.land(p, loaded.result, gain, log);
+    }
+
+    /// Plays a track read on the music-load thread: the same as the old decode-then-play path.
+    fn land(&mut self, p: Pending, result: Result<(Vec<u8>, f64), (String, bool)>, gain: f32, log: bool) {
+        let track = p.track;
+        let loaded = result.and_then(|(wav, len)| load_now(&wav).map(|s| (s, len)).ok_or_else(|| ("cannot be played".to_string(), false)));
+        match loaded {
+            Ok((sound, len)) => {
+                let now = crate::ui::clock::now();
+                let fade = if self.played { Fade::fade_in(p.secs) } else { Fade::FULL };
+                let volume = fade.level() * gain;
+                play_sound(&sound, PlaySoundParams { looped: false, volume });
+                self.played = true;
+                self.music = Some(Track { track, sound, fade, start: now, secs: len, volume, holiday: p.holiday, file: p.from_file });
+                self.jukebox.started(track, now, len);
+                if log {
+                    razdor::diag!("audio: music {track} ({}, {len:.1} s, decoded in {} ms) at {gain:.1}, fading in over {:.1} s", p.file, p.started.elapsed().as_millis(), p.secs);
+                }
+            }
+            Err((e, false)) => {
+                razdor::diag!("{track}={}: {e}", p.file);
+                self.jukebox.failed(track);
+            }
+            Err((e, true)) => {
+                let wait = self.jukebox.retry_later(track, crate::ui::clock::now());
+                razdor::diag!("{track}={}: {e} (will retry in {wait:.0} s)", p.file);
+            }
+        }
+    }
+
+    /// Stops every track at once (the app is quitting). A pending load is dropped.
     fn stop_music(&mut self) {
+        self.pending = None;
         for t in self.music.take().into_iter().chain(self.fading.drain(..)) {
             stop_sound(&t.sound);
         }
@@ -1176,9 +1248,12 @@ impl Backend {
         });
     }
 
-    fn apply(&mut self, change: Option<Change>, settings: &Settings, log: bool) {
+    fn apply(&mut self, change: Option<Change>, log: bool) {
+        // Any change makes a pending load's result unwanted, the same track again included.
+        if !keeps_pending(change) {
+            self.pending = None;
+        }
         let Some(change) = change else { return };
-        let gain = settings.music_gain();
         let now = crate::ui::clock::now();
         // A looping track that came to its end starts again where its fade is.
         if let (Change::Play(track), Some(t)) = (change, self.music.as_mut()) {
@@ -1214,40 +1289,7 @@ impl Backend {
             }
             Change::Play(track) => {
                 let file = self.table.background(track).unwrap_or_default().to_string();
-                let t0 = web_time::Instant::now();
-                // Razdor's own: a read that fails for now is retried after a wait (`transient`),
-                // a file that cannot be played stays failed for the run.
-                let holiday = super::holiday::on();
-                let from_file = holiday_menu_file(track).is_some();
-                let loaded: Result<(Sound, f64), (String, bool)> = match self.read_track(track, &file) {
-                    Ok(pcm) => {
-                        let len = pcm.duration();
-                        load_now(&pcm.resampled(OUTPUT_RATE).to_wav()).map(|s| (s, len)).ok_or_else(|| ("cannot be played".to_string(), false))
-                    }
-                    Err(e) => Err((e.to_string(), transient(&e))),
-                };
-                match loaded {
-                    Ok((sound, len)) => {
-                        let now = crate::ui::clock::now();
-                        let fade = if self.played { Fade::fade_in(secs) } else { Fade::FULL };
-                        let volume = fade.level() * gain;
-                        play_sound(&sound, PlaySoundParams { looped: false, volume });
-                        self.played = true;
-                        self.music = Some(Track { track, sound, fade, start: now, secs: len, volume, holiday, file: from_file });
-                        self.jukebox.started(track, now, len);
-                        if log {
-                            razdor::diag!("audio: music {track} ({file}, {len:.1} s, decoded in {} ms) at {gain:.1}, fading in over {secs:.1} s", t0.elapsed().as_millis());
-                        }
-                    }
-                    Err((e, false)) => {
-                        razdor::diag!("{track}={file}: {e}");
-                        self.jukebox.failed(track);
-                    }
-                    Err((e, true)) => {
-                        let wait = self.jukebox.retry_later(track, now);
-                        razdor::diag!("{track}={file}: {e} (will retry in {wait:.0} s)");
-                    }
-                }
+                self.start_load(track, file, secs);
             }
         }
     }
@@ -1260,6 +1302,55 @@ impl Backend {
 /// `BadMagic`, and the rest) fails the same way every time, so it is not retried.
 fn transient(e: &DtError) -> bool {
     matches!(e, DtError::Io { .. })
+}
+
+/// Whether a pending load survives `change` (the mood's, from the jukebox): only no change at
+/// all keeps it.
+fn keeps_pending(change: Option<Change>) -> bool {
+    change.is_none()
+}
+
+/// Reads a music track on the music-load thread (owned inputs only): the holiday file at
+/// `holiday` when it reads, else the install's `file` in `dir`. A holiday file that cannot be read
+/// comes back as its message, for the caller to log once.
+fn read_track_pcm(dir: &Path, file: &str, raw_rate: u32, holiday: Option<&Path>) -> (Result<Pcm, DtError>, Option<String>) {
+    let mut holiday_err = None;
+    if let Some(path) = holiday {
+        match read_ogg_pcm(path) {
+            Ok(pcm) => return (Ok(pcm), None),
+            Err(e) => holiday_err = Some(format!("holiday menu music {}: {e}; the install's track", path.display())),
+        }
+    }
+    (sound::read_sound(dir, file, raw_rate), holiday_err)
+}
+
+/// A read track as the WAV at the output rate and its length in seconds; a failed read as
+/// `apply` logs it, with whether a retry may help.
+fn wav_of(read: Result<Pcm, DtError>) -> Result<(Vec<u8>, f64), (String, bool)> {
+    match read {
+        Ok(pcm) => Ok((pcm.resampled(OUTPUT_RATE).to_wav(), pcm.duration())),
+        Err(e) => Err((e.to_string(), transient(&e))),
+    }
+}
+
+/// The landed load, or `None` while it is still being read. A worker that stopped without a
+/// result counts as a file that cannot be played.
+fn received(r: Result<Loaded, mpsc::TryRecvError>) -> Option<Loaded> {
+    match r {
+        Ok(l) => Some(l),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Loaded { result: Err(("cannot be played".to_string(), false)), holiday: None }),
+    }
+}
+
+/// The holiday file's read error to log now: only the first one of the run.
+fn first_warning(warned: &mut bool, msg: Option<String>) -> Option<String> {
+    let msg = msg?;
+    if *warned {
+        return None;
+    }
+    *warned = true;
+    Some(msg)
 }
 
 /// The file that plays instead of a track's own, if any: the holiday look's menu music on the
@@ -1975,6 +2066,57 @@ mod tests {
         assert!(!transient(&DtError::Sound("WAV has no data".into())), "a malformed file stays malformed");
         assert!(!transient(&DtError::BadMagic { what: "WAV file" }));
         assert!(!transient(&DtError::Bzip2("corrupt".into())));
+    }
+
+    #[test]
+    fn a_read_failure_is_transient_only_for_io_when_the_load_thread_reports_it() {
+        let io = DtError::Io { path: "Sounds/x.raw".into(), source: std::io::ErrorKind::NotFound.into() };
+        assert!(matches!(wav_of(Err(io)), Err((_, true))));
+        assert!(matches!(wav_of(Err(DtError::Sound("bad".into()))), Err((_, false))));
+    }
+
+    #[test]
+    fn a_pending_load_is_kept_only_while_no_change_comes() {
+        assert!(keeps_pending(None));
+        assert!(!keeps_pending(Some(Change::Stop)));
+        assert!(!keeps_pending(Some(Change::Play(jukebox::MENU))), "the same track again drops it");
+        assert!(!keeps_pending(Some(Change::Play(jukebox::AUTHORS))), "another track drops it");
+    }
+
+    #[test]
+    fn a_load_thread_that_stopped_without_a_result_is_a_file_that_cannot_be_played() {
+        let (tx, rx) = mpsc::channel::<Loaded>();
+        assert!(received(rx.try_recv()).is_none(), "still loading");
+        drop(tx);
+        let l = received(rx.try_recv()).expect("the channel is closed");
+        assert_eq!(l.result, Err(("cannot be played".to_string(), false)));
+        assert!(l.holiday.is_none());
+    }
+
+    #[test]
+    fn a_holiday_read_error_is_logged_once() {
+        let mut warned = false;
+        assert_eq!(first_warning(&mut warned, Some("a".into())), Some("a".to_string()));
+        assert_eq!(first_warning(&mut warned, Some("b".into())), None);
+        assert_eq!(first_warning(&mut warned, None), None);
+    }
+
+    #[test]
+    fn the_load_thread_writes_the_same_wav_as_the_old_path() {
+        let dir = std::env::temp_dir().join(format!("razdor-music-load-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Sounds")).unwrap();
+        let raw: Vec<u8> = (0..4410u32).flat_map(|i| (((i as i32) * 37 % 3000 - 1500) as i16).to_le_bytes()).collect();
+        std::fs::write(dir.join("Sounds").join("tone.wav"), sound::raw_to_wav(&raw, 22050)).unwrap();
+        // The old path: read, resample, WAV, and the length of the read.
+        let pcm = sound::read_sound(&dir, "tone.wav", 22050).unwrap();
+        let want = (pcm.resampled(OUTPUT_RATE).to_wav(), pcm.duration());
+        // The load thread's path, with a holiday file that does not read: the install's track plays.
+        let (read, holiday) = read_track_pcm(&dir, "tone.wav", 22050, Some(Path::new("/nonexistent/holiday.ogg")));
+        let got = wav_of(read);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!want.0.is_empty());
+        assert_eq!(got, Ok(want));
+        assert!(holiday.is_some_and(|m| m.contains("holiday menu music")));
     }
 
     #[test]
