@@ -247,3 +247,37 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// Music decoded on the music-load thread (`Send`), made into a sound by [`load_decoded`].
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+pub use quad_snd::Decoded;
+
+/// Without quad-snd's decoder (web, or a build without audio) the WAV bytes wait as they are.
+#[cfg(not(all(feature = "audio", not(target_arch = "wasm32"))))]
+pub struct Decoded(Vec<u8>);
+
+/// Decodes WAV bytes off the UI thread; `None` when the data is bad. quad-snd's decoder panics
+/// on some data, so the panic is caught here, as `load_now` does for the load.
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+pub fn decode(wav: &[u8]) -> Option<Decoded> {
+    let run = std::panic::AssertUnwindSafe(|| quad_snd::decode(wav));
+    razdor::diag::quiet(|| std::panic::catch_unwind(run)).ok()?.ok()
+}
+
+#[cfg(not(all(feature = "audio", not(target_arch = "wasm32"))))]
+pub fn decode(wav: &[u8]) -> Option<Decoded> {
+    Some(Decoded(wav.to_vec()))
+}
+
+/// Makes decoded music a sound on the UI thread, as [`load`] does for bytes (`None` when none is
+/// open, or the load fails). The decoded samples reach quad-snd through `with_decoded`.
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+pub fn load_decoded(d: Decoded) -> Option<Sound> {
+    let run = std::panic::AssertUnwindSafe(|| quad_snd::with_decoded(d, || load(&[])));
+    razdor::diag::quiet(|| std::panic::catch_unwind(run)).ok().flatten()
+}
+
+#[cfg(not(all(feature = "audio", not(target_arch = "wasm32"))))]
+pub fn load_decoded(d: Decoded) -> Option<Sound> {
+    load(&d.0)
+}

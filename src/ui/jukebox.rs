@@ -442,4 +442,20 @@ mod tests {
         assert_eq!(j.retry_later("BkgMap2", 1000.0), 10.0);
         assert_eq!(j.retry_later("BkgMap5", 1000.0), 5.0, "each track has its own wait");
     }
+
+    #[test]
+    fn a_track_being_loaded_is_not_asked_for_again_until_it_starts() {
+        let mut j = all();
+        assert_eq!(j.update(Mood::Menu, 0.0), Some(Change::Play(MENU)));
+        // No `started` yet: the load is pending, and the track never counts as ended.
+        for t in [0.5, 10.0, 1000.0] {
+            assert_eq!(j.update(Mood::Menu, t), None, "asked again at {t}");
+        }
+        j.started(MENU, 1000.0, 10.0);
+        assert_eq!(j.update(Mood::Menu, 1001.0), None);
+        assert_eq!(j.update(Mood::Menu, 1010.0), Some(Change::Play(MENU)), "it loops once started");
+        // A once-only piece waiting to load is not finished either.
+        assert_eq!(j.update(Mood::Won, 2000.0), Some(Change::Play(TRIUMPH)));
+        assert_eq!(j.update(Mood::Won, 5000.0), None);
+    }
 }

@@ -81,11 +81,15 @@ sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["comp
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 
-# Windows: Razdor's own audio output (`ui::audio::output`), so the sounds can follow the system's
-# default output device. quad-snd is macroquad's backend (the same crate and version); winapi is
-# quad-snd's too, with the MMDevice calls that read the default output.
+# quad-snd: macroquad's audio backend (the same crate and version). Razdor's output
+# (`ui::audio::output`) uses it directly on every native target with `audio`: to decode music on
+# the music-load thread, and on Windows for its own context, so the sounds follow the system's
+# default output device. Not on web (no quad-snd there).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+quad-snd = { version = "0.2.8", optional = true }
+
+# Windows: winapi is quad-snd's too, with the MMDevice calls that read the default output.
 [target.'cfg(windows)'.dependencies]
-quad-snd = "0.2.8"
 winapi = { version = "0.3.9", features = ["combaseapi", "mmdeviceapi", "objbase", "unknwnbase", "errhandlingapi", "winnt", "fileapi", "handleapi", "libloaderapi", "minwinbase", "sysinfoapi", "winbase", "minwindef"] }
 
 [features]
@@ -95,7 +99,7 @@ default = ["audio", "gamepad", "depth-model", "studio"]
 depth-model = ["dep:earcutr", "dep:half", "dep:image", "dep:imageproc", "dep:tract-onnx"]
 # Sound and music (macroquad's quad-snd; on Linux it links ALSA's libasound).
 # Build with `--no-default-features` for a silent game without it.
-audio = ["macroquad/audio"]
+audio = ["macroquad/audio", "dep:quad-snd"]
 # Razdor Studio: the editor for `.rzpack` packages (`razdor --studio`), egui over the game's window.
 # On every build, Android and iOS included (the gated code is `cfg(feature = "studio")`).
 studio = ["dep:egui-macroquad", "dep:egui_dock", "dep:egui-phosphor", "dep:notify"]
@@ -138,6 +142,12 @@ opt-level = 3
 # (not-fl3/miniquad#704). See the forks' branch history for the list.
 macroquad = { git = "https://github.com/indicozy/macroquad", rev = "2c805b78357f1d470de55cb2d8a06f19122b4dd9" }
 miniquad = { git = "https://github.com/indicozy/miniquad", rev = "03b74043ac86aaa1d3e570fa39f099eb701e82fd" }
+# quad-snd 0.2.8 plus one patch (vendor/quad-snd, src/mixer.rs): `decode` and `with_decoded`, so
+# Razdor decodes music on a worker thread (macroquad's audio context is private and only loads
+# from bytes: the decoded samples go in through a thread-local slot the next load takes), and
+# `AddSound` carries an `Arc<[f32]>`, so the audio callback stores a sound instead of copying it.
+# macroquad's quad-snd requirement resolves to this copy too. Drop it once upstream has the change.
+quad-snd = { path = "vendor/quad-snd" }
 
 # The map translator (src/bin/razdor-translate): its own window, built on Razdor's ui module.
 # Its unit tests are the library's (`razdor::translate`); the ui module's run with the game.
