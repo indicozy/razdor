@@ -367,6 +367,20 @@ public String razdorSafeArea() {
     return left + "," + top + "," + right + "," + bottom + "," + bottomLeft + "," + bottomRight + "," + topLeft + "," + topRight;
 }
 
+// The on-screen keyboard's height in physical px, from the bottom edge (the IME inset); -1 while the
+// window has no insets yet, 0 below API 30 (the keyboard is not measured there). Read every frame
+// by src/ui/android.rs, which keeps this method's id.
+public int razdorKeyboardInset() {
+    WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+    if (insets == null) {
+        return -1;
+    }
+    if (Build.VERSION.SDK_INT < 30) {
+        return 0;
+    }
+    return Math.max(0, insets.getInsets(WindowInsets.Type.ime()).bottom);
+}
+
 // The radius of the rounded corner at `position`, 0 when the screen has none there, -1 when it
 // cannot be read. Reflection: RoundedCorner is API 31, and this runs only from there.
 private int razdorCornerRadius(WindowInsets insets, int position) {

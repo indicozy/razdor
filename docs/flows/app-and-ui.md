@@ -270,7 +270,7 @@ hero's name are always active, so on a phone they ask only after a tap in the fi
 asks); a window's opening does not show the keyboard. While the keyboard is up, the window that holds
 the name field moves above it (`window_layout::keyboard_lifted`, the hero and save windows): the height
 is `display::keyboard_inset`, the IME inset (`WindowInsets.Type.ime()`, API 30+) that
-`mobile::refresh_keyboard_inset` reads every frame on Android; it is 0 on desktop and iOS (no reading
+`mobile::refresh_keyboard_inset` reads every frame on Android (one Java call, `razdorKeyboardInset`, whose method id `ui::android` looks up once); it is 0 on desktop and iOS (no reading
 there yet: the window stays put). A window whose bottom is under the keyboard moves up to its top edge
 (never above the safe area); a window taller than the space left moves so its field is at the top.
 A keyboard the system hides (its own arrow, Back: the inset drops from above 0 to 0,

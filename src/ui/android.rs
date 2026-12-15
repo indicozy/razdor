@@ -12,6 +12,7 @@
 use razdor::local;
 use std::cell::Cell;
 use std::ffi::{CStr, CString};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use macroquad::miniquad::native::android::{attach_jni_env, ndk_sys as sys, ACTIVITY};
 use razdor::jni::{activity_class, cleared, class, method, string, Local};
@@ -508,25 +509,46 @@ unsafe fn insets_of_type(env: *mut sys::JNIEnv, insets: &Local, type_mask: i32) 
     Some([field("left"), field("top"), field("right"), field("bottom")])
 }
 
-/// The on-screen keyboard's height in physical px, from the bottom edge: the IME inset
-/// (`WindowInsets.Type.ime()`, API 30+; 0 before that, where the keyboard is not measured, so
-/// the windows do not move). 0 while it is hidden. None before the window's first layout.
+/// The method id of the activity's `razdorKeyboardInset`, 0 until it is looked up. A method id stays
+/// valid while its class is loaded, also for a recreated activity (the same class), so it is looked
+/// up once.
+static KEYBOARD_INSET_METHOD: AtomicUsize = AtomicUsize::new(0);
+
+/// Set when the lookup has failed and was logged, so the failure is logged once.
+static KEYBOARD_INSET_MISSING: AtomicBool = AtomicBool::new(false);
+
+/// The on-screen keyboard's height in physical px, from the bottom edge: the IME inset, read by
+/// `razdorKeyboardInset` (0 while it is hidden, and below API 30 where the keyboard is not measured,
+/// so the windows do not move). None before the window's first layout, or when the lookup or the
+/// call fails.
 pub fn read_keyboard_inset() -> Option<f32> {
-    // SAFETY: as in `read_safe_insets`; every reference made below is local and freed by `Local`.
+    // SAFETY: as in `read_safe_insets`; the activity exists once the window is open.
     unsafe {
         let env = attach_jni_env();
-        let insets = root_window_insets(env)?;
-        if sdk_int(env) < 30 {
-            return Some(0.0);
+        let mut id = KEYBOARD_INSET_METHOD.load(Ordering::Relaxed) as sys::jmethodID;
+        if id.is_null() {
+            id = keyboard_inset_method(env)?;
+            KEYBOARD_INSET_METHOD.store(id as usize, Ordering::Relaxed);
         }
-        let type_cls = class(env, "android/view/WindowInsets$Type");
-        let ime_m = method(env, type_cls.obj, "ime", "()I", true);
-        if ime_m.is_null() || cleared(env) {
-            return Some(0.0);
+        let px = ((**env).CallIntMethod.unwrap())(env, ACTIVITY, id);
+        if cleared(env) || px < 0 {
+            return None;
         }
-        let ime = ((**env).CallStaticIntMethod.unwrap())(env, type_cls.obj, ime_m);
-        Some(insets_of_type(env, &insets, ime).map_or(0.0, |[_, _, _, bottom]| bottom.max(0) as f32))
+        Some(px as f32)
     }
+}
+
+/// The id of `razdorKeyboardInset` on the activity's class; None when it is missing (logged once).
+unsafe fn keyboard_inset_method(env: *mut sys::JNIEnv) -> Option<sys::jmethodID> {
+    let id = method(env, activity_class(env).obj, "razdorKeyboardInset", "()I", false);
+    let missing = id.is_null();
+    if cleared(env) || missing {
+        if !KEYBOARD_INSET_MISSING.swap(true, Ordering::Relaxed) {
+            razdor::diag::log("keyboard inset: razdorKeyboardInset is not found; the windows do not move for the keyboard");
+        }
+        return None;
+    }
+    Some(id)
 }
 
 unsafe fn system_insets(env: *mut sys::JNIEnv) -> Option<[i32; 4]> {
