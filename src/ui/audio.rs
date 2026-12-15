@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use output::{play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound};
+use output::{load_decoded, play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound};
 use serde::{Deserialize, Serialize};
 
 use razdor::dt::data::ArtefactType;
@@ -837,7 +837,7 @@ struct Pending {
 /// What the music-load thread sends: the WAV and its length in seconds, or the failure
 /// (message, and whether a retry may help), plus the holiday file's read error if it failed.
 struct Loaded {
-    result: Result<(Vec<u8>, f64), (String, bool)>,
+    result: Result<(output::Decoded, f64), (String, bool)>,
     holiday: Option<String>,
 }
 
@@ -1168,7 +1168,9 @@ impl Backend {
         let job = move || {
             let (read, holiday) = read_track_pcm(&dir, &job_file, raw_rate, holiday_path.as_deref());
             // The receiver is gone when the load was dropped: nothing to do then.
-            let _ = tx.send(Loaded { result: wav_of(read), holiday });
+            // The decode runs here too: the UI thread only makes the sound (`land`).
+            let result = wav_of(read).and_then(|(wav, len)| output::decode(&wav).map(|d| (d, len)).ok_or_else(|| ("cannot be played".to_string(), false)));
+            let _ = tx.send(Loaded { result, holiday });
         };
         if let Err(e) = std::thread::Builder::new().name("music-load".into()).spawn(job) {
             // The job was dropped with the sender: the poll reads that as "cannot be played".
@@ -1191,9 +1193,9 @@ impl Backend {
     }
 
     /// Plays a track read on the music-load thread: the same as the old decode-then-play path.
-    fn land(&mut self, p: Pending, result: Result<(Vec<u8>, f64), (String, bool)>, gain: f32, log: bool) {
+    fn land(&mut self, p: Pending, result: Result<(output::Decoded, f64), (String, bool)>, gain: f32, log: bool) {
         let track = p.track;
-        let loaded = result.and_then(|(wav, len)| load_now(&wav).map(|s| (s, len)).ok_or_else(|| ("cannot be played".to_string(), false)));
+        let loaded = result.and_then(|(d, len)| load_decoded(d).map(|s| (s, len)).ok_or_else(|| ("cannot be played".to_string(), false)));
         match loaded {
             Ok((sound, len)) => {
                 let now = crate::ui::clock::now();
@@ -2089,7 +2091,7 @@ mod tests {
         assert!(received(rx.try_recv()).is_none(), "still loading");
         drop(tx);
         let l = received(rx.try_recv()).expect("the channel is closed");
-        assert_eq!(l.result, Err(("cannot be played".to_string(), false)));
+        assert!(matches!(&l.result, Err((e, false)) if e == "cannot be played"));
         assert!(l.holiday.is_none());
     }
 
