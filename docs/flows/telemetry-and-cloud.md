@@ -156,7 +156,8 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   `cargo test`, in the snapshots and scenes, and with `RAZDOR_TELEMETRY=off`), `WHAT_WE_SEND_URL`.
 - `src/telemetry/state.rs`: `<app data>/telemetry/state.json`: the install id (32 hex digits), the consent
   (`unknown`/`yes`/`no`), the version the question was last asked in, the last ping day, the crash
-  reports' server ids by local token. A file of its own: not the saves, not the settings.
+  reports' server ids by local token. A file of its own: not the saves, not the settings. The file is written only when a value changed; reads never write it.
+  `question_due` (asked every frame) stops reading the file once the consent is answered.
 - `src/telemetry/queue.rs`: `<app data>/telemetry/queue/<seq>.item`. One line of JSON (the item's
   `Meta`: path, class, frame header, token, `after`, tries, `not_before`), then the body. Cap
   `razdor_wire::limits::CLIENT_QUEUE_BYTES` (5 MB); the oldest go first; an item bigger than the cap is

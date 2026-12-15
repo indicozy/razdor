@@ -62,6 +62,8 @@ pub struct Hub {
     kicked: std::sync::Condvar,
     /// Battle records refused for the hour's cap, since the start (`enqueue_frame_at`'s callers count them).
     battles_dropped: AtomicU64,
+    /// Set once the consent is known (not Unknown): `question_due` then stops reading the file.
+    answered: AtomicBool,
 }
 
 impl Hub {
@@ -78,6 +80,7 @@ impl Hub {
             kick: Mutex::new(false),
             kicked: std::sync::Condvar::new(),
             battles_dropped: AtomicU64::new(0),
+            answered: AtomicBool::new(false),
         })
     }
 
@@ -96,13 +99,17 @@ impl Hub {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Reads the state file, applies `f` and writes it back, under the process lock.
+    /// Reads the state file, applies `f` and writes it back only when `f` changed it, under the process
+    /// lock. A read therefore never writes the file.
     fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         let _guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = state::load(&self.dir);
+        let before = state::load(&self.dir);
+        let mut st = before.clone();
         let out = f(&mut st);
-        if let Err(e) = state::save(&self.dir, &st) {
-            crate::diag!("telemetry: the state is not saved: {e}");
+        if st != before {
+            if let Err(e) = state::save(&self.dir, &st) {
+                crate::diag!("telemetry: the state is not saved: {e}");
+            }
         }
         out
     }
@@ -130,8 +137,17 @@ impl Hub {
 
     /// Whether the question «Помочь Раздору?» is due: only while never answered; an answer is kept across
     /// updates (the owner, 2026-11-25).
+    /// Called every frame by `ui::telemetry_view::modal`: once answered, it returns at once without reading
+    /// the file. An answer never goes back to Unknown, so the flag stays set.
     pub fn question_due(&self, _version: &str) -> bool {
-        self.with_state(|s| s.consent == Consent::Unknown)
+        if self.answered.load(Ordering::Relaxed) {
+            return false;
+        }
+        let known = self.consent_now() != Consent::Unknown;
+        if known {
+            self.answered.store(true, Ordering::Relaxed);
+        }
+        !known
     }
 
     /// The install id, made at the first call (a random id, `state::new_install_id`).
@@ -515,6 +531,34 @@ mod tests {
         assert!(!hub_yes.question_due("1.5.5"), "a Yes stays Yes after an update");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir_yes);
+    }
+
+    #[test]
+    fn reading_the_state_never_writes_it() {
+        let (hub, dir) = hub("read-no-write");
+        let file = dir.join("state.json");
+        let _ = hub.consent();
+        let _ = hub.question_due("1.7.3");
+        let _ = hub.crash_ids();
+        assert!(!file.exists(), "reads must not create the state file");
+        hub.set_consent(Consent::No, "1.7.3");
+        assert!(file.exists(), "an answer is written");
+        assert_eq!(state::load(&dir).consent, Consent::No);
+        std::fs::remove_file(&file).unwrap();
+        let _ = hub.crash_ids();
+        let _ = hub.question_due("1.7.3");
+        assert!(!file.exists(), "reads must not bring the state file back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_answered_question_is_not_read_from_the_disk_again() {
+        let (hub, dir) = hub("answered-no-reread");
+        hub.set_consent(Consent::No, "1.7.3");
+        assert!(!hub.question_due("1.7.3"));
+        std::fs::remove_file(dir.join("state.json")).unwrap();
+        assert!(!hub.question_due("1.7.3"), "an answered question is not read from the disk again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
