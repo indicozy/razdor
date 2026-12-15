@@ -363,7 +363,8 @@ Off-screen: `RAZDOR_SCENE_CONSENT=1`, `RAZDOR_SCENE_CRASH=save|none`, `RAZDOR_SC
 The code is `src/cloud/` (no macroquad). The UI phase calls only `cloud::Cloud`; the rest is behind it.
 
 - `account.rs`: the account key (`<cloud folder>/account.key`, 0600 on unix, written through a temporary
-  file and a rename). The device makes that key itself (`account::new_key`: 32 random bytes from the OS, as
+  file and a rename; `key_changes` counts each store and removal, so the menu's `has_account` cache, kept a
+  minute, is read again at once after one). The device makes that key itself (`account::new_key`: 32 random bytes from the OS, as
   64 lowercase hex). Creating an account sends it: `POST /v1/account` with `AccountNew { key }`, so a retry
   of a lost answer gets the same account back. The key is stored first as `<cloud folder>/pending.key`
   (0600, `account::pending_key`); a retry reuses it, and a success keeps the answer's key as `account.key`

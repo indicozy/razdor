@@ -6,6 +6,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use razdor_wire::ids::AccountKey;
 use razdor_wire::limits::LINK_ALPHABET;
@@ -13,6 +14,15 @@ use sha2::{Digest, Sha256};
 
 /// The key file's name in the cloud folder.
 pub const KEY_FILE: &str = "account.key";
+
+/// Counts the key files stored or removed by this process (any thread), so a cache of "is there a key"
+/// can tell that its answer is out of date (see [`key_changes`]).
+static KEY_CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// How many times the account key was stored or removed by this process.
+pub fn key_changes() -> u64 {
+    KEY_CHANGES.load(Ordering::SeqCst)
+}
 /// The file of an account creation not yet answered (see [`pending_key`]).
 pub const PENDING_FILE: &str = "pending.key";
 /// Bytes of a key: 256 random bits (the server takes at least 128).
@@ -66,7 +76,9 @@ pub fn load_key(cloud_dir: &Path) -> Option<String> {
 
 /// Writes the key: a temporary file created 0600 on unix, then renamed over the key file.
 pub fn store_key(cloud_dir: &Path, key: &str) -> std::io::Result<()> {
-    write_key_file(cloud_dir, KEY_FILE, key)
+    write_key_file(cloud_dir, KEY_FILE, key)?;
+    KEY_CHANGES.fetch_add(1, Ordering::SeqCst);
+    Ok(())
 }
 
 /// Writes `key` to `name` in `cloud_dir` the same way as [`store_key`].
@@ -110,7 +122,10 @@ pub fn forget_pending(cloud_dir: &Path) -> std::io::Result<()> {
 pub fn forget_key(cloud_dir: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(key_path(cloud_dir)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        _ => {
+            KEY_CHANGES.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
     }
 }
 
@@ -268,6 +283,21 @@ mod tests {
     fn phrase_needs_a_full_key() {
         assert!(phrase("abcd").is_err());
         assert!(phrase(&"zz".repeat(32)).is_err());
+    }
+
+    #[test]
+    fn storing_and_forgetting_the_key_count_as_key_changes() {
+        let dir = temp("changes");
+        let key = new_key().expect("random");
+        let before = key_changes();
+        store_key(&dir, &key).expect("stores");
+        assert!(key_changes() > before, "a store is counted");
+        let before = key_changes();
+        forget_key(&dir).expect("forgets");
+        assert!(key_changes() > before, "a removal is counted");
+        let before = key_changes();
+        assert!(store_key(&dir, "not a key").is_err());
+        assert_eq!(key_changes(), before, "a failed store is not counted");
     }
 
     #[test]

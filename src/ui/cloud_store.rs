@@ -58,8 +58,9 @@ static STARTING: AtomicBool = AtomicBool::new(false);
 /// The off switch's file in the cloud folder: while it is there, nothing is sent (the key stays).
 const OFF_FILE: &str = "off";
 local! {
-    /// The last read of the account key by [`has_account`] on this thread: when, and the answer.
-    static ACCOUNT_SEEN: Cell<Option<(Instant, bool)>> = Cell::new(None);
+    /// The last read of the account key by [`has_account`] on this thread: when, the key-change count
+    /// then, and the answer.
+    static ACCOUNT_SEEN: Cell<Option<(Instant, u64, bool)>> = Cell::new(None);
 }
 
 /// The account key is here and the cloud is not switched off.
@@ -68,15 +69,17 @@ pub fn on() -> bool {
     account::load_key(&dir).is_some() && !dir.join(OFF_FILE).exists()
 }
 
-/// The account exists on this device (switched on or off). Read from disk at most once per
-/// [`ACCOUNT_TTL`] on each thread (the menu asks every frame); [`forget_account_cache`] drops it.
+/// The account exists on this device (switched on or off). Read from disk again when the key was stored
+/// or removed since the last read (any thread, see `account::key_changes`) or after [`ACCOUNT_TTL`]
+/// (the menu asks every frame); [`forget_account_cache`] drops it.
 pub fn has_account() -> bool {
     let now = Instant::now();
-    if let Some(had) = cached_account(ACCOUNT_SEEN.with(Cell::get), now) {
+    let changes = account::key_changes();
+    if let Some(had) = cached_account(ACCOUNT_SEEN.with(Cell::get), now, changes) {
         return had;
     }
     let had = cloud_dir().is_some_and(|d| account::load_key(&d).is_some());
-    ACCOUNT_SEEN.with(|c| c.set(Some((now, had))));
+    ACCOUNT_SEEN.with(|c| c.set(Some((now, changes, had))));
     had
 }
 
@@ -86,13 +89,14 @@ pub fn forget_account_cache() {
     ACCOUNT_SEEN.with(|c| c.set(None));
 }
 
-/// How long an answer of [`has_account`] is kept.
-const ACCOUNT_TTL: Duration = Duration::from_secs(2);
+/// How long an answer of [`has_account`] is kept (a key change by another thread is caught by the count).
+const ACCOUNT_TTL: Duration = Duration::from_secs(60);
 
-/// The cached answer, when it is still fresh at `now`: `seen` is the last read and its answer.
-fn cached_account(seen: Option<(Instant, bool)>, now: Instant) -> Option<bool> {
-    let (at, had) = seen?;
-    (now.saturating_duration_since(at) < ACCOUNT_TTL).then_some(had)
+/// The cached answer, when it is still fresh at `now` and no key was stored or removed since it was
+/// read: `seen` is the last read (its time, the key-change count then, and the answer).
+fn cached_account(seen: Option<(Instant, u64, bool)>, now: Instant, changes: u64) -> Option<bool> {
+    let (at, counted, had) = seen?;
+    (counted == changes && now.saturating_duration_since(at) < ACCOUNT_TTL).then_some(had)
 }
 
 /// The worker's state for the settings rows (a copy); `None` until it starts.
@@ -688,11 +692,19 @@ mod tests {
     }
 
     #[test]
-    fn the_account_answer_is_kept_for_two_seconds_and_no_longer() {
+    fn the_account_answer_is_kept_for_a_minute_and_no_longer() {
         let t0 = Instant::now();
-        assert_eq!(cached_account(None, t0), None, "nothing read yet: read the disk");
-        assert_eq!(cached_account(Some((t0, true)), t0 + Duration::from_millis(1999)), Some(true));
-        assert_eq!(cached_account(Some((t0, false)), t0 + Duration::from_millis(500)), Some(false));
-        assert_eq!(cached_account(Some((t0, true)), t0 + Duration::from_secs(2)), None, "two seconds on: read again");
+        assert_eq!(cached_account(None, t0, 0), None, "nothing read yet: read the disk");
+        assert_eq!(cached_account(Some((t0, 0, true)), t0 + Duration::from_secs(59), 0), Some(true));
+        assert_eq!(cached_account(Some((t0, 0, false)), t0 + Duration::from_millis(500), 0), Some(false));
+        assert_eq!(cached_account(Some((t0, 0, true)), t0 + Duration::from_secs(60), 0), None, "a minute on: read again");
+    }
+
+    #[test]
+    fn a_key_change_makes_the_account_answer_read_again_at_once() {
+        let t0 = Instant::now();
+        assert_eq!(cached_account(Some((t0, 4, false)), t0, 4), Some(false), "no change: kept");
+        assert_eq!(cached_account(Some((t0, 4, false)), t0, 5), None, "the key was stored by another thread: read again");
+        assert_eq!(cached_account(Some((t0, 4, true)), t0, 3), None, "a counter that moved is read again");
     }
 }
