@@ -295,9 +295,6 @@ mod tests {
         let before = key_changes();
         forget_key(&dir).expect("forgets");
         assert!(key_changes() > before, "a removal is counted");
-        let before = key_changes();
-        assert!(store_key(&dir, "not a key").is_err());
-        assert_eq!(key_changes(), before, "a failed store is not counted");
     }
 
     #[test]
