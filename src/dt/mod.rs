@@ -7,6 +7,7 @@
 pub mod cards;
 pub mod container;
 pub mod data;
+pub mod dir_index;
 pub mod dtm;
 /// Line-by-line dump of a `.DTm` scenario and diff between two of them.
 pub mod dtm_dump;

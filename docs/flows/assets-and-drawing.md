@@ -22,6 +22,8 @@ install file ──► src/dt/gfx.rs decode_file ──► gfx::Image (RGBA, not
 - `src/dt/install.rs`: `DtInstall::load` reads the data inis (units, items, spells), lists
   the maps (`list_maps`, `MapEntry`) and the play options (`PlayOptions`). `find_path`
   matches file names case-insensitively (the install is a Windows folder).
+  `src/dt/dir_index.rs` keeps a folder's listing for those lookups (`find_here`, `stored::named`):
+  reused while the folder's mtime is unchanged and under 5 s old, so a lookup does not scan the folder.
 - `src/dt/ini.rs` (`Ini::from_cp1251`), `src/dt/text.rs` (cp1251), `src/dt/markup.rs`
   (the original's text marks), `src/dt/dtm.rs` (maps, `Scenario`), `src/dt/container.rs`
   (the `AIpf` container), `src/dt/data.rs` (units/items/spells/battle effects).

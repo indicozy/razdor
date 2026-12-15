@@ -201,7 +201,7 @@ fn named(dir: &Path, name: &str, files_only: bool) -> Option<PathBuf> {
     if ok(&exact) {
         return Some(exact);
     }
-    fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) && ok(p))
+    super::dir_index::find(dir, name, ok).ok().flatten()
 }
 
 /// The stored form of the logical file `logical` in `dir` (matched ignoring case, as the game's

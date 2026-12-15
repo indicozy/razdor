@@ -87,14 +87,10 @@ fn find_here(dir: &Path, name: &str) -> Result<PathBuf, DtError> {
     if exact.exists() {
         return Ok(exact);
     }
-    let entries = std::fs::read_dir(dir).map_err(io_err(dir))?;
-    for entry in entries {
-        let entry = entry.map_err(io_err(dir))?;
-        if entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
-            return Ok(entry.path());
-        }
+    match super::dir_index::find(dir, name, |_| true).map_err(io_err(dir))? {
+        Some(path) => Ok(path),
+        None => Err(DtError::Io { path: exact, source: std::io::ErrorKind::NotFound.into() }),
     }
-    Err(DtError::Io { path: exact, source: std::io::ErrorKind::NotFound.into() })
 }
 
 /// The merged folders of mods and the base installs under them (Razdor's own: a mod's merged folder
