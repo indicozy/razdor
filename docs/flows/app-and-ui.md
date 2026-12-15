@@ -1182,6 +1182,14 @@ delivers it; `widgets::is_escape`): a new Esc check goes through these, never a 
 `is_key_pressed(KeyCode::Escape)`. Back is never in the key tables (`keymap::bindable` is false for it)
 and, like Alt and F10, never the held key (`widgets::is_system_key`).
 
+On Android 16 (API 36) and newer the system no longer sends Back to the view for an app that targets SDK 36;
+Back finishes the activity instead. So `razdorTakeBack()` (`android/MainActivityInject.java`, from
+`MAIN_ACTIVITY_ON_CREATE`) registers an `OnBackInvokedCallback` there and sends Back to the game as Esc
+(key down, then up). Below API 36 the key still reaches the view (`QuadSurface.onKey`), so nothing is
+registered there. When the activity finishes, miniquad's loop ends without `exit_now`; `main` then drops
+`ActivityGone` (`src/main.rs`), which saves the pending writes and ends the process, so a reopened app
+does not run `main` a second time in the same process.
+
 ## Photo mode (the player's, 2026-11-10)
 
 Photo mode (`src/ui/photo.rs`) freezes the map and frees its camera for a picture. Its pointer is hidden on the map except over the strip's buttons (`world_view`, the owner's request, 2026-11-10); in the touchpad mode the cursor always shows, as it is the phone's only pointer (a player's report, 2026-11-13). It starts from the

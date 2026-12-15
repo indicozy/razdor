@@ -228,11 +228,37 @@ extern "system" {
     fn GetCurrentProcess() -> *mut std::ffi::c_void;
 }
 
+/// Android: dropped only when miniquad's loop ended because the activity finished (BACK, or the system
+/// closing it). `exit_now` never returns, so it does not pass here. Then the process is ended here:
+/// reopening the app would run `main` a second time in the same process (macroquad's `CONTEXT` would
+/// drop the old context and free its pipeline twice).
+#[cfg(target_os = "android")]
+struct ActivityGone;
+
+#[cfg(target_os = "android")]
+impl Drop for ActivityGone {
+    fn drop(&mut self) {
+        // A panic is already being reported (the panic hook logs it); the process ends as it did before.
+        if std::thread::panicking() {
+            return;
+        }
+        razdor::diag::log("activity gone: the game's loop ended, saving and ending the process");
+        ui::analytics::session_end();
+        razdor::rules::save::finish_pending_writes();
+        razdor::diag::log("activity gone: process ended");
+        // SAFETY: `_exit` only ends the process; no Rust state is used after it, and the writes above are done.
+        unsafe { libc::_exit(0) }
+    }
+}
+
 #[macroquad::main(conf)]
 async fn main() {
     // Razdor's guard, 1728: the game's thread is marked, so its panic ends the game like the main thread's
     // (on Android the game's thread is unnamed).
     razdor::diag::mark_game_thread();
+    // Dropped at the end of `main` when the activity finished (see `ActivityGone`).
+    #[cfg(target_os = "android")]
+    let _activity_gone_first = ActivityGone;
     // Closing the window sets a flag instead of leaving the loop, so the exit goes through
     // `exit_now`.
     prevent_quit();
@@ -291,6 +317,9 @@ async fn main() {
     // The server's status mark's one probe, if nothing has been answered yet (`server_status`).
     razdor::server_status::start_probe(ui::cloud_store::has_account());
     let mut app = App::new(assets, content);
+    // Declared after `app`, so it drops before it: the same exit, once the app exists (see `ActivityGone`).
+    #[cfg(target_os = "android")]
+    let _activity_gone = ActivityGone;
     // The play events' session (a no-op without the analytics): the window's size and the settings.
     ui::analytics::session_start(&app);
     // The hub's catalog, read once for the launch (the promo ad and the game check; `ui::launch`).
