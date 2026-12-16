@@ -14,6 +14,32 @@
 
 ## 1.7.4 — 2026-12-16
 
+Коммит `0c49ab88` (тег `v1.7.4`).
+
+SHA-256 выпущенных программ (собраны конвейером выпуска):
+
+```
+d956545c5fbe0b6ed23169b7bee205e58e602303ae365bf76cad60a9e8d7a547  razdor
+20050513805f8212e257cfed47d38784dc735495fe646ba982481b38cb7b89c0  Razdor.exe
+f32918954a1ccb65c441a265c0d3438c70642bb0e6ea8b9ca55e5c6ee9e12878  razdor-macos
+228884f6052ce7f4412718f9c204b1b68b46d8ef1309a5e4058c8bacd20bf4ad  razdor-translate
+33b9ffac82b745a6b2e5517a94bb027f5a2ed7203fdcac01b0d211003f82457f  Razdor-translate.exe
+140529e13e2ceaa926d53921cbc327a3608e5d279da7dbbd14c3853de694e03b  razdor-translate-macos
+cdb4b9191e72fb192d57f0c482d491df78b5865270d7fcb6eb32e1d60efebe80  razdor.apk
+9a5b4e71e9277e3ff314567182619fc8e0b7a5bd525305812918cb1e02022c60  razdor.ipa
+d956545c5fbe0b6ed23169b7bee205e58e602303ae365bf76cad60a9e8d7a547  razdor-1.7.4-linux
+20050513805f8212e257cfed47d38784dc735495fe646ba982481b38cb7b89c0  Razdor-1.7.4.exe
+f32918954a1ccb65c441a265c0d3438c70642bb0e6ea8b9ca55e5c6ee9e12878  razdor-1.7.4-macos
+cdb4b9191e72fb192d57f0c482d491df78b5865270d7fcb6eb32e1d60efebe80  razdor-1.7.4.apk
+9a5b4e71e9277e3ff314567182619fc8e0b7a5bd525305812918cb1e02022c60  razdor-1.7.4.ipa
+228884f6052ce7f4412718f9c204b1b68b46d8ef1309a5e4058c8bacd20bf4ad  razdor-translate-1.7.4-linux
+33b9ffac82b745a6b2e5517a94bb027f5a2ed7203fdcac01b0d211003f82457f  Razdor-translate-1.7.4.exe
+140529e13e2ceaa926d53921cbc327a3608e5d279da7dbbd14c3853de694e03b  razdor-translate-1.7.4-macos
+317674dd8aa702c0b641444ab0a70a79f440114866a9b82720e0b9a27e712e4e  razdor-ads-1.7.4.zip
+0bac7f90e606abc7542e81f237e77666bf2bfb3c428a11c601f7b1cb47759e61  Razdor-win7.exe
+d991632da428b34d3dc030da844b7514fc422a78bf8b37bd0d485a29490d3691  razdor-1.7.4-windows7.zip
+```
+
 ### Исправлено
 
 - Игра больше не перезаписывает файл статистики на диске каждый кадр. На телефоне Pixel 7a запись на диск упала с 480 КБ/с до 1–4 КБ/с.
