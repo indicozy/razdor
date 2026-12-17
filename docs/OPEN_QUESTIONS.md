@@ -8,6 +8,17 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
 
 ## Open
 
+- **Windows crash 0xC0000005 two seconds after a map opens (1.7.4, telemetry, 2026-12-17, backlog 1742).** One report,
+  one device (Windows 11, AMD graphics), map «Начало пути». Cause unknown.
+  - Known: the fault is at razdor+0xcdde34, an instruction boundary that does not exist in the code as compiled, reached by a
+    jump through a bad address. The one jump table found that leads there is `serde_json::Value`'s serializer, read with an
+    impossible tag. The compact form is used for the cloud marks, so a damaged value there is the best guess, not a proof.
+  - Tried: the released 1.7.4 in a Windows 10 VM with page heap, the player's settings, a cloud account with 24 marks and
+    "Continue the game?" right after the launch. No crash in over 50 runs. The VM has no AMD driver.
+  - Added for the next report: the access type, the failing address, the thread, a stack scan and the running jobs;
+    `RAZDOR_HEAP_CHECK=1` checks the heap after each job (`docs/flows/telemetry-and-cloud.md`).
+  To settle: a second report from a build with these lines; read it with `tools/crash/symbolize.py`.
+
 - **Package triggers: loose ends of the Studio round's runtime port (2026-12-01, branch studio-ui-2026-12-01).**
   - A package's `end` action records the ending (`TriggerState.ended`), but nothing ends the game on it yet; the
     game's package dialog window and the ending belong to S3-K and S9.
