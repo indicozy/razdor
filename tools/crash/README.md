@@ -37,7 +37,15 @@ Match the report's version and platform to pick the copy.
   alignment (0 for a PIE).
 - PE (Windows): the offset plus the ImageBase.
 - Mach-O (macOS): the offset plus the `__TEXT` segment's address (`0x100000000` for an executable).
-- Every frame after the first is a return address, so 1 is subtracted before the lookup.
+- Every frame after the first is a return address, so 1 is subtracted before the lookup. The
+  first frame under `frames:` is the faulting one and is looked up as is.
+- An `instruction: 0x… razdor+0x…` line is the faulting instruction: looked up as is, and it is
+  not counted as the first frame.
+- Entries under `stack scan:` are return addresses: 1 is subtracted from each.
+- A copy with no line information (the Windows exe, which has only its symbol table) makes
+  addr2line print `??`. For those addresses the function is the nearest text symbol before the
+  address, from `llvm-nm` or `nm -n -C`, printed as `name+0xoff`. If neither tool is there, or
+  it fails, the line stays `??`.
 - One `llvm-addr2line` (or `addr2line`) call with `-f -C -i` looks up all addresses.
 
 If neither tool is on the PATH, the script prints the computed addresses and says which tool is

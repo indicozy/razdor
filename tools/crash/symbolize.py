@@ -13,10 +13,17 @@ Then llvm-addr2line (or addr2line) looks them up in one call.
 
 Return addresses: every frame after the first one is a return address, which points past the call,
 so 1 is subtracted before the lookup (the first frame is the faulting instruction, looked up as is).
+Under `frames:` the first frame is the first one listed there; lines with no header count as frames.
+An `instruction: 0x… razdor+0x…` line is the faulting instruction: looked up as is, and it is not
+the first frame. Entries under `stack scan:` are return addresses: 1 is subtracted.
+
+When the binary has no line information (addr2line prints `??`), the function is taken from the
+nearest text symbol before the address, from llvm-nm or nm, printed as `name+0xoff`.
 
 Python 3 standard library only.
 """
 
+import bisect
 import re
 import shutil
 import struct
@@ -24,6 +31,9 @@ import subprocess
 import sys
 
 FRAME = re.compile(r"razdor\+0x([0-9a-fA-F]+)")
+KEY = re.compile(r"^([A-Za-z][A-Za-z ]*):")
+HEADERS = {"frames": "frames", "stack scan": "stack", "instruction": "instruction"}
+TEXT_TYPES = ("t", "T", "w", "W")
 PT_LOAD = 1
 LC_SEGMENT_64 = 0x19
 MACHO_TEXT_BASE = 0x100000000
@@ -117,23 +127,39 @@ def find_tool():
     return None
 
 
-def frames_of(report):
-    """Yield (line, offset or None) for each line; the offset is the razdor+0x value."""
+def frame_kinds(report):
+    """Yield (line, offset or None, minus) for each line; minus is 1 for a return address, else 0."""
+    state = None  # "frames", "stack", "instruction", or None when no header applies
+    frame_seen = False
     for line in report.splitlines():
         m = FRAME.search(line)
-        yield line, (int(m.group(1), 16) if m else None)
+        key_m = KEY.match(line)
+        key = key_m.group(1).strip() if key_m else None
+        if m is None:
+            if key_m:
+                state = HEADERS.get(key)
+            yield line, None, 0
+            continue
+        offset = int(m.group(1), 16)
+        if key == "instruction":
+            minus = 0
+        elif state == "stack":
+            minus = 1
+        else:  # under frames: or no header: the first frame is as is, the rest are return addresses
+            minus = 1 if frame_seen else 0
+            frame_seen = True
+        yield line, offset, minus
+
+
+def frames_of(report):
+    """Yield (line, offset or None) for each line; the offset is the razdor+0x value."""
+    for line, offset, _ in frame_kinds(report):
+        yield line, offset
 
 
 def lookup_addresses(report, bias):
-    """The list of addresses to look up, one per razdor+ frame (the first is not a return address)."""
-    addresses = []
-    first = True
-    for _, offset in frames_of(report):
-        if offset is None:
-            continue
-        addresses.append(offset + bias - (0 if first else 1))
-        first = False
-    return addresses
+    """The addresses to look up, one per razdor+ line (see frame_kinds for the return address rule)."""
+    return [offset + bias - minus for _, offset, minus in frame_kinds(report) if offset is not None]
 
 
 def run_addr2line(tool, binary, addresses):
@@ -158,6 +184,41 @@ def run_addr2line(tool, binary, addresses):
     return result
 
 
+def load_symbols(binary):
+    """The text symbols of the binary as (sorted addresses, names), from llvm-nm or nm.
+
+    Returns two empty lists when neither tool is on the PATH or the tool fails.
+    """
+    tool = shutil.which("llvm-nm") or shutil.which("nm")
+    if tool is None:
+        return [], []
+    try:
+        out = subprocess.run([tool, "-n", "-C", binary], check=True, capture_output=True,
+                             text=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return [], []
+    found = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) != 3 or parts[1] not in TEXT_TYPES:
+            continue
+        try:
+            found.append((int(parts[0], 16), parts[2]))
+        except ValueError:
+            continue
+    found.sort(key=lambda s: s[0])
+    return [a for a, _ in found], [n for _, n in found]
+
+
+def nearest_name(table, address):
+    """'name+0xoff' for the nearest text symbol at or before address, or None."""
+    addrs, names = table
+    i = bisect.bisect_right(addrs, address) - 1
+    if i < 0:
+        return None
+    return "%s+0x%x" % (names[i], address - addrs[i])
+
+
 def symbolize(binary, report):
     fmt, bias = lookup_bias(binary)
     addresses = lookup_addresses(report, bias)
@@ -170,6 +231,7 @@ def symbolize(binary, report):
     symbols = run_addr2line(tool, binary, addresses)
     print("format %s, bias 0x%x, tool %s" % (fmt, bias, tool), file=sys.stderr)
     index = 0
+    table = None  # the nm symbols, loaded when the first address has no line information
     for line, offset in frames_of(report):
         print(line)
         if offset is None:
@@ -177,6 +239,10 @@ def symbolize(binary, report):
         address = addresses[index]
         index += 1
         for func, loc in symbols.get(address, [("??", "??:0")]):
+            if func == "??":
+                if table is None:
+                    table = load_symbols(binary)
+                func = nearest_name(table, address) or func
             print("    %s at %s" % (func, loc))
     return 0
 
