@@ -9,6 +9,7 @@
 //! ends the process on purpose, so the crash handlers report it with the job's name.
 
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+#[cfg(windows)]
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -103,6 +104,7 @@ impl Drop for Guard {
 }
 
 /// Whether `RAZDOR_HEAP_CHECK` is `1`. Read once, on the first use.
+#[cfg(windows)]
 fn heap_check_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("RAZDOR_HEAP_CHECK").is_ok_and(|v| v == "1"))
