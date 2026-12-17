@@ -19,6 +19,11 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::{Acquire, R
 const FRAMES_MAX: usize = 48;
 /// The size of the static report buffer (a report with 48 frames is about 2 KiB).
 const REPORT_MAX: usize = 8192;
+/// The most stack entries (return addresses found on the stack) a Windows report carries.
+const STACK_SCAN_MAX: usize = 48;
+/// The most stack bytes the scan reads, from the faulting stack pointer up.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const STACK_SCAN_BYTES: usize = 64 * 1024;
 /// The pending path's size, with its NUL.
 const PATH_MAX: usize = 1024;
 /// The longest screen name kept (the rest is cut).
@@ -53,6 +58,25 @@ pub struct Report<'a> {
     pub hook_entries: usize,
     /// The message of the first hook entry, cleaned by [`hook_message_bytes`] (empty: none).
     pub hook_message: &'a [u8],
+    /// Windows access violations: `read`, `write` or `execute` (None: not one, or not known).
+    pub access: Option<&'static str>,
+    /// Windows: the address of the faulting instruction (`ExceptionAddress`).
+    pub instruction: Option<usize>,
+    /// Windows: whether the faulting thread is the one that armed the handler (None: not known).
+    pub arming_thread: Option<bool>,
+    /// Windows: the return addresses found on the stack (None: no scan was made).
+    pub scan: Option<&'a [usize]>,
+}
+
+/// What the handler learns beyond the signal or exception itself. Unix passes the default (all
+/// empty), so its report text does not change.
+#[derive(Clone, Copy, Default)]
+struct Detail {
+    access: Option<&'static str>,
+    instruction: Option<usize>,
+    arming_thread: Option<bool>,
+    /// The faulting stack pointer, when the platform gives one.
+    stack_ptr: Option<usize>,
 }
 
 /// A static that the handler reads. Written only by [`arm`], before the handler is installed, and
@@ -71,6 +95,14 @@ static PANICKED: AtomicBool = AtomicBool::new(false);
 static MODULE_BASE: AtomicUsize = AtomicUsize::new(0);
 /// The end of Razdor's loaded range, read at `arm` (Unix; 0 when unknown).
 static MODULE_END: AtomicUsize = AtomicUsize::new(0);
+/// Windows: the executable's code (its `.text` range, clamped to the image), for the stack scan.
+#[cfg(windows)]
+static CODE_START: AtomicUsize = AtomicUsize::new(0);
+#[cfg(windows)]
+static CODE_END: AtomicUsize = AtomicUsize::new(0);
+/// Windows: the id of the thread that armed the handler.
+#[cfg(windows)]
+static ARM_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SCREEN_BUF: [AtomicU8; SCREEN_MAX + 1] = [const { AtomicU8::new(0) }; SCREEN_MAX + 1];
 static SCREEN_LEN: AtomicUsize = AtomicUsize::new(0);
 static REPORT: Shared<[u8; REPORT_MAX]> = Shared(UnsafeCell::new([0; REPORT_MAX]));
@@ -211,6 +243,18 @@ impl Out<'_> {
         self.hex(v, digits, false);
     }
 
+    /// The label after an address: its offset in Razdor's range, or its absolute address when it is
+    /// another library's (or below the base), marked as not Razdor's.
+    fn label(&mut self, ip: usize, r: &Report) {
+        if r.base != 0 && ip >= r.base && (r.end == 0 || ip < r.end) {
+            self.str(" razdor+0x");
+            self.hex_min((ip - r.base) as u64);
+        } else {
+            self.str(" ?+0x");
+            self.hex_min(ip as u64);
+        }
+    }
+
     fn dec(&mut self, mut v: u64) {
         let mut tmp = [0u8; 20];
         let mut n = 0;
@@ -252,17 +296,34 @@ pub fn format_report(out: &mut [u8], r: &Report) -> usize {
     w.str("module base: ");
     w.addr(r.base as u64);
     w.nl();
+    if let Some(access) = r.access {
+        w.str("access: ");
+        w.str(access);
+        w.nl();
+    }
+    if let Some(ip) = r.instruction {
+        w.str("instruction: ");
+        w.addr(ip as u64);
+        w.label(ip, r);
+        w.nl();
+    }
+    if let Some(arming) = r.arming_thread {
+        w.str(if arming { "thread: arming" } else { "thread: other" });
+        w.nl();
+    }
     w.str("frames:");
     for &ip in r.frames {
         w.nl();
         w.addr(ip as u64);
-        if r.base != 0 && ip >= r.base && (r.end == 0 || ip < r.end) {
-            w.str(" razdor+0x");
-            w.hex_min((ip - r.base) as u64);
-        } else {
-            // Another library's frame (or below the base): its absolute address, marked as not Razdor's.
-            w.str(" ?+0x");
-            w.hex_min(ip as u64);
+        w.label(ip, r);
+    }
+    if let Some(scan) = r.scan {
+        w.nl();
+        w.str("stack scan:");
+        for &ip in scan {
+            w.nl();
+            w.addr(ip as u64);
+            w.label(ip, r);
         }
     }
     w.nl();
@@ -297,7 +358,7 @@ fn capture(frames: &mut [usize; FRAMES_MAX]) -> usize {
 
 /// The body shared by both platforms' handlers: the first run formats and writes the report;
 /// later runs and runs after a panic write nothing.
-fn report(kind: Kind, fault: usize) {
+fn report(kind: Kind, fault: usize, detail: Detail) {
     if IN_HANDLER.swap(true, SeqCst) || PANICKED.load(SeqCst) {
         return;
     }
@@ -322,16 +383,47 @@ fn report(kind: Kind, fault: usize) {
     // this first write, that fault would leave no report at all. A complete report replaces it.
     let written = format_report(
         buf,
-        &Report { kind, fault, base, end: MODULE_END.load(Relaxed), frames: &[], screen: &screen[..len], at, hook_entries, hook_message },
+        &Report {
+            kind,
+            fault,
+            base,
+            end: MODULE_END.load(Relaxed),
+            frames: &[],
+            screen: &screen[..len],
+            at,
+            hook_entries,
+            hook_message,
+            access: detail.access,
+            instruction: detail.instruction,
+            arming_thread: detail.arming_thread,
+            scan: None,
+        },
     );
     if written > 0 {
         write_file(&buf[..written]);
     }
     let mut frames = [0usize; FRAMES_MAX];
     let n = capture(&mut frames);
+    // The stack scan reads the stack the fault left behind: it runs only for the complete report.
+    let mut scan = [0usize; STACK_SCAN_MAX];
+    let scan_len = stack_scan_at(detail.stack_ptr, &mut scan);
     let written = format_report(
         buf,
-        &Report { kind, fault, base, end: MODULE_END.load(Relaxed), frames: &frames[..n], screen: &screen[..len], at, hook_entries, hook_message },
+        &Report {
+            kind,
+            fault,
+            base,
+            end: MODULE_END.load(Relaxed),
+            frames: &frames[..n],
+            screen: &screen[..len],
+            at,
+            hook_entries,
+            hook_message,
+            access: detail.access,
+            instruction: detail.instruction,
+            arming_thread: detail.arming_thread,
+            scan: scan_len.map(|k| &scan[..k]),
+        },
     );
     if written > 0 {
         write_file(&buf[..written]);
@@ -516,6 +608,20 @@ pub fn arm(pending: &Path) {
     // SAFETY: a plain system call; the null name is the executable's own module.
     let base = unsafe { winapi::um::libloaderapi::GetModuleHandleW(std::ptr::null()) } as usize;
     MODULE_BASE.store(base, SeqCst);
+    if base != 0 {
+        // SAFETY: the first page of a loaded image is its header, mapped and readable while the process runs.
+        let head = unsafe { std::slice::from_raw_parts(base as *const u8, 4096) };
+        if let Some(layout) = pe_layout(head) {
+            // Razdor's range is the whole image; the stack scan looks only in the code.
+            let end = base + layout.image_size;
+            let code_start = base + layout.code_rva;
+            MODULE_END.store(end, SeqCst);
+            CODE_START.store(code_start, SeqCst);
+            CODE_END.store(end.min(code_start + layout.code_size), SeqCst);
+        }
+    }
+    // SAFETY: a plain system call with no arguments.
+    ARM_THREAD.store(unsafe { winapi::um::processthreadsapi::GetCurrentThreadId() }, SeqCst);
     // SAFETY: installs the filter; the previous one is not needed (the process ends after it).
     unsafe { winapi::um::errhandlingapi::SetUnhandledExceptionFilter(Some(on_exception)) };
     ARMED.store(true, SeqCst);
@@ -524,6 +630,123 @@ pub fn arm(pending: &Path) {
 /// Other platforms have no handler: nothing is armed.
 #[cfg(not(any(unix, windows)))]
 pub fn arm(_pending: &Path) {}
+
+/// The parts of a loaded PE image the handler needs, as offsets from the image base.
+#[cfg(any(test, windows))]
+#[derive(Debug, PartialEq, Eq)]
+struct PeLayout {
+    code_rva: usize,
+    code_size: usize,
+    image_size: usize,
+}
+
+/// Reads the layout from the start of a PE image (PE32 or PE32+). None when it is not one.
+#[cfg(any(test, windows))]
+fn pe_layout(head: &[u8]) -> Option<PeLayout> {
+    let u32_at = |at: usize| -> Option<u32> { Some(u32::from_le_bytes(head.get(at..at.checked_add(4)?)?.try_into().ok()?)) };
+    if head.get(0..2)? != &b"MZ"[..] {
+        return None;
+    }
+    // The NT headers start at the offset stored at 0x3c; the optional header follows the signature
+    // and the 20-byte file header.
+    let pe = u32_at(0x3c)? as usize;
+    if head.get(pe..pe.checked_add(4)?)? != &b"PE\0\0"[..] {
+        return None;
+    }
+    let opt = pe.checked_add(24)?;
+    let magic = u16::from_le_bytes(head.get(opt..opt + 2)?.try_into().ok()?);
+    if magic != 0x10b && magic != 0x20b {
+        return None;
+    }
+    // SizeOfCode at 4, BaseOfCode at 20 and SizeOfImage at 56 are the same in PE32 and PE32+.
+    Some(PeLayout {
+        code_size: u32_at(opt + 4)? as usize,
+        code_rva: u32_at(opt + 20)? as usize,
+        image_size: u32_at(opt + 56)? as usize,
+    })
+}
+
+/// Whether the bytes before `at` (an address in `code`) are a call instruction, so that `at` is a
+/// return address. Looks for `E8` (call rel32), or `FF` with ModRM reg 2 (call through a register or
+/// memory), whose length (2, 3, 6 or 7 bytes) depends on the ModRM, SIB and displacement bytes.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn is_call_return(code: &[u8], at: usize) -> bool {
+    let byte = |i: Option<usize>| i.and_then(|i| code.get(i)).copied();
+    if byte(at.checked_sub(5)) == Some(0xe8) {
+        return true;
+    }
+    [2usize, 3, 6, 7].iter().any(|&back| {
+        let Some(op) = at.checked_sub(back) else {
+            return false;
+        };
+        byte(Some(op)) == Some(0xff) && byte(Some(op + 1)).is_some_and(|m| (m >> 3) & 7 == 2)
+    })
+}
+
+/// Scans `stack` (raw bytes, 8-byte words, lowest address first) for return addresses into `code`,
+/// which starts at `code_start`. Writes at most `out.len()` of them and returns how many.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn scan_stack(stack: &[u8], code: &[u8], code_start: usize, out: &mut [usize]) -> usize {
+    let mut n = 0;
+    for word in stack.chunks_exact(8) {
+        if n == out.len() {
+            break;
+        }
+        let mut b = [0u8; 8];
+        b.copy_from_slice(word);
+        let Some(ip) = usize::try_from(u64::from_le_bytes(b)).ok() else {
+            continue;
+        };
+        if ip.checked_sub(code_start).is_some_and(|at| is_call_return(code, at)) {
+            out[n] = ip;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Windows x86_64: scans the live stack from `rsp` up, within its committed region and at most
+/// [`STACK_SCAN_BYTES`]. None when that stack is not readable (a guard page) or the code range is unknown.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn scan_live_stack(rsp: usize, out: &mut [usize]) -> Option<usize> {
+    use winapi::um::memoryapi::VirtualQuery;
+    use winapi::um::winnt::{MEMORY_BASIC_INFORMATION, MEM_COMMIT};
+    const PAGE_GUARD: u32 = 0x100;
+    // SAFETY: MEMORY_BASIC_INFORMATION is plain numbers and pointers; all zero is a valid value.
+    let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: VirtualQuery writes one MEMORY_BASIC_INFORMATION into `mbi` and does not read the address.
+    let got = unsafe { VirtualQuery(rsp as *const _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    // Readable protections only: no-access, and guard pages (which would fault), are refused.
+    let readable = matches!(mbi.Protect & 0xff, 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80);
+    if got == 0 || mbi.State != MEM_COMMIT || mbi.Protect & PAGE_GUARD != 0 || !readable {
+        return None;
+    }
+    let end = (mbi.BaseAddress as usize).checked_add(mbi.RegionSize)?;
+    let len = end.checked_sub(rsp)?.min(STACK_SCAN_BYTES);
+    let code_start = CODE_START.load(Relaxed);
+    let code_end = CODE_END.load(Relaxed);
+    if code_start == 0 || code_end <= code_start {
+        return None;
+    }
+    // SAFETY: [rsp, rsp + len) is inside the committed, readable region checked above. It is the faulting
+    // thread's own stack, which nothing else writes while the filter runs.
+    let stack = unsafe { std::slice::from_raw_parts(rsp as *const u8, len) };
+    // SAFETY: [code_start, code_end) is inside the executable's image, which arm read and which stays mapped.
+    let code = unsafe { std::slice::from_raw_parts(code_start as *const u8, code_end - code_start) };
+    Some(scan_stack(stack, code, code_start, out))
+}
+
+/// The stack scan of a report, when the platform can make one; None otherwise.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn stack_scan_at(rsp: Option<usize>, out: &mut [usize; STACK_SCAN_MAX]) -> Option<usize> {
+    scan_live_stack(rsp?, out)
+}
+
+/// No stack scan on this platform.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn stack_scan_at(_rsp: Option<usize>, _out: &mut [usize; STACK_SCAN_MAX]) -> Option<usize> {
+    None
+}
 
 #[cfg(unix)]
 const SIGNALS: [libc::c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
@@ -557,7 +780,7 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut
         // SAFETY: the kernel passes a valid siginfo_t to a SA_SIGINFO handler.
         unsafe { ((*info).si_addr() as usize, (*info).si_code > 0) }
     };
-    report(Kind::Signal(signal_name(sig)), fault);
+    report(Kind::Signal(signal_name(sig)), fault, Detail::default());
     // SAFETY: restores the action saved by `arm`; raising the signal is only for the other cases.
     unsafe {
         if let Some(olds) = (*OLD.0.get()).as_ref() {
@@ -584,16 +807,38 @@ extern "system" fn on_exception(
         let rec = unsafe { (*ep).ExceptionRecord };
         if !rec.is_null() {
             // SAFETY: as above; the record's parameters are read only up to NumberParameters.
-            let (code, fault) = unsafe {
+            let (code, fault, access) = unsafe {
                 let code = (*rec).ExceptionCode;
-                let fault = if code == ACCESS_VIOLATION && (*rec).NumberParameters >= 2 {
-                    (*rec).ExceptionInformation[1]
+                if code == ACCESS_VIOLATION && (*rec).NumberParameters >= 2 {
+                    // Parameter 0 is the kind of access: 0 read, 1 write, 8 execute (data execution prevention).
+                    let access = match (*rec).ExceptionInformation[0] {
+                        0 => Some("read"),
+                        1 => Some("write"),
+                        8 => Some("execute"),
+                        _ => None,
+                    };
+                    (code, (*rec).ExceptionInformation[1], access)
                 } else {
-                    0
-                };
-                (code, fault)
+                    (code, 0, None)
+                }
             };
-            report(Kind::Exception(code), fault);
+            // SAFETY: the record is live; ExceptionAddress is only read as a value.
+            let instruction = unsafe { (*rec).ExceptionAddress } as usize;
+            // The faulting stack pointer, from the context the system saved for the fault.
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: ContextRecord is the faulting thread's context, live during the filter; only Rsp is read.
+            let stack_ptr = unsafe { (*ep).ContextRecord.as_ref() }.map(|c| c.Rsp as usize);
+            #[cfg(not(target_arch = "x86_64"))]
+            let stack_ptr: Option<usize> = None;
+            // SAFETY: a plain system call with no arguments.
+            let thread = unsafe { winapi::um::processthreadsapi::GetCurrentThreadId() };
+            let detail = Detail {
+                access,
+                instruction: Some(instruction),
+                arming_thread: Some(thread == ARM_THREAD.load(SeqCst)),
+                stack_ptr,
+            };
+            report(Kind::Exception(code), fault, detail);
         }
     }
     EXCEPTION_CONTINUE_SEARCH
@@ -617,7 +862,21 @@ mod tests {
 
     /// A report whose Razdor's range ends at `end`.
     fn format_ranged(base: usize, end: usize, frames: &[usize]) -> Vec<u8> {
-        let r = Report { kind: Kind::Signal("SIGSEGV"), fault: 0, base, end, frames, screen: b"", at: 0, hook_entries: 0, hook_message: b"" };
+        let r = Report {
+            kind: Kind::Signal("SIGSEGV"),
+            fault: 0,
+            base,
+            end,
+            frames,
+            screen: b"",
+            at: 0,
+            hook_entries: 0,
+            hook_message: b"",
+            access: None,
+            instruction: None,
+            arming_thread: None,
+            scan: None,
+        };
         let mut out = vec![0u8; REPORT_MAX];
         let n = format_report(&mut out, &r);
         out.truncate(n);
@@ -644,6 +903,10 @@ mod tests {
             at: 1_700_000_000,
             hook_entries,
             hook_message,
+            access: None,
+            instruction: None,
+            arming_thread: None,
+            scan: None,
         });
         assert!(n > 0, "the report fits");
         buf.truncate(n);
@@ -754,8 +1017,175 @@ mod tests {
             at: 0,
             hook_entries: 0,
             hook_message: b"",
+            access: None,
+            instruction: None,
+            arming_thread: None,
+            scan: None,
         });
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_unix_report_keeps_its_text_byte_for_byte() {
+        let frames = [0x5100usize];
+        let bytes = format_hook(Kind::Signal("SIGSEGV"), 0x10, 0x5000, &frames, b"Menu", 1, b"x");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"at":1700000000,"screen":"Menu","panic_text":"native crash: SIGSEGV\nfault address: 0x0000000000000010\nmodule base: 0x0000000000005000\nframes:\n0x0000000000005100 razdor+0x100\npanic hook: entered 1\npanic message: x"}"#
+        );
+    }
+
+    #[test]
+    fn a_windows_report_has_the_access_instruction_thread_and_stack_scan_in_order() {
+        let base = 0x0000_7ff6_0000_0000usize;
+        let end = base + 0x10_0000;
+        let frames = [base + 0x1000];
+        let scan = [base + 0x2468, 0x0000_7ffe_0000_0010];
+        let r = Report {
+            kind: Kind::Exception(0xC000_0005),
+            fault: base + 0x9000,
+            base,
+            end,
+            frames: &frames,
+            screen: b"",
+            at: 0,
+            hook_entries: 0,
+            hook_message: b"",
+            access: Some("execute"),
+            instruction: Some(base + 0x9000),
+            arming_thread: Some(true),
+            scan: Some(&scan),
+        };
+        let mut out = vec![0u8; REPORT_MAX];
+        let n = format_report(&mut out, &r);
+        assert!(n > 0, "the report fits");
+        let text = parse(&out[..n]).panic_text;
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix} in {text}"));
+        let access = at("access: execute");
+        let instruction = at("instruction: 0x00007ff600009000 razdor+0x9000");
+        assert_eq!(at("thread: arming"), instruction + 1);
+        assert!(access < instruction && instruction < at("frames:"), "{text}");
+        let stack = at("stack scan:");
+        assert_eq!(lines[stack + 1], "0x00007ff600002468 razdor+0x2468");
+        assert_eq!(lines[stack + 2], "0x00007ffe00000010 ?+0x7ffe00000010");
+        assert!(stack > at("frames:") && at("panic hook:") > stack, "{text}");
+    }
+
+    #[test]
+    fn a_windows_report_without_the_new_fields_has_no_such_lines() {
+        let text = parse(&format(Kind::Exception(0xC000_0005), 0x10, 0x1000, &[], b"")).panic_text;
+        assert!(!text.contains("access:") && !text.contains("instruction:") && !text.contains("thread:"), "{text}");
+        assert!(!text.contains("stack scan:"), "{text}");
+    }
+
+    #[test]
+    fn a_return_address_is_found_after_a_call_and_nothing_else_is() {
+        // Code: nops, a `call rel32` (E8) ending at index 15, a `call rax` (FF D0) ending at index 22,
+        // a `call [rax+8]` (FF 50 08) ending at 33, and a `jmp rax` (FF E0) ending at 40.
+        let mut code = vec![0x90u8; 64];
+        code[10] = 0xe8;
+        code[20] = 0xff;
+        code[21] = 0xd0;
+        code[30] = 0xff;
+        code[31] = 0x50;
+        code[32] = 0x08;
+        code[38] = 0xff;
+        code[39] = 0xe0;
+        let start = 0x0040_1000usize;
+        let mut stack = Vec::new();
+        for ip in [start + 15, start + 3, start + 22, start + 33, start + 40, 0x7ff0_0000, start + 15] {
+            stack.extend_from_slice(&(ip as u64).to_le_bytes());
+        }
+        let mut out = [0usize; 8];
+        let n = scan_stack(&stack, &code, start, &mut out);
+        assert_eq!(&out[..n], &[start + 15, start + 22, start + 33, start + 15]);
+    }
+
+    #[test]
+    fn the_stack_scan_stops_at_its_limit() {
+        let code = vec![0xe8u8; 1024];
+        let start = 0x2000usize;
+        let mut stack = Vec::new();
+        for _ in 0..100 {
+            stack.extend_from_slice(&((start + 5) as u64).to_le_bytes());
+        }
+        let mut out = [0usize; STACK_SCAN_MAX];
+        assert_eq!(scan_stack(&stack, &code, start, &mut out), STACK_SCAN_MAX);
+    }
+
+    #[test]
+    fn a_pe_header_gives_the_code_and_the_image_size() {
+        // PE32+: "MZ", e_lfanew 0x80, "PE\0\0", a 20-byte file header, then the optional header at 0x98.
+        let mut head = vec![0u8; 0x200];
+        head[0..2].copy_from_slice(b"MZ");
+        head[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        head[0x80..0x84].copy_from_slice(b"PE\0\0");
+        head[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
+        head[0x9c..0xa0].copy_from_slice(&0x3000u32.to_le_bytes());
+        head[0xac..0xb0].copy_from_slice(&0x1000u32.to_le_bytes());
+        head[0xd0..0xd4].copy_from_slice(&0x8000u32.to_le_bytes());
+        assert_eq!(pe_layout(&head), Some(PeLayout { code_rva: 0x1000, code_size: 0x3000, image_size: 0x8000 }));
+        // PE32: the same fields, with the magic 0x10b.
+        head[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        assert!(pe_layout(&head).is_some());
+        // Not a PE image.
+        head[0x80..0x84].copy_from_slice(b"XX\0\0");
+        assert_eq!(pe_layout(&head), None);
+        assert_eq!(pe_layout(b"MZ"), None);
+    }
+
+    /// The child: when `RAZDOR_NATIVE_CHILD` names a file, arm there and jump to data. The parent
+    /// starts this test again as that child (Windows x86_64) and reads the report it wrote.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn a_windows_native_crash_writes_the_report() {
+        /// Data, not code: a jump here is an execute access violation.
+        static DATA: [u8; 16] = [0x90; 16];
+        /// Calls `addr` as a function: the return address is pushed on the stack the fault leaves.
+        #[inline(never)]
+        fn jump_to(addr: usize) {
+            // SAFETY: a deliberate jump to non-executable data, to test the handler; it ends the child.
+            let f = unsafe { std::mem::transmute::<usize, extern "C" fn()>(addr) };
+            f();
+        }
+        if let Some(path) = std::env::var_os("RAZDOR_NATIVE_CHILD") {
+            arm(Path::new(&path));
+            jump_to(std::hint::black_box(DATA.as_ptr() as usize));
+            return;
+        }
+        let dir: PathBuf = std::env::temp_dir().join(format!("razdor-native-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp folder");
+        let file = dir.join("crash-pending.json");
+        let out = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                "telemetry::native::tests::a_windows_native_crash_writes_the_report",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("RAZDOR_NATIVE_CHILD", &file)
+            .output()
+            .expect("the child runs");
+        let child = format!(
+            "{}; stdout: {:?}; stderr: {:?}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "the child died of the exception: {child}");
+        let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("the child wrote no report ({e}); child: {child}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = parse(&bytes);
+        let text = p.panic_text;
+        assert!(text.starts_with("native crash: Windows exception 0xC0000005"), "{text}");
+        assert!(text.contains("\naccess: execute\n"), "{text}");
+        assert!(text.contains("\nthread: arming\n"), "{text}");
+        let fault = text.lines().find_map(|l| l.strip_prefix("fault address: ")).expect("a fault address line");
+        let ip = text.lines().find_map(|l| l.strip_prefix("instruction: ")).expect("an instruction line");
+        assert!(ip.starts_with(fault), "the instruction is the faulting address: {text}");
+        let scan = text.split("\nstack scan:\n").nth(1).expect("a stack scan");
+        assert!(scan.lines().next().is_some_and(|l| l.contains(" razdor+0x")), "a return address: {text}");
     }
 
     /// The child: when `RAZDOR_NATIVE_CHILD` names a file, arm there and fault. The parent
