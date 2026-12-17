@@ -66,6 +66,8 @@ pub struct Report<'a> {
     pub arming_thread: Option<bool>,
     /// Windows: the return addresses found on the stack (None: no scan was made).
     pub scan: Option<&'a [usize]>,
+    /// The running background jobs of each kind (`jobs::running`), in the order of `jobs::Job`.
+    pub jobs: [u32; crate::jobs::COUNT],
 }
 
 /// What the handler learns beyond the signal or exception itself. Unix passes the default (all
@@ -311,6 +313,21 @@ pub fn format_report(out: &mut [u8], r: &Report) -> usize {
         w.str(if arming { "thread: arming" } else { "thread: other" });
         w.nl();
     }
+    // The running jobs, by name, read from the job counters (see `jobs`). Only when one runs.
+    if r.jobs.iter().any(|&n| n > 0) {
+        w.str("jobs: ");
+        let mut first = true;
+        for (job, &n) in crate::jobs::Job::ALL.iter().zip(r.jobs.iter()) {
+            if n > 0 {
+                if !first {
+                    w.str(", ");
+                }
+                w.str(job.name());
+                first = false;
+            }
+        }
+        w.nl();
+    }
     w.str("frames:");
     for &ip in r.frames {
         w.nl();
@@ -368,6 +385,7 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
         *dst = src.load(Relaxed);
     }
     let base = MODULE_BASE.load(Relaxed);
+    let jobs = crate::jobs::running();
     let at = now_unix();
     let hook_entries = HOOK_ENTRIES.load(SeqCst);
     let mut hook_msg = [0u8; HOOK_MSG_MAX];
@@ -397,6 +415,7 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             instruction: detail.instruction,
             arming_thread: detail.arming_thread,
             scan: None,
+            jobs,
         },
     );
     if written > 0 {
@@ -423,6 +442,7 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             instruction: detail.instruction,
             arming_thread: detail.arming_thread,
             scan: scan_len.map(|k| &scan[..k]),
+            jobs,
         },
     );
     if written > 0 {
@@ -876,6 +896,7 @@ mod tests {
             instruction: None,
             arming_thread: None,
             scan: None,
+            jobs: [0; crate::jobs::COUNT],
         };
         let mut out = vec![0u8; REPORT_MAX];
         let n = format_report(&mut out, &r);
@@ -907,6 +928,7 @@ mod tests {
             instruction: None,
             arming_thread: None,
             scan: None,
+            jobs: [0; crate::jobs::COUNT],
         });
         assert!(n > 0, "the report fits");
         buf.truncate(n);
@@ -1021,6 +1043,7 @@ mod tests {
             instruction: None,
             arming_thread: None,
             scan: None,
+            jobs: [0; crate::jobs::COUNT],
         });
         assert_eq!(n, 0);
     }
@@ -1055,6 +1078,7 @@ mod tests {
             instruction: Some(base + 0x9000),
             arming_thread: Some(true),
             scan: Some(&scan),
+            jobs: [0; crate::jobs::COUNT],
         };
         let mut out = vec![0u8; REPORT_MAX];
         let n = format_report(&mut out, &r);
@@ -1229,5 +1253,85 @@ mod tests {
         let p = parse(&bytes);
         assert!(p.panic_text.starts_with("native crash: SIGSEGV"), "{}", p.panic_text);
         assert!(p.panic_text.contains("frames:"));
+    }
+}
+
+#[cfg(test)]
+mod job_and_size_tests {
+    use super::*;
+
+    fn text_of(r: &Report) -> String {
+        let mut out = vec![0u8; REPORT_MAX];
+        let n = format_report(&mut out, r);
+        assert!(n > 0, "the report fits");
+        String::from_utf8(out[..n].to_vec()).unwrap()
+    }
+
+    fn plain<'a>(frames: &'a [usize], jobs: [u32; crate::jobs::COUNT]) -> Report<'a> {
+        Report {
+            kind: Kind::Signal("SIGSEGV"),
+            fault: 0x10,
+            base: 0x5000,
+            end: 0,
+            frames,
+            screen: b"Menu",
+            at: 1_700_000_000,
+            hook_entries: 0,
+            hook_message: b"",
+            access: None,
+            instruction: None,
+            arming_thread: None,
+            scan: None,
+            jobs,
+        }
+    }
+
+    #[test]
+    fn a_report_names_the_running_jobs_on_one_line_before_the_frames() {
+        let frames = [0x5100];
+        let text = text_of(&plain(&frames, [1, 0, 1, 0]));
+        assert!(text.contains(r"\njobs: cloud, music\nframes:"), "{text}");
+    }
+
+    #[test]
+    fn a_report_with_no_running_job_has_no_jobs_line() {
+        let frames = [0x5100];
+        let text = text_of(&plain(&frames, [0; crate::jobs::COUNT]));
+        assert!(!text.contains("jobs:"), "{text}");
+        let all = text_of(&plain(&frames, [1, 1, 1, 1]));
+        assert!(all.contains(r"\njobs: cloud, hub, music, session\n"), "{all}");
+    }
+
+    #[test]
+    fn a_worst_case_report_fits_the_buffer() {
+        // 48 frames and 48 scan entries with the longest labels (16 hex digits each), the longest
+        // screen name and the longest hook message, every character escaped, and all jobs running.
+        let frames: Vec<usize> = (0..FRAMES_MAX).map(|i| usize::MAX - 0x1000 + i).collect();
+        let scan: Vec<usize> = (0..STACK_SCAN_MAX).map(|i| usize::MAX - 0x2000 + i).collect();
+        let screen = [b'"'; SCREEN_MAX];
+        let hook = [b'\\'; HOOK_MSG_MAX];
+        let r = Report {
+            kind: Kind::Exception(0xC000_0005),
+            fault: usize::MAX,
+            base: 1,
+            end: usize::MAX,
+            frames: &frames,
+            screen: &screen,
+            at: u64::MAX,
+            hook_entries: usize::MAX,
+            hook_message: &hook,
+            access: Some("execute"),
+            instruction: Some(usize::MAX),
+            arming_thread: Some(true),
+            scan: Some(&scan),
+            jobs: [1; crate::jobs::COUNT],
+        };
+        let mut out = vec![0u8; REPORT_MAX];
+        let n = format_report(&mut out, &r);
+        assert!(n > 0 && n <= REPORT_MAX, "the worst case is {n} bytes, the buffer is {REPORT_MAX}");
+        let text = String::from_utf8(out[..n].to_vec()).unwrap();
+        assert_eq!(text.matches("razdor+0x").count(), FRAMES_MAX + STACK_SCAN_MAX, "every frame and scan entry is labelled");
+        assert!(text.contains(r"\njobs: cloud, hub, music, session\n"));
+        println!("worst-case report: {n} bytes of {REPORT_MAX}");
     }
 }

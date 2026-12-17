@@ -97,6 +97,21 @@ pub enum Job {
     Download(String),
 }
 
+/// The kind of a request, without its data (a code, a key or a save id): for the job log.
+fn kind_name(job: &Job) -> &'static str {
+    match job {
+        Job::CreateAccount => "CreateAccount",
+        Job::Link => "Link",
+        Job::Redeem(_) => "Redeem",
+        Job::DeleteAccount => "DeleteAccount",
+        Job::Sync => "Sync",
+        Job::Pull => "Pull",
+        Job::Push => "Push",
+        Job::Refresh => "Refresh",
+        Job::Download(_) => "Download",
+    }
+}
+
 /// Where the cloud stands, for the settings row and the load list's notice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -377,6 +392,8 @@ impl Worker {
     }
 
     fn run_job(&mut self, job: &Job) -> Result<(), CloudError> {
+        // The guard names the kind only: a redeem code, a key or a save id never reaches the log.
+        let _guard = crate::jobs::begin(crate::jobs::Job::Cloud, kind_name(job));
         match job {
             Job::CreateAccount => {
                 // Already linked (a retry that runs after the player's own try): no second account.

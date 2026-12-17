@@ -281,6 +281,17 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   A window's `peak_ram_mb` is the process peak so far (`VmHWM` is not reset per window).
 - Native crashes (Unix signals, Windows exceptions) are written by `telemetry::native` into the same
   pending file and sent the same way (see `docs/specs/native-crash-reports-2026-11-28.md`).
+- Jobs: `src/jobs.rs` counts the background jobs that run: `cloud` (the cloud worker's requests, named
+  by kind only: `cloud Push`, never a code, key or save id), `hub` (the hub catalog fetch and its
+  retries), `music` (a track read on the `music-load` thread, named by the track) and `session` (the
+  session writer's flush). A start and an end line go to the log, e.g. `job: cloud Push: start` and
+  `job: cloud Push: end, 120 ms`; `session` logs nothing (it runs every 30 s). A native crash report
+  lists the running jobs in a `jobs: cloud, music` line before `frames:` (only when one runs).
+- `RAZDOR_HEAP_CHECK=1` (read once; off by default; Windows only): each job's end checks the process
+  heap with `HeapValidate`. A broken heap is logged as `heap check: broken after job <name>`, and the
+  process then ends with a deliberate access violation, so the native crash handler writes its report
+  with the jobs and the stack. Elsewhere it does nothing. Use it when hunting heap corruption; it
+  costs a heap walk per job end.
 - Android exit reasons (a crash, ANR, low memory in the foreground, ...) are read by
   `telemetry::android_exit` (Android 11+) from the system's exit history and written into the same
   pending file; the newest timestamp seen is kept in `android-exit-seen`.

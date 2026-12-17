@@ -80,6 +80,38 @@ New module `src/telemetry/native.rs`, armed by `telemetry::start` once the hub's
   `panic message: …`. `entered 0` on an abort means another hook ran. miniquad's own Android hook
   (logcat only) is off (`Platform::android_panic_hook = false`, `main::conf`).
 
+## Part A2: the Windows report lines
+
+A Windows exception report keeps the lines of Part A and adds, after `module base:`, up to four lines.
+Each one is left out when it is not known, so an older report reads the same.
+
+- `access: read`, `access: write` or `access: execute`: from the access violation's
+  `ExceptionInformation[0]` (0, 1 or 8). Other exceptions have no such line.
+- `instruction: 0x…`: the address of the faulting instruction (`ExceptionAddress`), labelled
+  `razdor+0x…` when it is in Razdor's image, else `?+0x…` with its absolute address.
+- `thread: arming` or `thread: other`: whether the faulting thread is the one that armed the handler
+  (the game's main thread). A crash on another thread is often a worker's, not the main loop's.
+- `frames:` as in Part A, then `stack scan:`: the return addresses found on the stack, for when the
+  unwinder gives few frames. The scan reads the live stack from the faulting stack pointer up, within
+  the committed, readable part of the stack and at most 64 KiB, and keeps the first 48 words that
+  point into Razdor's code and follow a call instruction (`E8` call rel32, or `FF` with ModRM reg 2).
+  Razdor's code range comes from the PE header of its image (`SizeOfCode` at `BaseOfCode`, the
+  image's `SizeOfImage` for its end). The scan is a guess: a stale return address can match. The
+  stack scan is made only for the complete report; the first, frameless write has no scan.
+
+The line order is: `native crash`, `fault address`, `module base`, `access`, `instruction`,
+`thread`, `jobs`, `frames:`, `stack scan:`, `panic hook`.
+
+## Part A3: the running jobs
+
+`jobs: cloud, music` is written before `frames:` when a background job runs at the crash (see
+`docs/flows/telemetry-and-cloud.md`, Jobs). The names come from the job counters in `src/jobs.rs`,
+read with atomic loads only, so the handler stays async-signal-safe. The line is left out when no
+job runs; the Unix report text does not change in that case.
+
+A report with every field filled, 48 frames, 48 scan entries, the longest screen name and hook
+message, and all jobs running is tested to fit the 8192-byte buffer (`a_worst_case_report_fits_the_buffer`).
+
 ## Part B: Android exit reasons
 
 New `src/telemetry/android_exit.rs` (`#[cfg(target_os = "android")]`), called in

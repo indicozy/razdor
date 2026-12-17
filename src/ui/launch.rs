@@ -94,11 +94,13 @@ fn local() -> Option<std::path::PathBuf> {
 }
 
 fn fetch_catalog() -> Result<Catalog, String> {
+    let _job = razdor::jobs::begin(razdor::jobs::Job::Hub, "catalog");
     let local = local().ok_or("no folder for the hub")?;
     Hub { source: Source::from_env(), local }.fetch_catalog()
 }
 
 fn fetch() -> Result<Catalog, String> {
+    let _job = razdor::jobs::begin(razdor::jobs::Job::Hub, "catalog");
     let local = local().ok_or("no folder for the hub")?;
     // The zips older installs kept for their mods are not kept any more (backlog 1609 part 2, step 3).
     hub::drop_all_kept_archives(&local);

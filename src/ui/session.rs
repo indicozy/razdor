@@ -92,6 +92,7 @@ fn writer() -> &'static Sender<Job> {
 /// The cloud push is not here: the periodic write calls this too (`Job::Write`); the leave paths
 /// push on their own (`cloud_store::push_when_left`).
 pub fn flush_now() {
+    let _job = razdor::jobs::begin(razdor::jobs::Job::Session, "");
     let _guard = lock(&WRITE_LOCK);
     let Some(snapshot) = lock(&LATEST).clone() else { return };
     if *lock(&WRITTEN) == Some(snapshot.hash) {

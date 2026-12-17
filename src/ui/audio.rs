@@ -1166,6 +1166,8 @@ impl Backend {
         let (tx, rx) = mpsc::channel();
         let (dir, raw_rate, job_file) = (self.dir.clone(), self.raw_rate, file.clone());
         let job = move || {
+            // The guard names the track (a file name, no secret) for the job log.
+            let _job = razdor::jobs::begin(razdor::jobs::Job::Music, track);
             let (read, holiday) = read_track_pcm(&dir, &job_file, raw_rate, holiday_path.as_deref());
             // The receiver is gone when the load was dropped: nothing to do then.
             // The decode runs here too: the UI thread only makes the sound (`land`).

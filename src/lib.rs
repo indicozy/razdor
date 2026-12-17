@@ -1,5 +1,6 @@
 pub mod av;
 pub mod diag;
+pub mod jobs;
 pub mod frame_probe;
 pub mod lab;
 pub mod mem_probe;
