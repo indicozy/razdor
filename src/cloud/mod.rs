@@ -23,7 +23,7 @@ pub mod select;
 pub mod sync;
 #[cfg(test)]
 mod testing;
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod e2e;
 
 pub use api::CloudError;

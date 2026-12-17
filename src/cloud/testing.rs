@@ -1,5 +1,8 @@
 //! A device for the tests: its saves and documents in memory (the game's own store is the UI
 //! phase's [`Local`]).
+// Some helpers are used only by the end-to-end test, which is not built for Windows (see
+// `cloud/mod.rs`), so on Windows they are unused.
+#![cfg_attr(windows, allow(dead_code))]
 
 use std::collections::BTreeMap;
 

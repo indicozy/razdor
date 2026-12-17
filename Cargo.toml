@@ -69,8 +69,6 @@ zstd = "0.13"
 getrandom = "0.3"
 
 [dev-dependencies]
-# The cloud's end-to-end test (`src/cloud/e2e.rs`) runs the API server in-process on a local port.
-razdor-server = { path = "server" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time"] }
 # The tests of `dt::unpack` write a 7z archive; the game itself only reads them.
@@ -87,6 +85,11 @@ rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] 
 # default output device. Not on web (no quad-snd there).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 quad-snd = { version = "0.2.8", optional = true }
+
+# The cloud's end-to-end test (`src/cloud/e2e.rs`) runs the API server in-process on a local port.
+# The server is unix-only code (`std::os::unix`, `libc::statvfs`), so it is not built for Windows.
+[target.'cfg(not(windows))'.dev-dependencies]
+razdor-server = { path = "server" }
 
 # Windows: winapi is quad-snd's too, with the MMDevice calls that read the default output.
 [target.'cfg(windows)'.dependencies]
