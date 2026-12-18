@@ -500,6 +500,36 @@ def chain_position(links, chapter):
     return len(links)
 
 
+def key_title(title):
+    """The title a scenario is matched by: its clean title with the spaces and the case ignored ("" for no title)."""
+    return " ".join(clean_title(title).split()).casefold()
+
+
+def stray_copies(entry_files, links, titles):
+    """The stray copies of an entry's chapters: a chapter whose next-map name does not resolve (links[name] is None
+    while its ref is not empty), that no chapter names, and that has a twin (another file of the same title, see
+    scenario_key) whose link resolves or is the campaign's end (empty ref). `entry_files` is a list of (name, ref)
+    in order; `links` maps each name to the chapter it names (None when unresolved or empty); `titles` maps each
+    name to its map title. Returns the set of stray names."""
+    refs = dict(entry_files)
+    named = {target for target in links.values() if target}
+
+    strays = set()
+    for name, ref in entry_files:
+        if not ref.strip() or links.get(name) is not None or name in named:
+            continue
+        title = key_title(titles.get(name, ""))
+        if not title:
+            continue
+        for other, _ in entry_files:
+            if other == name or key_title(titles.get(other, "")) != title:
+                continue
+            if links.get(other) is not None or not refs[other].strip():
+                strays.add(name)
+                break
+    return strays
+
+
 def scenario_key(file):
     """The scenario a map file is: its title with the case, the spaces and the emoji ignored. A file with no title
     is a scenario of its own."""
@@ -1521,14 +1551,18 @@ class Pack:
         """Every campaign's next-map links must resolve to another chapter of the same campaign, by the game's own
         rule (game_ref_key and game_name_key; quotes are not stripped, as in the game). A link that does not resolve
         is allowed only where the fixes mark the campaign `break`: the campaign then ends at that chapter (status
-        partial). Its chapters all stay in the entry."""
+        partial). Its chapters all stay in the entry, except a stray copy (see stray_copies): an older copy of a chapter
+        with a broken next-map name, dropped from the entry, which the chain does not need."""
         for e in self.entries:
             if e["kind"] != "campaign":
                 continue
             chapters = {game_name_key(f["name"]): f["name"] for f in e["files"]}
-            links, broken = {}, []
+            links, broken, entry_files, titles = {}, [], [], {}
             for f in e["files"]:
-                ref = dtm_next_map(os.path.join(self.out, f["path"])) or ""
+                path = os.path.join(self.out, f["path"])
+                ref = dtm_next_map(path) or ""
+                entry_files.append((f["name"], ref))
+                titles[f["name"]] = dtm_title(path)
                 if not ref.strip():
                     links[f["name"]] = None
                     continue
@@ -1536,6 +1570,18 @@ class Pack:
                 links[f["name"]] = target
                 if target is None:
                     broken.append((f["name"], ref.strip()))
+            strays = stray_copies(entry_files, links, titles)
+            if strays:
+                refs = dict(entry_files)
+                for name in (f["name"] for f in e["files"] if f["name"] in strays):
+                    # the twin the stray was matched with: a same-title chapter that resolves or ends the campaign
+                    other = next(o for o, _ in entry_files if o not in strays and o != name
+                                 and key_title(titles[o]) == key_title(titles[name])
+                                 and (links.get(o) is not None or not refs[o].strip()))
+                    self.chain_log.append(f"{e['id']}: dropped `{name}`: an older copy of `{other}` whose next map is not found")
+                e["files"] = [f for f in e["files"] if f["name"] not in strays]
+                links = {n: t for n, t in links.items() if n not in strays}
+                broken = [b for b in broken if b[0] not in strays]
             if not broken:
                 continue
             tid = e["id"].split("-", 1)[1]
