@@ -491,15 +491,6 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
   and gold labels already sit side by side. Packing the units and items rows beside each other
   was not done: the original stacks them (0x4a8ae8), and the scroll covers any count.
 
-- **A campaign's next-map name in quotes** (2026-10-31, the community catalog). Two community
-  campaigns («Dark Hike», «Время смуты») store their next map with literal quote characters
-  (`"Озеро Эленьер.final.DTm"`). Razdor matches the name as written (`next_campaign_map` in
-  `src/ui/screens.rs`: trimmed, case-insensitive, `.DTm` optional), so the campaign stops after
-  that chapter; the Hub catalog marks both partial. Unknown: whether the original strips the
-  quotes when it opens the next map. Settled by the original's next-map open path in Ghidra
-  (the `parity-check` skill); if it strips them, Razdor does too and the two campaigns become full.
-  (2026-11-05) The Hristos guide says a misspelt next-map name ends the campaign, which matches the
-  exact-name reading; it does not mention quotes; see editor-guide.md §2.
 - **Wide-row cells the battle screen does not show** (2026-10-30, a player's report: the witch
   stepped into a hidden reserve cell drawn over the woman standing there). The original opens the
   wide row's blocked cells on the player's battle grid (0x4d2233), so its rules allow a step into
@@ -993,6 +984,14 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
   `--keep`, profile the per-frame additions if the cost persists, run db-zoomout repeatedly to catch the panic.
 
 ## Settled
+
+- **A campaign's next-map name in quotes** (2026-10-31; settled 2026-12-19). The original does not strip quotes:
+  it opens `Maps_Rus\` + the name as written and checks it with FileExists (0x4ab1ec tail, 0x4b5b64; from the RE
+  notes, Ghidra not re-checked), and a `"` in a Windows path never exists, so the campaign ends there, as in Razdor.
+  The two "partial" campaigns («Темный поход», «Время смуты») were never broken: the quoted names sit only in stray
+  older copies of a chapter («Meaning-Dark Hike1…», «Восточная провинция.DTm»); their current chains resolve to the
+  end. The catalog builder now drops such stray copies (`stray_copies` in `tools/community-pack/build.py`), and
+  catalog-2026-12-19 lists both campaigns as full.
 
 - **Imported maps: object order** (2026-11-30). Settled by design: `pack::compile` keeps the `[[object]]` file order for a
   package with `imported_from` (the importer writes scenario order), so a converted map lists its objects exactly as the
