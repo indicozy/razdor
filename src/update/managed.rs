@@ -1,4 +1,4 @@
-//! Installs that another launcher manages: an itch app, Steam, Flatpak, Snap, or any packager
+//! Installs that another launcher manages: an itch app, Steam, Flatpak, Snap, winget, or any packager
 //! that drops a `razdor-managed` file next to the program. Such an install checks nothing: the
 //! launcher updates it, and a second update would fight it.
 //!
@@ -22,6 +22,7 @@ struct Check {
 const CHECKS: &[Check] = &[
     Check { name: "marker", matches: marker },
     Check { name: "itch", matches: itch },
+    Check { name: "winget", matches: winget },
     Check { name: "steam", matches: steam },
     Check { name: "flatpak", matches: flatpak },
     Check { name: "snap", matches: snap },
@@ -52,6 +53,15 @@ fn marker(program: &Path, _env: &Env) -> bool {
 /// (VERIFY), so this may need another folder name.
 fn itch(program: &Path, _env: &Env) -> bool {
     program.ancestors().skip(1).take(2).any(|folder| folder.join(".itch").is_dir())
+}
+
+/// A winget install: the program under `Microsoft\WinGet\Packages` (the portable install's folder) or
+/// under `Microsoft\WinGet\Links` (the symlink folder `current_exe` may return). The folder names
+/// are matched whole and without case, with `/` and `\` alike, so a folder only named `WinGet` does not count.
+fn winget(program: &Path, _env: &Env) -> bool {
+    let path = program.to_string_lossy().to_lowercase().replace('/', "\\");
+    let framed = format!("\\{path}\\");
+    framed.contains("\\microsoft\\winget\\packages\\") || framed.contains("\\microsoft\\winget\\links\\")
 }
 
 /// `steam_appid.txt` next to the program, or Steam's `SteamAppId` variable with the program
@@ -176,6 +186,42 @@ mod tests {
         let home = Path::new("/home/player/Razdor");
         assert_eq!(managed_by_in(home, &vars(&[("SNAP", "/snap/razdor/current")])), None);
         assert_eq!(managed_by_in(home, &vars(&[("SNAP", "")])), None, "an empty mount matches nothing");
+    }
+
+    #[test]
+    fn a_winget_packages_folder_manages_the_program() {
+        let windows = Path::new("C:\\Users\\player\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Razdor.Razdor_Microsoft.Winget.Source_8wekyb3d8bbwe\\Razdor.exe");
+        let slashes = Path::new("C:/Users/player/AppData/Local/Microsoft/WinGet/Packages/Razdor.Razdor_Microsoft.Winget.Source_8wekyb3d8bbwe/Razdor.exe");
+        assert_eq!(managed_by_in(windows, &vars(&[])), Some("winget"));
+        assert_eq!(managed_by_in(slashes, &vars(&[])), Some("winget"));
+    }
+
+    #[test]
+    fn a_winget_links_folder_manages_the_program() {
+        let windows = Path::new("C:\\Users\\player\\AppData\\Local\\Microsoft\\WinGet\\Links\\Razdor.exe");
+        let slashes = Path::new("C:/Users/player/AppData/Local/Microsoft/WinGet/Links/Razdor.exe");
+        assert_eq!(managed_by_in(windows, &vars(&[])), Some("winget"));
+        assert_eq!(managed_by_in(slashes, &vars(&[])), Some("winget"));
+    }
+
+    #[test]
+    fn winget_folder_names_match_without_case() {
+        let lower = Path::new("c:\\users\\player\\appdata\\local\\microsoft\\winget\\packages\\razdor\\Razdor.exe");
+        assert_eq!(managed_by_in(lower, &vars(&[])), Some("winget"));
+    }
+
+    #[test]
+    fn a_plain_install_is_not_winget() {
+        let plain = Path::new("C:\\Games\\Razdor\\Razdor.exe");
+        assert_eq!(managed_by_in(plain, &vars(&[])), None);
+    }
+
+    #[test]
+    fn a_folder_only_named_winget_is_not_winget() {
+        let named = Path::new("C:\\WinGet\\Razdor.exe");
+        assert_eq!(managed_by_in(named, &vars(&[])), None);
+        let slashes = Path::new("C:/WinGet/Razdor.exe");
+        assert_eq!(managed_by_in(slashes, &vars(&[])), None);
     }
 
     #[test]
