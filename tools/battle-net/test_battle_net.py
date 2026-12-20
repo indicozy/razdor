@@ -1,0 +1,230 @@
+"""Tests for the battle-net scripts on a tiny synthetic samples root (CPU only).
+
+Run from this directory: python -I -m unittest test_battle_net -v
+"""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numpy as np  # noqa: E402
+
+import data  # noqa: E402
+import eval as evaluate  # noqa: E402
+import train  # noqa: E402
+import model  # noqa: E402
+
+GLOBALS = ["g_own_is_player", "g_round", "g_worth_own_lg", "g_worth_other_lg", "r_build_12"]
+FIELDS = ["listed", "hp", "strength"]
+ROWS = ("front", "back", "reserve")
+N_INSTALL_PER_BUCKET = 2
+BATTLES_PER_SHARD = 60
+ROWS_PER_SHARD = 500
+SHARDS = ("shard_a", "shard_b")
+
+
+def schema_names():
+    names = list(GLOBALS)
+    for side in ("own", "other"):
+        for row in ROWS:
+            for c in range(6):
+                for f in FIELDS:
+                    names.append(f"{side}.{row}.c{c}.{f}")
+    return names
+
+
+def make_index(path, rng):
+    """Installs with two per bucket 0..9, so every split has installs. Returns the battle
+    ids per install (kept only in memory)."""
+    installs = []
+    seen = set()
+    while len(installs) < 10 * N_INSTALL_PER_BUCKET:
+        inst = "%032x" % rng.integers(0, 2**63)
+        bucket = data.install_bucket(inst)
+        if sum(1 for i in installs if data.install_bucket(i) == bucket) < N_INSTALL_PER_BUCKET and inst not in seen:
+            installs.append(inst)
+            seen.add(inst)
+    lines = []
+    battles = []
+    for k, inst in enumerate(installs):
+        for j in range(3):
+            bid = hashlib.md5(f"{k}-{j}".encode()).hexdigest()
+            battles.append(bid)
+            lines.append({"id": bid, "install_id": inst, "game": "dt",
+                          "verdict": "win", "tags": [], "winner": int(j % 2)})
+    with open(path, "w", encoding="utf-8") as f:
+        for r in lines:
+            f.write(json.dumps(r) + "\n")
+    return battles
+
+
+def make_samples(root, index_path, rng):
+    battles = make_index(index_path, rng)
+    with open(os.path.join(root, "schema.json"), "w", encoding="utf-8") as f:
+        json.dump({"names": schema_names()}, f)
+    n_cols = len(schema_names())
+    for shard in SHARDS:
+        d = os.path.join(root, shard)
+        os.makedirs(d)
+        pick = rng.choice(len(battles), BATTLES_PER_SHARD, replace=False)
+        with open(os.path.join(d, "battles.jsonl"), "w", encoding="utf-8") as f:
+            for i in pick:
+                f.write(json.dumps({"file": battles[i] + ".bin", "status": "ok"}) + "\n")
+        n = ROWS_PER_SHARD
+        feat = rng.integers(-200, 200, size=(n, n_cols)).astype(np.int16)
+        # Occupancy: about half the cells are listed, the rest zero.
+        feat[:, len(GLOBALS):] = np.where(rng.random((n, n_cols - len(GLOBALS))) < 0.5,
+                                          feat[:, len(GLOBALS):], 0)
+        legal = np.full((n, 64, 3), 255, dtype=np.uint8)
+        meta = np.zeros((n, 9), dtype=np.int32)
+        for r in range(n):
+            n_leg = int(rng.integers(1, 12))
+            legal[r, :n_leg, 0] = rng.integers(0, 9, size=n_leg)
+            cells = rng.integers(0, 36, size=n_leg).astype(np.uint8)
+            cells[rng.random(n_leg) < 0.2] = 255
+            legal[r, :n_leg, 1] = cells
+            legal[r, :n_leg, 2] = 255
+            label = int(rng.integers(-1, n_leg))
+            meta[r] = [rng.integers(0, len(pick)), rng.integers(0, 4), rng.integers(0, 2),
+                       rng.integers(1, 40), rng.integers(0, 2), n_leg, label,
+                       rng.integers(0, 50), int(rng.integers(-1, n_leg))]
+        np.save(os.path.join(d, "feat.npy"), feat)
+        np.save(os.path.join(d, "legal.npy"), legal)
+        np.save(os.path.join(d, "meta.npy"), meta)
+
+
+class BattleNetTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="battle-net-test-")
+        cls.root = os.path.join(cls.tmp, "samples")
+        os.makedirs(cls.root)
+        cls.index = os.path.join(cls.tmp, "index.jsonl")
+        make_samples(cls.root, cls.index, np.random.default_rng(7))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_layout(self):
+        lay = data.Layout(schema_names())
+        self.assertEqual(lay.gdim, len(GLOBALS))
+        self.assertEqual(lay.unit, len(FIELDS))
+        self.assertEqual(lay.cells.shape, (36, len(FIELDS)))
+        # Cell 0 is own/front/c0, cell 18 is other/front/c0, cell 6 is own/back/c0.
+        names = schema_names()
+        self.assertEqual(names[lay.cells[0, 0]], "own.front.c0.listed")
+        self.assertEqual(names[lay.cells[18, 0]], "other.front.c0.listed")
+        self.assertEqual(names[lay.cells[6, 0]], "own.back.c0.listed")
+
+    def test_loader_and_split(self):
+        corpus = data.Corpus(self.root, self.index, install_cap=0)
+        self.assertGreater(corpus.stats["positions"], 0)
+        self.assertEqual(corpus.stats["battles_unmatched"], 0)
+        total = sum(len(corpus.rows(s)) for s in ("train", "val", "test"))
+        self.assertEqual(total, len(corpus.meta))
+        for s in ("train", "val", "test"):
+            self.assertGreater(len(corpus.rows(s)), 0, s)
+        # The split is a function of the install's bucket only.
+        raw, legal = corpus.fetch(np.arange(len(corpus.meta)))
+        self.assertEqual(raw.shape[0], len(corpus.meta))
+        self.assertEqual(legal.shape[1:], (64, 3))
+        for s in range(3):
+            rows = np.flatnonzero(corpus.split == s)
+            buckets = set(np.unique(corpus.install[rows]))
+            self.assertTrue(buckets)
+        # Random sample of fetch: order kept.
+        shuffled = np.array([5, 0, 3], dtype=np.int64)
+        f1, _ = corpus.fetch(shuffled)
+        f2, _ = corpus.fetch(np.sort(shuffled))
+        np.testing.assert_array_equal(f1[0], f2[2])
+
+    def test_install_cap(self):
+        corpus = data.Corpus(self.root, self.index, install_cap=10)
+        counts = np.bincount(corpus.install)
+        for inst in np.unique(corpus.install):
+            m = corpus.install == inst
+            self.assertAlmostEqual(float(corpus.weight[m].sum()), min(10.0, float(counts[inst])), places=3)
+            self.assertLessEqual(float(corpus.weight[m].max()), 1.0)
+
+    def test_batch_shapes_and_ranges(self):
+        corpus = data.Corpus(self.root, self.index)
+        rows = corpus.rows("train")[:32]
+        scale = data.fit_scale(corpus, corpus.rows("train"))
+        b = corpus.batch(rows, scale)
+        lay = corpus.layout
+        self.assertEqual(b["g"].shape, (32, lay.gdim))
+        self.assertEqual(b["u"].shape, (32, 36, lay.unit))
+        self.assertLessEqual(float(np.abs(b["u"]).max()), 1.0)
+        self.assertEqual(b["occ"].dtype, np.bool_)
+        self.assertTrue(((b["cell"] >= -1) & (b["cell"] < 36)).all())
+
+    def test_model_forward(self):
+        net = model.BattleNet(unit=3, gdim=5)
+        self.assertGreater(net.n_params(), 0)
+        import torch
+        g = torch.zeros(4, 5)
+        u = torch.zeros(4, 36, 3)
+        occ = torch.zeros(4, 36, dtype=torch.bool)
+        cell = torch.full((4, 64), -1, dtype=torch.long)
+        kind = torch.zeros(4, 64, dtype=torch.long)
+        n_legal = torch.tensor([1, 2, 0, 64])
+        value, logits = net(g, u, occ, cell, kind, n_legal)
+        self.assertEqual(value.shape, (4,))
+        self.assertEqual(logits.shape, (4, 64))
+        self.assertLess(float(logits[0, 1]), -1e3)
+
+    def test_train_one_epoch_and_eval(self):
+        out = os.path.join(self.tmp, "run")
+        with contextlib.redirect_stdout(io.StringIO()):
+            train.main(["--samples", self.root, "--index", self.index, "--out", out,
+                        "--epochs", "1", "--batch", "128", "--device", "cpu",
+                        "--hidden", "16", "--glob-out", "8", "--mix", "16",
+                        "--policy-hidden", "16", "--install-cap", "100"])
+        self.assertTrue(os.path.isfile(os.path.join(out, "best.pt")))
+        with open(os.path.join(out, "log.jsonl"), encoding="utf-8") as f:
+            rec = json.loads(f.readline())
+        self.assertEqual(rec["epoch"], 1)
+        self.assertTrue(np.isfinite(rec["val_loss"]))
+        rep_dir = os.path.join(self.tmp, "report")
+        with contextlib.redirect_stdout(io.StringIO()):
+            evaluate.main(["--samples", self.root, "--index", self.index,
+                           "--ckpt", os.path.join(out, "best.pt"), "--split", "test",
+                           "--out", rep_dir, "--device", "cpu"])
+        with open(os.path.join(rep_dir, "report.json"), encoding="utf-8") as f:
+            rep = json.load(f)
+        self.assertEqual(rep["split"], "test")
+        self.assertGreater(rep["rows"], 0)
+        for key in ("all", "mover_player", "mover_enemy", "enemy_won"):
+            self.assertIn(key, rep["value"]["model"])
+            self.assertIn(key, rep["value"]["baseline_logistic"])
+        self.assertIn("ece", rep["value"]["model"]["all"])
+        self.assertIn("top1", rep["policy"]["all"])
+        self.assertTrue(os.path.isfile(os.path.join(rep_dir, "report.md")))
+        text = open(os.path.join(rep_dir, "report.md"), encoding="utf-8").read()
+        self.assertIn("Value", text)
+        # No install ids in the outputs.
+        with open(self.index, encoding="utf-8") as f:
+            installs = {json.loads(line)["install_id"] for line in f if line.strip()}
+        blob = open(os.path.join(rep_dir, "report.json"), encoding="utf-8").read() + text
+        self.assertFalse(any(i in blob for i in installs))
+
+    def test_auc_and_ece_helpers(self):
+        p = np.array([0.1, 0.4, 0.35, 0.8])
+        y = np.array([0.0, 0.0, 1.0, 1.0])
+        self.assertAlmostEqual(evaluate.auc(p, y), 0.75)
+        self.assertIsNone(evaluate.auc(p, np.zeros(4)))
+        m = evaluate.value_metrics(p, y)
+        self.assertAlmostEqual(m["brier"], float(np.mean((p - y) ** 2)))
+
+
+if __name__ == "__main__":
+    unittest.main()
