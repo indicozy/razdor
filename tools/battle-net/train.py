@@ -95,7 +95,7 @@ def validate(net, corpus, rows, scale, class_w, device, batch):
     with torch.no_grad():
         for chunk in data.iterate(rows, batch):
             b = to_device(corpus.batch(chunk, scale), device)
-            value, logits = net(b["g"], b["u"], b["occ"], b["cell"], b["kind"], b["n_legal"])
+            value, logits = net(b["g"], b["u"], b["occ"], b["cell"], b["kind"], b["n_legal"], b["active"])
             wv = class_w[b["side"], b["outcome"].long()]
             bce = F.binary_cross_entropy_with_logits(value, b["outcome"], reduction="none")
             sv += float((wv * bce).sum())
@@ -165,11 +165,11 @@ def main(argv=None):
     with open(log_path, "w", encoding="utf-8") as log:
         for epoch in range(1, args.epochs + 1):
             t0 = time.time()
-            total, steps = 0.0, 0
+            total, steps, seen = 0.0, 0, 0
             for chunk in data.iterate(train_rows, args.batch, rng):
                 b = to_device(corpus.batch(chunk, scale), device)
                 with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-                    value, logits = net(b["g"], b["u"], b["occ"], b["cell"], b["kind"], b["n_legal"])
+                    value, logits = net(b["g"], b["u"], b["occ"], b["cell"], b["kind"], b["n_legal"], b["active"])
                 v_loss, p_loss = losses(value, logits, b, class_w, args.ai_weight, args.winner_boost)
                 loss = v_loss + args.policy_weight * p_loss
                 opt.zero_grad(set_to_none=True)
@@ -178,8 +178,11 @@ def main(argv=None):
                 scaler.update()
                 total += float(loss.detach())
                 steps += 1
+                seen += len(chunk)
+            train_s = time.time() - t0
             val = validate(net, corpus, val_rows, scale, class_w, device, args.batch)
             rec = {"epoch": epoch, "train_loss": total / max(steps, 1), **val,
+                   "train_rows": seen, "train_rows_per_s": round(seen / max(train_s, 1e-9), 1),
                    "seconds": round(time.time() - t0, 1)}
             log.write(json.dumps(rec) + "\n")
             log.flush()

@@ -19,11 +19,12 @@ import numpy as np  # noqa: E402
 
 import data  # noqa: E402
 import eval as evaluate  # noqa: E402
+import gate  # noqa: E402
 import train  # noqa: E402
 import model  # noqa: E402
 
 GLOBALS = ["g_own_is_player", "g_round", "g_worth_own_lg", "g_worth_other_lg", "r_build_12"]
-FIELDS = ["listed", "hp", "strength"]
+FIELDS = ["listed", "hp", "strength", "active"]
 ROWS = ("front", "back", "reserve")
 N_INSTALL_PER_BUCKET = 2
 BATTLES_PER_SHARD = 60
@@ -39,6 +40,15 @@ def schema_names():
                 for f in FIELDS:
                     names.append(f"{side}.{row}.c{c}.{f}")
     return names
+
+
+def own_active_cols(names):
+    """Column index of the `active` field of each own-block cell 0..17."""
+    out = []
+    for row in ROWS:
+        for c in range(6):
+            out.append(names.index(f"own.{row}.c{c}.active"))
+    return np.array(out)
 
 
 def make_index(path, rng):
@@ -68,9 +78,11 @@ def make_index(path, rng):
 
 def make_samples(root, index_path, rng):
     battles = make_index(index_path, rng)
+    names = schema_names()
     with open(os.path.join(root, "schema.json"), "w", encoding="utf-8") as f:
-        json.dump({"names": schema_names()}, f)
-    n_cols = len(schema_names())
+        json.dump({"feat": names}, f)
+    n_cols = len(names)
+    act_cols = own_active_cols(names)
     for shard in SHARDS:
         d = os.path.join(root, shard)
         os.makedirs(d)
@@ -83,6 +95,10 @@ def make_samples(root, index_path, rng):
         # Occupancy: about half the cells are listed, the rest zero.
         feat[:, len(GLOBALS):] = np.where(rng.random((n, n_cols - len(GLOBALS))) < 0.5,
                                           feat[:, len(GLOBALS):], 0)
+        # The active column is 0 everywhere except one own cell per row, the acting unit.
+        feat[:, act_cols] = 0
+        acting = rng.integers(0, 18, size=n)
+        feat[np.arange(n), act_cols[acting]] = 1
         legal = np.full((n, 64, 3), 255, dtype=np.uint8)
         meta = np.zeros((n, 9), dtype=np.int32)
         for r in range(n):
@@ -119,6 +135,8 @@ class BattleNetTest(unittest.TestCase):
         self.assertEqual(lay.gdim, len(GLOBALS))
         self.assertEqual(lay.unit, len(FIELDS))
         self.assertEqual(lay.cells.shape, (36, len(FIELDS)))
+        self.assertEqual(FIELDS[lay.active], "active")
+        self.assertEqual(FIELDS[lay.occ], "listed")
         # Cell 0 is own/front/c0, cell 18 is other/front/c0, cell 6 is own/back/c0.
         names = schema_names()
         self.assertEqual(names[lay.cells[0, 0]], "own.front.c0.listed")
@@ -166,6 +184,9 @@ class BattleNetTest(unittest.TestCase):
         self.assertLessEqual(float(np.abs(b["u"]).max()), 1.0)
         self.assertEqual(b["occ"].dtype, np.bool_)
         self.assertTrue(((b["cell"] >= -1) & (b["cell"] < 36)).all())
+        # Synthetic rows always have exactly one active own cell.
+        self.assertEqual(b["active"].shape, (32,))
+        self.assertTrue(((b["active"] >= 0) & (b["active"] < 18)).all())
 
     def test_model_forward(self):
         net = model.BattleNet(unit=3, gdim=5)
@@ -177,10 +198,11 @@ class BattleNetTest(unittest.TestCase):
         cell = torch.full((4, 64), -1, dtype=torch.long)
         kind = torch.zeros(4, 64, dtype=torch.long)
         n_legal = torch.tensor([1, 2, 0, 64])
-        value, logits = net(g, u, occ, cell, kind, n_legal)
+        active = torch.tensor([0, 5, -1, 17])
+        value, logits = net(g, u, occ, cell, kind, n_legal, active)
         self.assertEqual(value.shape, (4,))
         self.assertEqual(logits.shape, (4, 64))
-        self.assertLess(float(logits[0, 1]), -1e3)
+        self.assertLess(float(logits[0, 1].detach()), -1e3)
 
     def test_train_one_epoch_and_eval(self):
         out = os.path.join(self.tmp, "run")
@@ -209,13 +231,64 @@ class BattleNetTest(unittest.TestCase):
         self.assertIn("ece", rep["value"]["model"]["all"])
         self.assertIn("top1", rep["policy"]["all"])
         self.assertTrue(os.path.isfile(os.path.join(rep_dir, "report.md")))
-        text = open(os.path.join(rep_dir, "report.md"), encoding="utf-8").read()
+        with open(os.path.join(rep_dir, "report.md"), encoding="utf-8") as f:
+            text = f.read()
         self.assertIn("Value", text)
         # No install ids in the outputs.
         with open(self.index, encoding="utf-8") as f:
             installs = {json.loads(line)["install_id"] for line in f if line.strip()}
-        blob = open(os.path.join(rep_dir, "report.json"), encoding="utf-8").read() + text
+        with open(os.path.join(rep_dir, "report.json"), encoding="utf-8") as f:
+            blob = f.read() + text
         self.assertFalse(any(i in blob for i in installs))
+
+    def test_active_cells(self):
+        # Own cells are 0..17; the other side's cells (18..35) are never the acting unit.
+        u = np.zeros((4, 36, 4), dtype=np.float32)
+        u[0, 5, 3] = 1.0
+        u[1, 17, 3] = 1.0
+        u[1, 0, 3] = 2.0            # two own cells active: the first one wins
+        u[2, 20, 3] = 1.0           # only an other-side cell is active: no acting unit
+        got = data.active_cells(u, 3)
+        np.testing.assert_array_equal(got, [5, 0, -1, -1])
+        self.assertEqual(got.dtype, np.int64)
+        np.testing.assert_array_equal(data.active_cells(np.zeros((0, 36, 4)), 3), [])
+
+    def test_parse_max_move(self):
+        self.assertEqual(gate.parse_max_move("MaxMove(Some(Act(15, Shot)))"), (2, None, 15))
+        self.assertEqual(gate.parse_max_move("MaxMove(Some(Act(3, Melee)))"), (0, None, 3))
+        self.assertEqual(gate.parse_max_move("MaxMove(Some(Move(Slot { row: Back, col: 3 })))"),
+                         (7, 9, None))
+        self.assertEqual(gate.parse_max_move("MaxMove(Some(Move(Slot { row: Reserve, col: 0 })))"),
+                         (7, 12, None))
+        self.assertEqual(gate.parse_max_move("MaxMove(Some(Pass))"), (8, None, None))
+        for bad in ("MaxMove(None)", "MaxMove(Some(Act(1, Bogus)))",
+                    "MaxMove(Some(Move(Slot { row: Back, col: 6 })))", "garbage"):
+            with self.assertRaises(ValueError, msg=bad):
+                gate.parse_max_move(bad)
+
+    def test_match_entry(self):
+        legal = np.full((64, 3), 255, dtype=np.uint8)
+        legal[0] = [0, 255, 4]      # Melee on fighter 4
+        legal[1] = [2, 255, 15]     # Shot on fighter 15
+        legal[2] = [7, 9, 255]      # move to cell 9
+        legal[3] = [8, 255, 255]    # pass
+        legal[4] = [2, 255, 16]     # beyond n_legal below
+        self.assertEqual(gate.match_entry(legal, 4, (0, None, 4)), 0)
+        self.assertEqual(gate.match_entry(legal, 4, (2, None, 15)), 1)
+        self.assertEqual(gate.match_entry(legal, 4, (7, 9, None)), 2)
+        self.assertEqual(gate.match_entry(legal, 4, (8, None, None)), 3)
+        # Kind and fighter must both match; a different kind on the same fighter misses.
+        self.assertEqual(gate.match_entry(legal, 4, (1, None, 15)), -1)
+        self.assertEqual(gate.match_entry(legal, 4, (7, 10, None)), -1)
+        # Entries past n_legal are not candidates.
+        self.assertEqual(gate.match_entry(legal, 4, (2, None, 16)), -1)
+        self.assertEqual(gate.match_entry(legal, 3, (8, None, None)), -1)
+        self.assertEqual(gate.match_entry(legal, 0, (8, None, None)), -1)
+
+    def test_player_act_entry(self):
+        self.assertEqual(gate.player_act_entry("ActWith { target: 15, kind: 2 }"), (2, 15))
+        self.assertIsNone(gate.player_act_entry("MoveActive { to: 3 }"))
+        self.assertIsNone(gate.player_act_entry(None))
 
     def test_auc_and_ece_helpers(self):
         p = np.array([0.1, 0.4, 0.35, 0.8])

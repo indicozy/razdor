@@ -5,7 +5,7 @@ per mover side and on the positions of battles the enemy won (side == enemy and 
 or side == player and the mover lost). Baselines: a constant (the train split's mover win rate)
 and a logistic regression on the worth/size/side columns, fitted on train.
 Policy: on source 0 with label >= 0, top-1 and top-3, overall and for winners (outcome 1); and
-the original AI's agreement (orig_ai_index == label) on the same rows, with the net's top-1 on
+the original AI's agreement (orig == label) on the same rows, with the net's top-1 on
 those rows for comparison.
 The value probabilities are calibrated to the class-balanced loss of train.py, so ECE and the
 log loss measure that target, not the raw win rate.
@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import time
 
 import numpy as np
 import torch
@@ -115,7 +116,7 @@ def predict(net, corpus, rows, scale, device, batch):
             # iterate sorts each chunk, so map the chunk back to its place in `rows`.
             idx = np.searchsorted(rows, chunk)
             b = train.to_device(corpus.batch(chunk, scale), device)
-            value, logits = net(b["g"], b["u"], b["occ"], b["cell"], b["kind"], b["n_legal"])
+            value, logits = net(b["g"], b["u"], b["occ"], b["cell"], b["kind"], b["n_legal"], b["active"])
             p[idx] = torch.sigmoid(value).cpu().numpy()
             k3 = torch.topk(logits, 3, dim=1).indices
             label = b["label"]
@@ -149,7 +150,7 @@ def write_markdown(path, rep):
         if name.startswith("ai_"):
             continue
         lines.append(f"| {name} | {m['n']} | {fmt(m['top1'])} | {fmt(m['top3'])} |")
-    lines += ["", "## Original AI baseline (rows with orig_ai_index >= 0)", "",
+    lines += ["", "## Original AI baseline (rows with orig >= 0)", "",
               "| set | n | AI agreement | net top-1 on the same rows |", "|---|---|---|---|"]
     for name in ("ai_all", "ai_winners"):
         m = rep["policy"][name]
@@ -185,7 +186,9 @@ def main(argv=None):
         raise ValueError("no rows in the " + args.split + " split")
 
     # Value and policy predictions of the net.
+    t0 = time.time()
     p, top1, top3 = predict(net, corpus, rows, scale, device, args.batch)
+    predict_rate = round(len(rows) / max(time.time() - t0, 1e-9), 1)
     meta = corpus.meta[rows]
     side = meta[:, data.M_SIDE].astype(np.int64)
     outcome = meta[:, data.M_OUTCOME].astype(np.int64)
@@ -256,7 +259,8 @@ def main(argv=None):
     write_markdown(os.path.join(out, "report.md"), rep)
     print(json.dumps({"split": args.split, "rows": rep["rows"],
                       "model_brier_all": rep["value"]["model"]["all"].get("brier"),
-                      "policy_top1": policy["all"]["top1"]}), flush=True)
+                      "policy_top1": policy["all"]["top1"],
+                      "predict_rows_per_s": predict_rate}), flush=True)
 
 
 if __name__ == "__main__":

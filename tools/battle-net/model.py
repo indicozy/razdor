@@ -4,7 +4,9 @@ Backbone, as in the lab's value net: each cell's fields plus a row one-hot go th
 (clamped to 0..1). An empty cell (not `listed`) takes a learned embedding instead. Each side's
 18 cells are averaged, the globals go through a linear layer (clamped), and the mix z (clamped)
 feeds the value head. A legal entry's logit is an MLP over [h of its cell (or a learned
-no-cell vector), a kind embedding, z], masked beyond n_legal.
+no-cell vector), h of the acting unit's cell (or a learned no-acting vector), a kind embedding,
+z], masked beyond n_legal. The acting unit is the own-block cell whose `active` column is 1
+(see data.active_cells).
 
 Run `python model.py --unit 131 --gdim 67` to print the parameter count of the defaults.
 """
@@ -20,7 +22,7 @@ CELLS = 36
 SIDE_CELLS = 18
 KINDS = 9
 LEGAL_MAX = 64
-DEFAULTS = {"hidden": 64, "glob_out": 32, "mix": 64, "kind_dim": 8, "policy_hidden": 64}
+DEFAULTS = {"hidden": 128, "glob_out": 32, "mix": 128, "kind_dim": 8, "policy_hidden": 128}
 
 
 class BattleNet(nn.Module):
@@ -37,17 +39,19 @@ class BattleNet(nn.Module):
         self.value = nn.Linear(mix, 1)
         self.kind = nn.Embedding(KINDS, kind_dim)
         self.nocell = nn.Parameter(torch.zeros(hidden))
+        self.noactive = nn.Parameter(torch.zeros(hidden))
         self.policy = nn.Sequential(
-            nn.Linear(hidden + kind_dim + mix, policy_hidden), nn.ReLU(),
+            nn.Linear(2 * hidden + kind_dim + mix, policy_hidden), nn.ReLU(),
             nn.Linear(policy_hidden, 1))
         cells = torch.arange(CELLS)
         # Cell index = side * 18 + row * 6 + col, so the row is (index // 6) % 3.
         self.register_buffer("row_onehot", F.one_hot((cells // 6) % 3, ROWS).float())
         self.register_buffer("legal_pos", torch.arange(LEGAL_MAX))
 
-    def forward(self, g, u, occ, cell, kind, n_legal):
+    def forward(self, g, u, occ, cell, kind, n_legal, active):
         """g [B, gdim], u [B, 36, unit] (in [-1, 1]), occ [B, 36] bool, cell [B, 64] long (-1:
-        no cell), kind [B, 64] long, n_legal [B] long.
+        no cell), kind [B, 64] long, n_legal [B] long, active [B] long (the acting unit's cell,
+        -1: none).
         Returns (value logits [B], policy logits [B, 64] with -1e4 beyond n_legal)."""
         b = g.shape[0]
         x = torch.cat([u, self.row_onehot.unsqueeze(0).expand(b, -1, -1).to(u.dtype)], dim=2)
@@ -62,9 +66,13 @@ class BattleNet(nn.Module):
         idx = cell.clamp(min=0).unsqueeze(-1).expand(-1, -1, h.shape[-1])
         hc = torch.gather(h, 1, idx)
         hc = torch.where((cell >= 0).unsqueeze(-1), hc, self.nocell.to(h.dtype))
+        ia = active.clamp(min=0).view(b, 1, 1).expand(-1, 1, h.shape[-1])
+        ha = torch.gather(h, 1, ia).squeeze(1)
+        ha = torch.where((active >= 0).unsqueeze(-1), ha, self.noactive.to(h.dtype))
+        ha = ha.unsqueeze(1).expand(-1, LEGAL_MAX, -1)
         ke = self.kind(kind.clamp(0, KINDS - 1)).to(h.dtype)
         zz = z.unsqueeze(1).expand(-1, LEGAL_MAX, -1)
-        logits = self.policy(torch.cat([hc, ke, zz], dim=2)).squeeze(-1).float()
+        logits = self.policy(torch.cat([hc, ha, ke, zz], dim=2)).squeeze(-1).float()
         pad = self.legal_pos.unsqueeze(0) >= n_legal.unsqueeze(1)
         logits = logits.masked_fill(pad, -1e4)
         return value.float(), logits

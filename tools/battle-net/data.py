@@ -8,7 +8,8 @@ split by install: sha1(install_id) mod 10 gives 0-7 train, 8 val, 9 test.
 
 Model input: the globals (every name starting g_ or r_) and 36 cells of UNIT fields. Cell
 index = side * 18 + row * 6 + col (own first, then other; rows front, back, reserve). Each
-column is divided by its train scale and clipped to [-1, 1].
+column is divided by its train scale and clipped to [-1, 1]. UNIT and the global count come from
+schema.json (the real one is {"feat": [names]}; 36 * UNIT + gdim must equal F).
 """
 
 import hashlib
@@ -18,9 +19,10 @@ import re
 
 import numpy as np
 
-META_NAMES = ("battle_row", "source", "side", "turn", "outcome", "n_legal", "label", "step",
-              "orig_ai_index")
-M_ROW, M_SOURCE, M_SIDE, M_TURN, M_OUTCOME, M_NLEG, M_LABEL, M_STEP, M_ORIG = range(9)
+# The columns of meta.npy, as src/telemetry/samples.rs writes them.
+META_NAMES = ("battle_row", "source", "side", "round", "outcome", "n_legal", "label", "step",
+              "orig")
+M_ROW, M_SOURCE, M_SIDE, M_ROUND, M_OUTCOME, M_NLEG, M_LABEL, M_STEP, M_ORIG = range(9)
 LEGAL_MAX = 64
 KIND_MAX = 8  # kinds 0..8 (0..6 actions, 7 move, 8 pass)
 CELLS = 36
@@ -28,6 +30,7 @@ SIDE_CELLS = 18
 ROWS = ("front", "back", "reserve")
 CELL_RE = re.compile(r"^(own|other)\.(front|back|reserve)\.c(\d+)\.(.+)$")
 OCC_FIELD = "listed"
+ACTIVE_FIELD = "active"
 SPLITS = {"train": 0, "val": 1, "test": 2}
 SCALE_SAMPLE = 10000
 SCALE_BLOCK = 512
@@ -54,7 +57,7 @@ def load_names(root, shards):
     else:
         raise FileNotFoundError("no schema.json under " + root)
     if isinstance(spec, dict):
-        spec = spec.get("names", spec.get("features"))
+        spec = spec.get("feat", spec.get("names", spec.get("features")))
     if not isinstance(spec, list):
         raise ValueError("schema.json has no list of names")
     return [s["name"] if isinstance(s, dict) else s for s in spec]
@@ -89,11 +92,23 @@ class Layout:
         self.glob_names = [names[i] for i in glob]
         self.cells = np.array([[cells[k][f] for f in self.fields] for k in order], dtype=np.int64)
         self.occ = self.fields.index(OCC_FIELD)
+        if ACTIVE_FIELD not in self.fields:
+            raise ValueError("the cell fields have no " + ACTIVE_FIELD)
+        self.active = self.fields.index(ACTIVE_FIELD)
         self.unit = len(self.fields)
         self.gdim = len(glob)
         self.model_cols = np.concatenate([self.glob, self.cells.reshape(-1)])
         if len(self.model_cols) != len(names):
             raise ValueError("a column is neither a global nor a cell field")
+
+
+def active_cells(u_raw, active_col):
+    """The acting unit's cell per row: the own-block cell (0..17) whose `active` column is
+    nonzero, the first one if several, or -1 when none. u_raw is the raw cell block
+    [n, 36, unit]; active_col is Layout.active."""
+    mask = u_raw[:, :SIDE_CELLS, active_col] != 0
+    first = np.argmax(mask, axis=1).astype(np.int64)
+    return np.where(mask.any(axis=1), first, -1)
 
 
 def load_index(path):
@@ -211,9 +226,10 @@ class Corpus:
         cell = np.where(cell < CELLS, cell, -1)
         kind = legal[:, :, 0].astype(np.int64)
         kind = np.where(kind <= KIND_MAX, kind, 0)
+        active = active_cells(u_raw, lay.active)
         m = self.meta[rows]
         return {
-            "g": g, "u": u, "occ": occ, "cell": cell, "kind": kind,
+            "g": g, "u": u, "occ": occ, "cell": cell, "kind": kind, "active": active,
             "n_legal": m[:, M_NLEG].astype(np.int64), "label": m[:, M_LABEL].astype(np.int64),
             "source": m[:, M_SOURCE].astype(np.int64), "side": m[:, M_SIDE].astype(np.int64),
             "outcome": m[:, M_OUTCOME].astype(np.float32), "orig": m[:, M_ORIG].astype(np.int64),
