@@ -136,6 +136,7 @@ impl Battle {
     }
 
     /// The position as the net's input, a new vector.
+    #[allow(dead_code)] // no caller yet: the sampler writes into its own buffer via max_features
     pub(crate) fn max_feature_vec(&self, side: Team) -> Vec<i16> {
         let mut v = vec![0; features()];
         let _ = self.max_features(side, &mut v);
