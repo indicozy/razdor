@@ -45,8 +45,13 @@ installs:
   - net leaf value against plain `max:600:lost`: 11 starts won both ways against 38 (p 0.0001),
     so it is weaker;
   - policy order: 2 against 3, no change;
-  - the policy's top move as the player against the original AI: 34 against 39, the same strength.
-    «Максимум» against the original AI: 139 against 4.
+  - the advisor (the policy's top move playing the player side) against the original AI's enemy wins
+    1,521 of 1,638 battles. The original AI as the player wins 1,507 and «Максимум» 1,587. Paired with
+    «Максимум»: 5 battles only the policy won, 71 only «Максимум» won. The hint is a little better than
+    the original AI and well below «Максимум».
 
-The verdict is the same as the value net of 2026-12-01: a learned leaf is worse than «Максимум»'s
-exact rollout, and human imitation does not beat the search.
+Verdict: for this net (one architecture; a win logit from a head trained class-balanced per side,
+with no worth margin), the learned leaf is worse than «Максимум»'s rollout. One likely reason is that
+the rollout also scores how much army is left, so it tells a good win from a better one; a win
+probability saturates there. Human imitation does not beat the search. This is the same verdict as
+the value net of 2026-12-01.
