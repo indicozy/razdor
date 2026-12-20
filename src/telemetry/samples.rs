@@ -171,6 +171,9 @@ impl Replay {
             _ => None,
         };
         let open = match (source, b.active()) {
+            // The screen records the computer's turns it plays itself as auto acts: an auto act on an
+            // enemy unit is the enemy's original AI (source 2), not the player's auto-battle.
+            (Some(1), Some(id)) if b.fighters[id].team == Team::Enemy => Some(open(b, id, 2)),
             (Some(s), Some(id)) => Some(open(b, id, s)),
             _ => None,
         };
