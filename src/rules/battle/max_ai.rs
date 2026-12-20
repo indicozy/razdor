@@ -47,6 +47,7 @@ use crate::rules::recording::stream::{EngineInput, MaxCode};
 mod mopup;
 mod ponder;
 mod tables;
+pub(crate) mod value;
 
 pub use ponder::{MaxPoll, MaxThinker};
 pub use tables::MaxTables;
@@ -241,6 +242,23 @@ impl MaxMove {
             MaxCode::Move { row, col } => Some(Plan::Move(Slot::new(row_of_code(row)?, col))),
             MaxCode::Pass => Some(Plan::Pass),
         }))
+    }
+}
+
+impl Battle {
+    /// The decisions the active unit `id` has, unfiltered (the position dataset's list): its
+    /// attacks and spells ([`Battle::all_options`]), its moves (`moves`, the reserve's included),
+    /// then a pass. Each entry is a decision a [`MaxMove`] plays.
+    pub(crate) fn legal_codes(&self, id: usize) -> Vec<MaxCode> {
+        let mut v: Vec<MaxCode> = self.all_options(id).into_iter().map(|(t, k)| MaxCode::Act { target: t as u32, kind: k.code() }).collect();
+        v.extend(self.moves(id).into_iter().map(|s| MaxCode::Move { row: row_code(s.row), col: s.col }));
+        v.push(MaxCode::Pass);
+        v
+    }
+
+    /// The original AI's plan for the active unit as a decision (`None` with no active unit or no plan).
+    pub(crate) fn original_code(&self) -> Option<MaxCode> {
+        self.plan(false).map(|p| MaxMove(Some(p)).code())
     }
 }
 
