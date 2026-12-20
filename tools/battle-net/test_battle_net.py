@@ -241,6 +241,57 @@ class BattleNetTest(unittest.TestCase):
             blob = f.read() + text
         self.assertFalse(any(i in blob for i in installs))
 
+    def test_game_filter_drops_rows(self):
+        # Every second battle of the index is another game: the filter drops exactly those.
+        other = os.path.join(self.tmp, "index-games.jsonl")
+        with open(self.index, encoding="utf-8") as f, open(other, "w", encoding="utf-8") as g:
+            for i, line in enumerate(f):
+                r = json.loads(line)
+                if i % 2:
+                    r["game"] = "evolution-other"
+                g.write(json.dumps(r) + "\n")
+        every = data.Corpus(self.root, other, games=None)
+        kept = data.Corpus(self.root, other, games=("dt",))
+        self.assertEqual(every.stats["positions_other_game"], 0)
+        self.assertGreater(kept.stats["positions_other_game"], 0)
+        self.assertEqual(kept.stats["positions_other_game"] + len(kept.meta),
+                         every.stats["positions"] - every.stats["positions_unmatched"])
+        self.assertLess(len(kept.meta), len(every.meta))
+        self.assertEqual(kept.stats["games"], ["dt"])
+        self.assertEqual(set(kept.stats["ok_battles_per_game"]) - {"dt"}, set())
+
+    def test_per_battle_weights_sum_to_one_per_battle(self):
+        corpus = data.Corpus(self.root, self.index, install_cap=0, value_per_battle=True)
+        # A battle is (shard, battle_row); its positions' weights sum to 1.
+        keys = corpus.shard.astype(np.int64) * 10**6 + corpus.meta[:, data.M_ROW].astype(np.int64)
+        sums = np.bincount(np.unique(keys, return_inverse=True)[1], weights=corpus.battle_w)
+        np.testing.assert_allclose(sums, 1.0, rtol=1e-5)
+        # Class weights still give each class half of its side, with the per-battle factor.
+        rows = corpus.rows("train")
+        cw = data.side_class_weights(corpus, rows)
+        w = (corpus.weight[rows] * corpus.battle_w[rows]).astype(np.float64)
+        side = corpus.meta[rows, data.M_SIDE]
+        out = corpus.meta[rows, data.M_OUTCOME]
+        for sd in (0, 1):
+            tot = [w[(side == sd) & (out == o)].sum() * cw[sd, o] for o in (0, 1)]
+            if sum(w[side == sd]) > 0:
+                self.assertAlmostEqual(tot[0], tot[1], places=3)
+
+    def test_train_writes_three_checkpoints(self):
+        out = os.path.join(self.tmp, "three-ckpt")
+        with contextlib.redirect_stdout(io.StringIO()):
+            train.main(["--samples", self.root, "--index", self.index, "--out", out,
+                        "--epochs", "2", "--batch", "128", "--device", "cpu",
+                        "--hidden", "16", "--glob-out", "8", "--mix", "16",
+                        "--policy-hidden", "16", "--games", "dt"])
+        for name in ("best.pt", "best_value.pt", "best_policy.pt", "last.pt"):
+            self.assertTrue(os.path.isfile(os.path.join(out, name)), name)
+        import torch
+        sel = {n: torch.load(os.path.join(out, n), map_location="cpu", weights_only=True)["selected"]
+               for n in ("best.pt", "best_value.pt", "best_policy.pt")}
+        self.assertEqual(sel, {"best.pt": "loss", "best_value.pt": "value",
+                               "best_policy.pt": "policy"})
+
     def test_resident_batch_matches_corpus(self):
         # The resident store on the CPU gives the same tensors as Corpus.batch, for shuffled
         # rows across shards, with a small load chunk so several chunks are used.

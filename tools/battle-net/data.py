@@ -34,6 +34,13 @@ ACTIVE_FIELD = "active"
 SPLITS = {"train": 0, "val": 1, "test": 2}
 SCALE_SAMPLE = 10000
 SCALE_BLOCK = 512
+# The games kept by default (the index's `game` field); --games overrides it.
+DEFAULT_GAMES = "dt,evolution,christmas-2026"
+
+
+def parse_games(text):
+    """A comma list of game names as a tuple; blanks are dropped."""
+    return tuple(g.strip() for g in text.split(",") if g.strip())
 
 
 def install_bucket(install_id):
@@ -112,7 +119,8 @@ def active_cells(u_raw, active_col):
 
 
 def load_index(path):
-    """battle id -> (install number, bucket). Install ids never leave this function."""
+    """battle id -> (install number, bucket, game, verdict). Install ids never leave this
+    function."""
     installs, out = {}, {}
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -123,25 +131,31 @@ def load_index(path):
             if not inst:
                 continue
             num = installs.setdefault(inst, len(installs))
-            out[r["id"]] = (num, install_bucket(inst))
+            out[r["id"]] = (num, install_bucket(inst), r.get("game"), r.get("verdict"))
     return out
 
 
 class Corpus:
     """All kept positions of all shards, in shard order. Positions whose battle is not in the
-    index are dropped. `weight` is the per-install cap: min(1, cap / positions of the install);
-    cap 0 means no cap."""
+    index, or whose index `game` is not in `games` (None keeps every game), are dropped.
+    `weight` is the per-install cap: min(1, cap / positions of the install); cap 0 means no cap.
+    `battle_w` is 1 / (kept positions of the battle) when value_per_battle, else 1; it weights
+    the value samples only, so each battle counts the same in the value loss."""
 
-    def __init__(self, root, index_path, install_cap=0):
+    def __init__(self, root, index_path, install_cap=0, games=None, value_per_battle=True):
         shards = sorted(d for d in os.listdir(root) if os.path.isfile(os.path.join(root, d, "feat.npy")))
         if not shards:
             raise FileNotFoundError("no shard directories under " + root)
         self.layout = Layout(load_names(root, shards))
         index = load_index(index_path)
         self.feat, self.legal = [], []
-        metas, shard_ids, locals_, installs, buckets = [], [], [], [], []
+        metas, shard_ids, locals_, installs, buckets, battle_n = [], [], [], [], [], []
+        self.games = None if games is None else tuple(games)
         self.stats = {"shards": len(shards), "positions": 0, "positions_unmatched": 0,
-                      "battles": 0, "battles_unmatched": 0}
+                      "positions_other_game": 0, "battles": 0, "battles_unmatched": 0,
+                      "battles_other_game": 0, "games": None if games is None else list(games),
+                      "ok_battles_per_game": {}}
+        ok_per_game = {}
         for sid, shard in enumerate(shards):
             d = os.path.join(root, shard)
             meta = np.load(os.path.join(d, "meta.npy"))
@@ -158,19 +172,34 @@ class Corpus:
                         stems.append(os.path.splitext(os.path.basename(json.loads(line)["file"]))[0])
             b_inst = np.full(len(stems), -1, dtype=np.int64)
             b_bucket = np.full(len(stems), -1, dtype=np.int64)
+            b_index_miss = np.zeros(len(stems), dtype=bool)
+            b_other = np.zeros(len(stems), dtype=bool)
             for i, stem in enumerate(stems):
                 hit = index.get(stem)
                 if hit is None:
                     self.stats["battles_unmatched"] += 1
+                    b_index_miss[i] = True
+                elif self.games is not None and hit[2] not in self.games:
+                    self.stats["battles_other_game"] += 1
+                    b_other[i] = True
                 else:
-                    b_inst[i], b_bucket[i] = hit
+                    b_inst[i], b_bucket[i] = hit[0], hit[1]
+                    if hit[3] == "ok":
+                        ok_per_game[hit[2]] = ok_per_game.get(hit[2], 0) + 1
             self.stats["battles"] += len(stems)
             row_b = meta[:, M_ROW].astype(np.int64)
             if len(row_b) and (row_b.min() < 0 or row_b.max() >= len(stems)):
                 raise ValueError(shard + ": battle_row outside battles.jsonl")
             keep = np.flatnonzero(b_inst[row_b] >= 0)
+            dropped = len(meta) - len(keep)
             self.stats["positions"] += len(meta)
-            self.stats["positions_unmatched"] += len(meta) - len(keep)
+            self.stats["positions_unmatched"] += int(b_index_miss[row_b].sum())
+            self.stats["positions_other_game"] += int(b_other[row_b].sum())
+            if int(b_index_miss[row_b].sum()) + int(b_other[row_b].sum()) != dropped:
+                raise ValueError(shard + ": positions dropped without a reason")
+            # Kept positions per battle of this shard, for the per-battle value weight.
+            per_battle = np.bincount(row_b[keep], minlength=len(stems))
+            battle_n.append(per_battle[row_b[keep]])
             metas.append(meta[keep])
             locals_.append(keep)
             shard_ids.append(np.full(len(keep), sid, dtype=np.int64))
@@ -187,6 +216,13 @@ class Corpus:
         counts = np.bincount(self.install) if len(self.install) else np.zeros(0, dtype=np.int64)
         per = counts[self.install].astype(np.float64)
         self.weight = np.minimum(1.0, cap_ratio(install_cap, per)).astype(np.float32)
+        n_battle = np.concatenate(battle_n).astype(np.float64) if battle_n else np.zeros(0)
+        self.value_per_battle = bool(value_per_battle)
+        if self.value_per_battle:
+            self.battle_w = (1.0 / np.maximum(n_battle, 1.0)).astype(np.float32)
+        else:
+            self.battle_w = np.ones(len(n_battle), dtype=np.float32)
+        self.stats["ok_battles_per_game"] = dict(sorted(ok_per_game.items()))
 
     def rows(self, split):
         """Sorted global row indices of one split ('train', 'val' or 'test')."""
@@ -233,7 +269,7 @@ class Corpus:
             "n_legal": m[:, M_NLEG].astype(np.int64), "label": m[:, M_LABEL].astype(np.int64),
             "source": m[:, M_SOURCE].astype(np.int64), "side": m[:, M_SIDE].astype(np.int64),
             "outcome": m[:, M_OUTCOME].astype(np.float32), "orig": m[:, M_ORIG].astype(np.int64),
-            "weight": self.weight[rows],
+            "weight": self.weight[rows], "bw": self.battle_w[rows],
         }
 
 
@@ -263,7 +299,7 @@ def side_class_weights(corpus, rows):
     within each mover side wins and losses weigh the same (each class totals half the side)."""
     side = corpus.meta[rows, M_SIDE].astype(np.int64)
     out = corpus.meta[rows, M_OUTCOME].astype(np.int64)
-    w = corpus.weight[rows].astype(np.float64)
+    w = (corpus.weight[rows] * corpus.battle_w[rows]).astype(np.float64)
     tot = np.zeros((2, 2))
     np.add.at(tot, (side, out), w)
     side_tot = tot.sum(axis=1, keepdims=True)

@@ -159,26 +159,23 @@ def load_decisions(path):
                 yield json.loads(line)
 
 
-def run_gate(args):
-    device = train.pick_device(args.device)
-    net, ck = train.load_checkpoint(args.ckpt, device)
-    scale = ck["scale"].numpy()
-    corpus = data.Corpus(args.samples, args.index)
-    lay = corpus.layout
-    if lay.fields != ck["fields"] or lay.glob_names != ck["glob_names"]:
-        raise ValueError("the samples' schema differs from the checkpoint's")
-    shards = sorted(d for d in os.listdir(args.samples) if os.path.isfile(os.path.join(args.samples, d, "feat.npy")))
-    join = Join(args.samples, shards)
-    index = data.load_index(args.index)
-    want = data.SPLITS[args.split]
+def join_decisions(corpus, samples, decisions_path, index, split, only_disagree):
+    """Joins the decisions of one split to the kept rows of `corpus` (see Join). Returns
+    (counts, picked): picked is a list of (global row, decision record) for each joined decision,
+    in file order. A decision whose battle's game the corpus does not keep is counted as
+    not_in_games. Records with agree_max are counted as agree_max, and are skipped before the join
+    when only_disagree is set (the gate); eval joins them too."""
+    shards = sorted(d for d in os.listdir(samples) if os.path.isfile(os.path.join(samples, d, "feat.npy")))
+    join = Join(samples, shards)
+    want = data.SPLITS[split]
     # Global row of each kept (shard, local) position.
     keys = (corpus.shard.astype(np.int64) << 32) | corpus.local.astype(np.int64)
     key_order = np.argsort(keys)
     keys_sorted = keys[key_order]
 
     counts = collections.Counter()
-    picked = []  # (global row, decision record) of each joined disagreement
-    for rec in load_decisions(args.decisions):
+    picked = []
+    for rec in load_decisions(decisions_path):
         counts["decisions"] += 1
         battle = rec["battle"]
         hit = index.get(battle)
@@ -188,10 +185,14 @@ def run_gate(args):
         if data.split_of_bucket(hit[1]) != want:
             continue
         counts["in_split"] += 1
+        if corpus.games is not None and hit[2] not in corpus.games:
+            counts["not_in_games"] += 1
+            continue
         if rec.get("agree_max"):
             counts["agree_max"] += 1
-            continue
-        counts["disagree_kept"] += 1
+            if only_disagree:
+                continue
+        counts["kept"] += 1
         found = join.find(battle, int(rec["decision"]))
         if found is None:
             counts["join_miss"] += 1
@@ -203,6 +204,20 @@ def run_gate(args):
             continue
         counts["joined"] += 1
         picked.append((int(key_order[pos]), rec))
+    return counts, picked
+
+
+def run_gate(args):
+    device = train.pick_device(args.device)
+    net, ck = train.load_checkpoint(args.ckpt, device)
+    scale = ck["scale"].numpy()
+    corpus = data.Corpus(args.samples, args.index, games=args.games)
+    lay = corpus.layout
+    if lay.fields != ck["fields"] or lay.glob_names != ck["glob_names"]:
+        raise ValueError("the samples' schema differs from the checkpoint's")
+    index = data.load_index(args.index)
+    counts, picked = join_decisions(corpus, args.samples, args.decisions, index, args.split,
+                                    only_disagree=True)
 
     rows = np.array([p[0] for p in picked], dtype=np.int64)
     feat_legal = corpus.fetch(rows)[1] if len(rows) else np.zeros((0, 64, 3), np.uint8)
@@ -278,7 +293,7 @@ def run_gate(args):
         "checkpoint": os.path.basename(args.ckpt),
         "decisions_file": os.path.basename(args.decisions),
         "counts": dict(counts),
-        "join_miss_rate": round(counts["join_miss"] / max(counts["disagree_kept"], 1), 6),
+        "join_miss_rate": round(counts["join_miss"] / max(counts["kept"], 1), 6),
         "max_entry_miss_rate": round((counts["max_entry_miss"] + counts["max_unparsed"]) / max(entries, 1), 6),
         "label_matches_player_act_rate": round(counts["label_matches_player_act"] / max(counts["label_checked"], 1), 6),
         "subsets": subsets,
@@ -300,10 +315,10 @@ def write_markdown(path, rep):
         f"Checkpoint `{rep['checkpoint']}`, decisions `{rep['decisions_file']}`.", "",
         "| step | count |", "|---|---|",
     ]
-    for key in ("decisions", "not_in_index", "in_split", "agree_max", "disagree_kept", "join_miss",
+    for key in ("decisions", "not_in_index", "in_split", "not_in_games", "agree_max", "kept", "join_miss",
                 "joined", "max_unparsed", "max_entry_miss", "entry_matched"):
         lines.append(f"| {key} | {c.get(key, 0)} |")
-    lines += ["", f"Join miss rate: {rep['join_miss_rate']} (of the kept disagreements).",
+    lines += ["", f"Join miss rate: {rep['join_miss_rate']} (of the kept decisions).",
               f"Max entry miss rate: {rep['max_entry_miss_rate']}.",
               f"Label equals the player's act (where both parse): {rep['label_matches_player_act_rate']}.",
               "", "| subset | count | with label | human label above Max | rate | same entry |",
@@ -323,6 +338,8 @@ def main(argv=None):
     ap.add_argument("--decisions", default=DEFAULT_DECISIONS)
     ap.add_argument("--ckpt", required=True, help="best.pt from train.py")
     ap.add_argument("--split", default="test", choices=["val", "test"])
+    ap.add_argument("--games", type=data.parse_games, default=data.parse_games(data.DEFAULT_GAMES),
+                    help="comma list of the index's game names to keep")
     ap.add_argument("--out", default=None, help="output directory (default: the checkpoint's)")
     ap.add_argument("--batch", type=int, default=512)
     ap.add_argument("--device", default="cpu", help="cpu (default) or cuda")

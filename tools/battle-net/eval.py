@@ -4,9 +4,15 @@ Value (win logit as a probability): Brier, log loss, ECE (10 equal-width bins), 
 per mover side and on the positions of battles the enemy won (side == enemy and the mover won,
 or side == player and the mover lost). Baselines: a constant (the train split's mover win rate)
 and a logistic regression on the worth/size/side columns, fitted on train.
+Recalibration: a logistic map of the win logit per mover side (a * logit + b), fitted on the
+validation split by maximum likelihood on the raw win labels, and applied to the evaluated split.
+It is reported next to the uncalibrated probabilities.
 Policy: on source 0 with label >= 0, top-1 and top-3, overall and for winners (outcome 1); and
 the original AI's agreement (orig == label) on the same rows, with the net's top-1 on
 those rows for comparison.
+Joined decisions: the rows of decisions-v2 (gate.join_decisions, the same join as gate.py) on the
+split, with label >= 0 and orig >= 0: the net's top-1, the original AI's agreement and Max's
+agreement (the decision's agree_max) on those same rows.
 The value probabilities are calibrated to the class-balanced loss of train.py, so ECE and the
 log loss measure that target, not the raw win rate.
 """
@@ -23,6 +29,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import data  # noqa: E402
+import gate  # noqa: E402
 import train  # noqa: E402
 
 LR_NAME = re.compile(r"worth|hp|count")
@@ -104,11 +111,34 @@ def lr_columns(raw, lay, side):
     return np.column_stack([x, side.astype(np.float64)]), [lay.glob_names[i] for i in cols]
 
 
+def recalibrate_fit(z, y, side):
+    """Per mover side, the logistic map (a, b) of the win logit z fitted on the rows of that side.
+    A side with no rows, or with one class only, keeps the identity (1, 0)."""
+    params = {}
+    for sd in (0, 1):
+        m = side == sd
+        if m.sum() == 0 or len(np.unique(y[m])) < 2:
+            params[sd] = (1.0, 0.0)
+            continue
+        x = np.ascontiguousarray(z[m][:, None].astype(np.float64))
+        w, b = logistic_fit(x, np.ascontiguousarray(y[m].astype(np.float64)))
+        params[sd] = (float(w[0]), float(b[0]))
+    return params
+
+
+def recalibrate_apply(z, side, params):
+    """Probabilities of the per-side logistic map of the logits z."""
+    a = np.where(side == 0, params[0][0], params[1][0])
+    b = np.where(side == 0, params[0][1], params[1][1])
+    return 1.0 / (1.0 + np.exp(-(a * z + b)))
+
+
 def predict(net, corpus, rows, scale, device, batch):
-    """Value probabilities and policy results per row of `rows` (in order). Policy results are
-    -1 where the row is not a policy row (source 0 with label >= 0)."""
+    """Value probabilities, win logits and policy results per row of `rows` (in order). Policy
+    results are -1 where the row is not a policy row (source 0 with label >= 0)."""
     n = len(rows)
     p = np.empty(n, dtype=np.float64)
+    z = np.empty(n, dtype=np.float64)
     top1 = np.full(n, -1, dtype=np.int64)
     top3 = np.full(n, -1, dtype=np.int64)
     with torch.no_grad():
@@ -117,6 +147,7 @@ def predict(net, corpus, rows, scale, device, batch):
             idx = np.searchsorted(rows, chunk)
             b = train.to_device(corpus.batch(chunk, scale), device)
             value, logits = net(b["g"], b["u"], b["occ"], b["cell"], b["kind"], b["n_legal"], b["active"])
+            z[idx] = value.double().cpu().numpy()
             p[idx] = torch.sigmoid(value).cpu().numpy()
             k3 = torch.topk(logits, 3, dim=1).indices
             label = b["label"]
@@ -125,7 +156,7 @@ def predict(net, corpus, rows, scale, device, batch):
             t3 = (k3 == label.unsqueeze(1)).any(dim=1).cpu().numpy()
             top1[idx] = np.where(pol, t1, -1)
             top3[idx] = np.where(pol, t3, -1)
-    return p, top1, top3
+    return p, z, top1, top3
 
 
 def fmt(x):
@@ -147,9 +178,21 @@ def write_markdown(path, rep):
     lines += ["", "## Policy (source 0, label >= 0)", "",
               "| set | n | top-1 | top-3 |", "|---|---|---|---|"]
     for name, m in rep["policy"].items():
-        if name.startswith("ai_"):
+        if name.startswith("ai_") or name == "joined":
             continue
         lines.append(f"| {name} | {m['n']} | {fmt(m['top1'])} | {fmt(m['top3'])} |")
+    j = rep["policy"]["joined"]
+    lines += ["", "## Joined decisions (decisions-v2, same rows for all three)", "",
+              "| decisions joined | rows (label and AI move present) | net top-1 | AI agreement | Max agreement |",
+              "|---|---|---|---|---|",
+              f"| {j['decisions']} | {j['n']} | {fmt(j['net_top1'])} | {fmt(j['ai_agreement'])} | "
+              f"{fmt(j['max_agreement'])} |"]
+    lines += ["", "## Value after per-side recalibration (fitted on val)", "",
+              "| set | brier | ECE | AUC | brier before | ECE before |", "|---|---|---|---|---|---|"]
+    for name, m in rep["value"]["recalibrated"].items():
+        b = rep["value"]["model"][name]
+        lines.append(f"| {name} | {fmt(m.get('brier'))} | {fmt(m.get('ece'))} | {fmt(m.get('auc'))} | "
+                     f"{fmt(b.get('brier'))} | {fmt(b.get('ece'))} |")
     lines += ["", "## Original AI baseline (rows with orig >= 0)", "",
               "| set | n | AI agreement | net top-1 on the same rows |", "|---|---|---|---|"]
     for name in ("ai_all", "ai_winners"):
@@ -169,13 +212,17 @@ def main(argv=None):
     ap.add_argument("--split", default="test", choices=["train", "val", "test"])
     ap.add_argument("--out", default=None, help="report directory (default: the checkpoint's)")
     ap.add_argument("--batch", type=int, default=1024)
+    ap.add_argument("--games", type=data.parse_games, default=data.parse_games(data.DEFAULT_GAMES),
+                    help="comma list of the index's game names to keep")
+    ap.add_argument("--decisions", default=gate.DEFAULT_DECISIONS,
+                    help="decisions-v2.jsonl, joined for Max's agreement")
     ap.add_argument("--device", default="cuda", help="cuda (falls back to cpu if absent) or cpu")
     args = ap.parse_args(argv)
 
     device = train.pick_device(args.device)
     net, ck = train.load_checkpoint(args.ckpt, device)
     scale = ck["scale"].numpy()
-    corpus = data.Corpus(args.samples, args.index)
+    corpus = data.Corpus(args.samples, args.index, games=args.games)
     lay = corpus.layout
     if lay.fields != ck["fields"] or lay.glob_names != ck["glob_names"]:
         raise ValueError("the samples' schema differs from the checkpoint's")
@@ -187,9 +234,15 @@ def main(argv=None):
 
     # Value and policy predictions of the net.
     t0 = time.time()
-    p, top1, top3 = predict(net, corpus, rows, scale, device, args.batch)
+    p, z, top1, top3 = predict(net, corpus, rows, scale, device, args.batch)
     predict_rate = round(len(rows) / max(time.time() - t0, 1e-9), 1)
     meta = corpus.meta[rows]
+    # The recalibration is fitted on the validation split and applied to the evaluated one.
+    val_rows = corpus.rows("val")
+    _, z_val, _, _ = predict(net, corpus, val_rows, scale, device, args.batch)
+    val_side = corpus.meta[val_rows, data.M_SIDE].astype(np.int64)
+    val_y = corpus.meta[val_rows, data.M_OUTCOME].astype(np.float64)
+    recal = recalibrate_fit(z_val, val_y, val_side)
     side = meta[:, data.M_SIDE].astype(np.int64)
     outcome = meta[:, data.M_OUTCOME].astype(np.int64)
     y = outcome.astype(np.float64)
@@ -203,6 +256,8 @@ def main(argv=None):
     tr_out = corpus.meta[train_rows, data.M_OUTCOME].astype(np.float64)
     const_p = float(tr_out.mean())
     constant = score_subsets(np.full(len(y), const_p), y, masks)
+    p_cal = recalibrate_apply(z, side, recal)
+    recalibrated = score_subsets(p_cal, y, masks)
 
     fit_rows = train_rows
     if len(fit_rows) > LR_FIT_ROWS:
@@ -239,6 +294,29 @@ def main(argv=None):
                        "ai_agreement": rate(ai_ok[ai_win])},
     }
 
+    # Max's agreement with the human on the joined decisions of the split (gate's join).
+    dec_index = data.load_index(args.index)
+    join_counts, picked = gate.join_decisions(corpus, args.samples, args.decisions, dec_index,
+                                              args.split, only_disagree=False)
+    jrows = np.array([r for r, _ in picked], dtype=np.int64)
+    jmax = np.array([bool(rec.get("agree_max")) for _, rec in picked], dtype=bool)
+    if len(jrows):
+        jpos = np.searchsorted(rows, jrows)
+        if not np.array_equal(rows[jpos], jrows):
+            raise ValueError("a joined decision is outside the split")
+        jl, jo, jt1 = label[jpos], orig[jpos], top1[jpos]
+        jsel = (jl >= 0) & (jo >= 0)
+    else:
+        jl = jo = jt1 = np.zeros(0, dtype=np.int64)
+        jmax = np.zeros(0, dtype=bool)
+        jsel = np.zeros(0, dtype=bool)
+    policy["joined"] = {
+        "decisions": int(len(picked)), "n": int(jsel.sum()),
+        "net_top1": rate(jt1[jsel] == 1), "ai_agreement": rate(jo[jsel] == jl[jsel]),
+        "max_agreement": rate(jmax[jsel]),
+        "join": dict(join_counts),
+    }
+
     rep = {
         "split": args.split,
         "checkpoint": os.path.basename(args.ckpt),
@@ -246,7 +324,10 @@ def main(argv=None):
         "parameters": int(net.n_params()),
         "rows": int(len(rows)),
         "value": {"model": score_subsets(p, y, masks), "baseline_constant": constant,
-                  "baseline_logistic": logistic,
+                  "baseline_logistic": logistic, "recalibrated": recalibrated,
+                  "recalibration": {("mover_player" if sd == 0 else "mover_enemy"):
+                                    {"a": a, "b": b} for sd, (a, b) in recal.items()},
+                  "recalibration_val_rows": int(len(val_rows)),
                   "constant_p": const_p, "logistic_columns": lr_names,
                   "logistic_fit_rows": int(len(fit_rows))},
         "policy": policy,

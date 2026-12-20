@@ -1,11 +1,16 @@
 """Train the battle net on the samples.
 
 Value: BCE on the win logit over all positions, weighted so that wins and losses weigh the same
-within each mover side. Policy: CE over the legal entries where label >= 0; source 0 (the
-player's hand) at weight 1, times --winner-boost when the mover won; sources 2 and 3 (enemy AI)
-at --ai-weight; source 1 is off. Every weight is also multiplied by the per-install cap weight.
+within each mover side. With --value-per-battle (the default) each value sample is also
+weighted by 1 / (its battle's kept positions), so a long battle does not outweigh a short one; the
+class weights are fitted on those weights, so the side balance still holds. Policy: CE over the
+legal entries where label >= 0; source 0 (the player's hand) at weight 1, times --winner-boost when
+the mover won; sources 2 and 3 (enemy AI) at --ai-weight; source 1 is off. Every training weight is
+also multiplied by the per-install cap weight (the value per-battle weight is not, it is its own).
 Early stopping on the validation loss (class-balanced value BCE + unboosted policy CE on source
-0). Writes best.pt, last.pt, config.json and log.jsonl into --out.
+0): training stops after --patience epochs in which none of the three checkpoints improved.
+Writes best.pt (lowest validation loss), best_value.pt (lowest validation value BCE),
+best_policy.pt (lowest validation policy CE), last.pt, config.json and log.jsonl into --out.
 """
 
 import argparse
@@ -39,6 +44,10 @@ def parse_args(argv=None):
     p.add_argument("--mix", type=int, default=model.DEFAULTS["mix"])
     p.add_argument("--kind-dim", type=int, default=model.DEFAULTS["kind_dim"])
     p.add_argument("--policy-hidden", type=int, default=model.DEFAULTS["policy_hidden"])
+    p.add_argument("--games", type=data.parse_games, default=data.parse_games(data.DEFAULT_GAMES),
+                   help="comma list of the index's game names to keep")
+    p.add_argument("--value-per-battle", action=argparse.BooleanOptionalAction, default=True,
+                   help="weight each value sample by 1 / (positions of its battle)")
     p.add_argument("--install-cap", type=int, default=5000,
                    help="positions per install counted at most this many (0 = no cap)")
     p.add_argument("--winner-boost", type=float, default=2.0)
@@ -71,8 +80,8 @@ def to_device(batch, device):
 
 
 class ResidentStore:
-    """The model columns (int16), legal kind/cell (uint8), meta (int32) and install weights of
-    the given global rows, held on `device`. batch(rows) builds the same tensors as
+    """The model columns (int16), legal kind/cell (uint8), meta (int32), install weights and
+    per-battle value factors of the given global rows, held on `device`. batch(rows) builds the same tensors as
     Corpus.batch(rows, scale) with torch ops; rows are global row indices."""
 
     def __init__(self, corpus, rows, scale, device, chunk=50000):
@@ -98,6 +107,7 @@ class ResidentStore:
         m = corpus.meta[rows]
         self.meta = torch.from_numpy(np.ascontiguousarray(m)).to(device)
         self.weight = torch.from_numpy(corpus.weight[rows]).to(device)
+        self.bw = torch.from_numpy(corpus.battle_w[rows]).to(device)
         self.scale = torch.from_numpy(np.asarray(scale, dtype=np.float32)).to(device)
         self.n = n
 
@@ -125,15 +135,15 @@ class ResidentStore:
             "n_legal": m[:, data.M_NLEG], "label": m[:, data.M_LABEL],
             "source": m[:, data.M_SOURCE], "side": m[:, data.M_SIDE],
             "outcome": m[:, data.M_OUTCOME].float(), "orig": m[:, data.M_ORIG],
-            "weight": self.weight[idx],
+            "weight": self.weight[idx], "bw": self.bw[idx],
         }
 
 
-def losses(value, logits, b, class_w, ai_weight, winner_boost, use_install_weight=True):
+def losses(value, logits, b, class_w, ai_weight, winner_boost):
     """(value loss, policy loss) as weighted means. `b` is a device batch."""
-    install = b["weight"] if use_install_weight else torch.ones_like(b["weight"])
+    install = b["weight"]
     outcome, side, src = b["outcome"], b["side"], b["source"]
-    wv = install * class_w[side, outcome.long()]
+    wv = install * b["bw"] * class_w[side, outcome.long()]
     bce = F.binary_cross_entropy_with_logits(value, outcome, reduction="none")
     value_loss = (wv * bce).sum() / wv.sum().clamp_min(1e-8)
 
@@ -151,15 +161,16 @@ def losses(value, logits, b, class_w, ai_weight, winner_boost, use_install_weigh
 
 
 def validate(net, get_batch, rows, class_w, batch):
-    """Class-balanced value BCE + unboosted policy CE on source 0 (unweighted by installs).
-    get_batch(chunk) gives the device batch of global rows `chunk`; class_w is on the device."""
+    """Class-balanced value BCE (weighted by the per-battle factor) + unboosted policy CE on
+    source 0 (unweighted by installs). get_batch(chunk) gives the device batch of global rows
+    `chunk`; class_w is on the device."""
     net.eval()
     sv, swv, sp, npol = 0.0, 0.0, 0.0, 0
     with torch.no_grad():
         for chunk in data.iterate(rows, batch):
             b = get_batch(chunk)
             value, logits = net(b["g"], b["u"], b["occ"], b["cell"], b["kind"], b["n_legal"], b["active"])
-            wv = class_w[b["side"], b["outcome"].long()]
+            wv = b["bw"] * class_w[b["side"], b["outcome"].long()]
             bce = F.binary_cross_entropy_with_logits(value, b["outcome"], reduction="none")
             sv += float((wv * bce).sum())
             swv += float(wv.sum())
@@ -173,12 +184,13 @@ def validate(net, get_batch, rows, class_w, batch):
     return {"val_loss": value_bce + policy_ce, "val_value_bce": value_bce, "val_policy_ce": policy_ce}
 
 
-def save_checkpoint(path, net, scale, layout, class_w, args, epoch, val_loss):
+def save_checkpoint(path, net, scale, layout, class_w, args, epoch, val_loss, selected="loss"):
+    """`val_loss` is the validation metric named by `selected` (loss, value or policy)."""
     torch.save({
         "state": net.state_dict(), "config": net.cfg,
         "scale": torch.from_numpy(scale), "fields": layout.fields,
         "glob_names": layout.glob_names, "class_w": np.asarray(class_w).tolist(),
-        "epoch": epoch, "val_loss": val_loss, "args": vars(args),
+        "epoch": epoch, "val_loss": val_loss, "selected": selected, "args": vars(args),
     }, path)
 
 
@@ -199,7 +211,8 @@ def main(argv=None):
     use_amp = device.type == "cuda" and not args.no_amp
     os.makedirs(args.out, exist_ok=True)
 
-    corpus = data.Corpus(args.samples, args.index, install_cap=args.install_cap)
+    corpus = data.Corpus(args.samples, args.index, install_cap=args.install_cap,
+                         games=args.games, value_per_battle=args.value_per_battle)
     print("loaded:", json.dumps(corpus.stats), flush=True)
     train_rows = corpus.rows("train")
     if args.max_train_rows and len(train_rows) > args.max_train_rows:
@@ -236,7 +249,10 @@ def main(argv=None):
 
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
-    best, bad = float("inf"), 0
+    # The best value of each checkpoint's metric so far, and the epochs without any gain.
+    best = {"loss": float("inf"), "value": float("inf"), "policy": float("inf")}
+    best_epoch = {"loss": 0, "value": 0, "policy": 0}
+    bad = 0
     log_path = os.path.join(args.out, "log.jsonl")
     with open(log_path, "w", encoding="utf-8") as log:
         for epoch in range(1, args.epochs + 1):
@@ -265,19 +281,23 @@ def main(argv=None):
             log.write(json.dumps(rec) + "\n")
             log.flush()
             print(json.dumps(rec), flush=True)
-            if val["val_loss"] < best - 1e-4:
-                best, bad = val["val_loss"], 0
-                save_checkpoint(os.path.join(args.out, "best.pt"), net, scale, lay, class_w_np,
-                                args, epoch, best)
-            else:
-                bad += 1
+            improved = False
+            for name, metric in (("loss", val["val_loss"]), ("value", val["val_value_bce"]),
+                                 ("policy", val["val_policy_ce"])):
+                if metric < best[name] - 1e-4:
+                    best[name], best_epoch[name] = metric, epoch
+                    improved = True
+                    fname = "best.pt" if name == "loss" else f"best_{name}.pt"
+                    save_checkpoint(os.path.join(args.out, fname), net, scale, lay, class_w_np,
+                                    args, epoch, metric, selected=name)
+            bad = 0 if improved else bad + 1
             save_checkpoint(os.path.join(args.out, "last.pt"), net, scale, lay, class_w_np,
                             args, epoch, val["val_loss"])
             if bad >= args.patience:
-                print(f"early stop after epoch {epoch}; best val loss {best:.5f}", flush=True)
+                print(f"early stop after epoch {epoch}", flush=True)
                 break
-    print(f"done; best val loss {best:.5f}; checkpoint {os.path.join(args.out, 'best.pt')}",
-          flush=True)
+    print("done; best epochs " + json.dumps(best_epoch) + "; best val loss "
+          + f"{best['loss']:.5f}; checkpoints in {args.out}", flush=True)
 
 
 if __name__ == "__main__":
