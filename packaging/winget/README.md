@@ -2,7 +2,8 @@
 
 `1.7.4/` holds the winget manifests of Razdor (package `indicozy.Razdor`, portable, x64), in the 1.28.0 schema.
 
-- The first version was submitted by hand: the three files of a version folder are copied into a fork of
+- The first version is submitted by hand, from the first release whose build has the winget check in
+  `src/update/managed.rs` (`1.7.4/` is only a template: that build would still update itself): the three files of a version folder are copied into a fork of
   microsoft/winget-pkgs under `manifests/i/indicozy/Razdor/<version>/`, and a pull request is opened to
   microsoft/winget-pkgs from that fork. Check the files with `winget validate` before submitting.
 - After that, CI does the updates: the `winget` job of `.github/workflows/release.yml` runs

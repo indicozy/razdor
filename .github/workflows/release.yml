@@ -45,7 +45,7 @@
 #           vedantmgoyal9/winget-releaser, which takes the release's Razdor-X.Y.Z.exe. It needs a classic PAT
 #           (public_repo) as the secret WINGET_TOKEN in its environment `winget`; without the secret the job
 #           sets status no-token and stops, so the target stays off until the owner adds it. The first version
-#           (1.7.4) was submitted by hand from packaging/winget/. The updater skips winget installs
+#           is submitted by hand from packaging/winget/ (the first release with the winget check). The updater skips winget installs
 #           (src/update/managed.rs), so the program never offers an update on its own there.
 # The `ads/` folder is not in the itch folders: the game loads its promo ad from the catalog copy under the
 # app folder (src/hub.rs install_ad), and `ads/` next to the program is only a fallback (src/ui/ads.rs).
