@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: indicozy.Razdor
+PackageVersion: 1.7.4
+InstallerType: portable
+Commands:
+  - razdor
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/indicozy/razdor/releases/download/v1.7.4/Razdor-1.7.4.exe
+    InstallerSha256: 20050513805F8212E257CFED47D38784DC735495FE646BA982481B38CB7B89C0
+ManifestType: installer
+ManifestVersion: 1.28.0

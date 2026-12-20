@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: indicozy.Razdor
+PackageVersion: 1.7.4
+PackageLocale: en-US
+Publisher: indicozy
+PackageName: Razdor
+License: GPL-3.0-only
+LicenseUrl: https://github.com/indicozy/razdor/blob/v1.7.4/LICENSE
+PackageUrl: https://github.com/indicozy/razdor
+ShortDescription: "Open engine for Discord Times: plays the original scenarios, community maps and mods."
+Moniker: razdor
+Tags:
+  - game
+  - strategy
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

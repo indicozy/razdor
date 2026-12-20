@@ -24,13 +24,13 @@
 #
 # Run by hand (Actions → Release → Run workflow), `target` picks what runs (default `build`):
 #   build     builds the programs of that commit as the run's artifacts and publishes nothing.
-#   itch, mirror, all
+#   itch, mirror, winget, all
 #             publish the existing GitHub release named by `tag` (vX.Y.Z) to that target; nothing is built.
 #   itch-test builds as for `build`, then pushes this run's files to the hidden -test itch channels.
 #             No GitHub release, no mirror, no feed. The release job runs here too: it makes the
 #             razdor-<sha> artifact that the itch job reads (it publishes nothing on a branch).
 #
-# A tag run publishes the release, then runs two more targets. Both are continue-on-error, so a failure
+# A tag run publishes the release, then runs three more targets. All are continue-on-error, so a failure
 # cannot touch the release or each other; each sets its own `status` output, which the summary job
 # writes to the run summary (continue-on-error makes needs.<job>.result read success):
 #   itch    pushes the files to itch.io (project indicozy/razdor), channels windows, linux, mac,
@@ -41,6 +41,12 @@
 #   mirror  waits (up to 30 min) until the own mirror (razdor.indicozy.dev) lists the tag, then checks the
 #           mirror's releases.json entry, that every asset link answers 200, and that its SHA256SUMS equals
 #           GitHub's. The mirror stays pull-only: CI holds no key to it.
+#   winget  opens a version-update PR to microsoft/winget-pkgs (indicozy.Razdor) from the owner's fork, with
+#           vedantmgoyal9/winget-releaser, which takes the release's Razdor-X.Y.Z.exe. It needs a classic PAT
+#           (public_repo) as the secret WINGET_TOKEN in its environment `winget`; without the secret the job
+#           sets status no-token and stops, so the target stays off until the owner adds it. The first version
+#           (1.7.4) was submitted by hand from packaging/winget/. The updater skips winget installs
+#           (src/update/managed.rs), so the program never offers an update on its own there.
 # The `ads/` folder is not in the itch folders: the game loads its promo ad from the catalog copy under the
 # app folder (src/hub.rs install_ad), and `ads/` next to the program is only a fallback (src/ui/ads.rs).
 # Spec: docs/specs/release-targets-2026-11-30.md (A1 to A6).
@@ -55,13 +61,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag vX.Y.Z: the existing release that target itch, mirror or all publishes"
+        description: "Release tag vX.Y.Z: the existing release that target itch, mirror, winget or all publishes"
         type: string
         default: ""
       target:
-        description: "build (default: builds and uploads artifacts), itch, mirror, all, or itch-test (hidden test channels)"
+        description: "build (default: builds and uploads artifacts), itch, mirror, winget, all, or itch-test (hidden test channels)"
         type: choice
-        options: [build, itch, mirror, all, itch-test]
+        options: [build, itch, mirror, winget, all, itch-test]
         default: build
 
 permissions:
@@ -628,17 +634,64 @@ jobs:
         run: |
           echo "status=failed: a step before the check (see the log)" >> "$GITHUB_OUTPUT"
 
+  winget:
+    # The winget target (see the header): a version-update PR to microsoft/winget-pkgs. It runs for a tag whose
+    # release succeeded, and for a dispatch with target winget or all. Not for itch-test.
+    needs: release
+    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.release.result == 'success') || (github.event_name == 'workflow_dispatch' && (inputs.target == 'winget' || inputs.target == 'all'))) }}
+    runs-on: windows-latest
+    continue-on-error: true
+    environment: winget
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    outputs:
+      status: ${{ steps.token.outputs.status || steps.status.outputs.status || 'failed' }}
+    steps:
+      - name: The WINGET_TOKEN secret is set
+        id: token
+        shell: bash
+        run: |
+          # An empty secret means the owner has not added it yet: the target stays off, and the job stays green.
+          if [ -z "$WINGET_TOKEN" ]; then
+            echo "::notice::WINGET_TOKEN is not set: the winget target is off"
+            echo "status=no-token" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open the version-update PR (vedantmgoyal9/winget-releaser)
+        id: releaser
+        if: ${{ steps.token.outputs.status != 'no-token' }}
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: indicozy.Razdor
+          release-tag: ${{ env.TAG }}
+          installers-regex: '^Razdor-\d+\.\d+\.\d+\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
+
+      - name: Status of the PR step
+        id: status
+        if: ${{ always() && steps.token.outputs.status != 'no-token' }}
+        shell: bash
+        run: |
+          if [ "${{ steps.releaser.outcome }}" = "success" ]; then
+            echo "status=ok" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=failed" >> "$GITHUB_OUTPUT"
+          fi
+
   summary:
     # Writes the targets table to the run summary. continue-on-error makes needs.<job>.result read success even
     # when a step failed, so the table reads each target's own `status` output; an empty one means the job
     # did not run (skipped). Runs always, after every job above.
-    needs: [release, itch, mirror]
+    needs: [release, itch, mirror, winget]
     if: always()
     runs-on: ubuntu-latest
     env:
       RELEASE: ${{ needs.release.result }}
       ITCH: ${{ needs.itch.outputs.status }}
       MIRROR: ${{ needs.mirror.outputs.status }}
+      WINGET: ${{ needs.winget.outputs.status }}
       VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.tag || github.sha }}
     steps:
       - name: Targets table
@@ -651,4 +704,5 @@ jobs:
             echo "| release (GitHub) | $VERSION | ${RELEASE:-skipped} |"
             echo "| itch | $VERSION | ${ITCH:-skipped} |"
             echo "| mirror (VPS) | $VERSION | ${MIRROR:-skipped} |"
+            echo "| winget (microsoft/winget-pkgs) | $VERSION | ${WINGET:-skipped} |"
           } >> "$GITHUB_STEP_SUMMARY"
