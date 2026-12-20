@@ -13,6 +13,7 @@ Razdor implements them.
 |---|---|
 | A battle: actions, damage, spells in battle, the end of a battle, its window | [battle.md](battle.md) |
 | How the enemy (or the hero's auto-battle) chooses its actions | [battle-ai.md](battle-ai.md), then [battle.md](battle.md) |
+| The battle net trained on players' uploaded battles (lab only) | [battle-net.md](battle-net.md) |
 | Walking on the map, routes, the clock, meeting or attacking armies, ships, fog, AI armies moving | [map-step.md](map-step.md) |
 | A building window (hall, barracks, garrison, market, sanctuary, village, shipyard), prices, wages, income, midnight and noon | [towns-economy.md](towns-economy.md) |
 | Loading a map, the new-game and new-hero windows, scenario events, quests and the journal, victory, defeat, the next campaign map | [campaign-scenario.md](campaign-scenario.md) |
