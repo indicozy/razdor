@@ -241,6 +241,51 @@ class BattleNetTest(unittest.TestCase):
             blob = f.read() + text
         self.assertFalse(any(i in blob for i in installs))
 
+    def test_resident_batch_matches_corpus(self):
+        # The resident store on the CPU gives the same tensors as Corpus.batch, for shuffled
+        # rows across shards, with a small load chunk so several chunks are used.
+        import torch
+        corpus = data.Corpus(self.root, self.index, install_cap=10)
+        scale = data.fit_scale(corpus, corpus.rows("train"))
+        subset = np.union1d(corpus.rows("train")[::2], corpus.rows("val"))
+        store = train.ResidentStore(corpus, subset, scale, torch.device("cpu"), chunk=7)
+        rows = np.random.default_rng(3).permutation(subset)[:200]
+        ref = corpus.batch(rows, scale)
+        got = store.batch(rows)
+        self.assertEqual(set(ref), set(got))
+        for k in ref:
+            g = got[k].numpy()
+            if ref[k].dtype == np.bool_:
+                self.assertEqual(g.dtype, np.bool_, k)
+                np.testing.assert_array_equal(g, ref[k], err_msg=k)
+            elif ref[k].dtype == np.float32:
+                self.assertEqual(g.dtype, np.float32, k)
+                self.assertEqual(g.shape, ref[k].shape, k)
+                self.assertTrue(np.allclose(g, ref[k], rtol=0, atol=1e-6), k)
+            else:
+                self.assertEqual(g.dtype, np.int64, k)
+                np.testing.assert_array_equal(g, ref[k], err_msg=k)
+        # Edge row 0: a kind above KIND_MAX and a cell at or above 36 map to 0 and -1; with no
+        # active own cell, active is -1.
+        k = int(store.pos[int(rows[0])])
+        store.legal[k, 0, 0] = 9
+        store.legal[k, 0, 1] = 40
+        store.x[k, store.gdim:].view(36, store.unit)[:18, corpus.layout.active] = 0
+        out = store.batch(rows[:1])
+        self.assertEqual(int(out["kind"][0, 0]), 0)
+        self.assertEqual(int(out["cell"][0, 0]), -1)
+        self.assertEqual(int(out["active"][0]), -1)
+
+    def test_resident_train_one_epoch_cpu(self):
+        out = os.path.join(self.tmp, "resident-run")
+        train.main(["--samples", self.root, "--index", self.index, "--out", out, "--epochs", "1",
+                    "--batch", "64", "--device", "cpu", "--resident"])
+        with open(os.path.join(out, "log.jsonl"), encoding="utf-8") as f:
+            rec = json.loads(f.readline())
+        self.assertTrue(rec["resident"])
+        self.assertTrue(np.isfinite(rec["val_loss"]))
+        self.assertTrue(os.path.isfile(os.path.join(out, "last.pt")))
+
     def test_active_cells(self):
         # Own cells are 0..17; the other side's cells (18..35) are never the acting unit.
         u = np.zeros((4, 36, 4), dtype=np.float32)

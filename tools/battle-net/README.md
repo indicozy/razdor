@@ -13,6 +13,9 @@ A small policy and value network over the battle samples. Needs numpy and torch;
   `model.py --unit 131 --gdim 67` prints the parameter count at the default sizes.
 - `train.py`: training with early stopping on validation. Writes `best.pt`, `last.pt`,
   `config.json` and `log.jsonl` into `--out`.
+  On cuda, `--resident` (the default there; `--no-resident` turns it off) loads the train and
+  val rows once into device tensors and builds each batch on the GPU; the numpy path stays for
+  the CPU and the tests.
 - `eval.py`: evaluates a checkpoint on `--split` (default test). Writes `report.json` and
   `report.md`.
 - `gate.py`: the human-beats-Max gate. On the decisions where the player's hand and Max
