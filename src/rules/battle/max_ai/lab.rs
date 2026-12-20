@@ -51,50 +51,102 @@ pub fn budget(nodes: u64) -> MaxBudget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Config {
     Original,
-    Max { nodes: u64, lost: bool, human: bool },
+    /// `net` scores the leaves (`MaxBudget::net_leaf`), `order` sorts the moves (`MaxBudget::net_order`);
+    /// each is the file's path and its net. Razdor lab code: both are off in the game.
+    Max { nodes: u64, lost: bool, human: bool, net: Option<LabNet>, order: Option<LabNet> },
+    /// Razdor lab code: the side plays the net's top policy move each turn (the original AI's
+    /// move where that one is not legal).
+    Policy(LabNet),
     /// The original AI with the plain roles (`experience::role_plain`, no bonus adds) on both
     /// sides' battle roles, for the sides it plays (`play_game`).
     OrigPlain,
 }
 
+/// Razdor lab code: a battle net file's path and its net (loaded once per path, see [`load_net`]).
+pub type LabNet = (&'static str, &'static value::bnet::BattleNet);
+
+/// Razdor lab code: the net of `path`, read and checked on first use (its bytes are leaked: a
+/// lab run holds a few files at most). Errors name the file, never its contents.
+fn load_net(path: &str) -> Result<LabNet, String> {
+    static NETS: std::sync::Mutex<Vec<LabNet>> = std::sync::Mutex::new(Vec::new());
+    let mut nets = NETS.lock().map_err(|_| "the net cache is poisoned".to_owned())?;
+    if let Some(&hit) = nets.iter().find(|(p, _)| *p == path) {
+        return Ok(hit);
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("the net file `{path}`: {e}"))?;
+    let net = value::bnet::BattleNet::load(&bytes).map_err(|e| format!("the net file `{path}`: {e}"))?;
+    let entry: LabNet = (Box::leak(path.to_owned().into_boxed_str()), Box::leak(Box::new(net)));
+    nets.push(entry);
+    Ok(entry)
+}
+
 impl Config {
-    /// `orig`, or `max:<nodes>` (nodes above zero) with any of `:lost` and `:human` after it, each
-    /// once.
+    /// `orig`, `origplain`, `policy=<file>`, or `max:<nodes>` (nodes above zero) with any of `:lost`,
+    /// `:human`, `:net=<file>`, `:order=<file>` after it, each once. Both nets, if given, are one file.
+    /// A path cannot hold a `:`.
     pub fn parse(s: &str) -> Result<Config, String> {
-        let bad = || format!("a configuration is `orig` or `max:<nodes>[:lost][:human]`, not `{s}`");
+        let bad = || format!("a configuration is `orig`, `origplain`, `policy=<file>` or `max:<nodes>[:lost][:human][:net=<file>][:order=<file>]`, not `{s}`");
         if s == "orig" {
             return Ok(Config::Original);
         }
         if s == "origplain" {
             return Ok(Config::OrigPlain);
         }
+        if let Some(path) = s.strip_prefix("policy=") {
+            return Ok(Config::Policy(load_net(path)?));
+        }
         let mut parts = s.strip_prefix("max:").ok_or_else(bad)?.split(':');
         let nodes = parts.next().and_then(|n| n.parse::<u64>().ok()).filter(|&n| n > 0).ok_or_else(bad)?;
         let (mut lost, mut human) = (false, false);
+        let (mut net, mut order) = (None, None);
         for flag in parts {
             let seen = match flag {
                 "lost" => std::mem::replace(&mut lost, true),
                 "human" => std::mem::replace(&mut human, true),
-                _ => return Err(bad()),
+                _ => match flag.split_once('=') {
+                    Some(("net", path)) if !path.is_empty() => {
+                        let seen = net.is_some();
+                        net = Some(load_net(path)?);
+                        seen
+                    }
+                    Some(("order", path)) if !path.is_empty() => {
+                        let seen = order.is_some();
+                        order = Some(load_net(path)?);
+                        seen
+                    }
+                    _ => return Err(bad()),
+                },
             };
             if seen {
                 return Err(bad());
             }
         }
-        Ok(Config::Max { nodes, lost, human })
+        if let (Some(a), Some(b)) = (net, order) {
+            if a.1 != b.1 {
+                return Err(format!("`net=` and `order=` are one file, not `{}` and `{}`", a.0, b.0));
+            }
+        }
+        Ok(Config::Max { nodes, lost, human, net, order })
     }
 
     pub fn label(self) -> String {
         match self {
             Config::Original => "orig".into(),
             Config::OrigPlain => "origplain".into(),
-            Config::Max { nodes, lost, human } => {
+            Config::Policy((path, _)) => format!("policy={path}"),
+            Config::Max { nodes, lost, human, net, order } => {
                 let mut label = format!("max:{nodes}");
                 if lost {
                     label.push_str(":lost");
                 }
                 if human {
                     label.push_str(":human");
+                }
+                if let Some((path, _)) = net {
+                    label.push_str(&format!(":net={path}"));
+                }
+                if let Some((path, _)) = order {
+                    label.push_str(&format!(":order={path}"));
                 }
                 label
             }
@@ -104,10 +156,14 @@ impl Config {
     /// The search's budget for this configuration (`Original` has none).
     fn budget(self) -> Option<MaxBudget> {
         match self {
-            Config::Original | Config::OrigPlain => None,
-            Config::Max { nodes, lost, human } => Some(MaxBudget {
+            Config::Original | Config::OrigPlain | Config::Policy(_) => None,
+            Config::Max { nodes, lost, human, net, order } => Some(MaxBudget {
                 lost_play: if lost { LostPlay::BestRollout } else { LostPlay::Original },
                 rollout: if human { RolloutPolicy::Human } else { RolloutPolicy::Original },
+                // Razdor lab code: one net serves both switches (`parse` checks it).
+                bnet: net.or(order).map(|(_, n)| n),
+                net_leaf: net.is_some(),
+                net_order: order.is_some(),
                 ..budget(nodes)
             }),
         }
@@ -465,6 +521,24 @@ fn play_game(o: &Opened, side: Team, a: Config, other: Config) -> Game {
         }
         let Some(id) = b.active() else { break };
         let config = if b.fighters[id].team == side { a } else { other };
+        // Razdor lab code: the policy's top legal move, else the original AI's.
+        if let Config::Policy((_, net)) = config {
+            let team = b.fighters[id].team;
+            let legal = b.legal_codes(id);
+            let top = net.eval(&b, team).1.into_iter().filter(|(c, _)| legal.contains(c)).fold(None, |best: Option<(MaxCode, f32)>, (c, l)| match best {
+                Some((_, bl)) if bl >= l => best,
+                _ => Some((c, l)),
+            });
+            match top.and_then(|(c, _)| MaxMove::from_code(c)) {
+                Some(m) => {
+                    b.play_max_move(m);
+                }
+                None => {
+                    b.auto_step();
+                }
+            }
+            continue;
+        }
         match config.budget() {
             Some(budget) => {
                 let Some(r) = b.max_choice_with(budget, Some(&tables), None) else { break };
@@ -519,16 +593,38 @@ mod tests {
     #[test]
     fn configurations_parse_and_name_themselves() {
         assert_eq!(Config::parse("orig"), Ok(Config::Original));
-        assert_eq!(Config::parse("max:600"), Ok(Config::Max { nodes: 600, lost: false, human: false }));
+        assert_eq!(Config::parse("max:600"), Ok(Config::Max { nodes: 600, lost: false, human: false, net: None, order: None }));
         assert_eq!(Config::parse("origplain"), Ok(Config::OrigPlain));
         assert_eq!(Config::OrigPlain.label(), "origplain");
         assert_eq!(Config::OrigPlain.budget(), None);
         assert_eq!(Config::parse("max:600:human:lost").map(Config::label), Ok("max:600:lost:human".into()));
-        assert_eq!(Config::Max { nodes: 4800, lost: false, human: false }.label(), "max:4800");
+        assert_eq!(Config::Max { nodes: 4800, lost: false, human: false, net: None, order: None }.label(), "max:4800");
         assert!(Config::parse("max:0").is_err());
         assert!(Config::parse("max:").is_err());
         assert!(Config::parse("max:600:lost:lost").is_err());
         assert!(Config::parse("max:600:greedy").is_err());
         assert!(Config::parse("greedy").is_err());
+    }
+
+    #[test]
+    fn net_configurations_need_a_readable_file() {
+        assert!(Config::parse("max:600:net=/nonexistent/razdor-lab-no-such.bnet").is_err());
+        assert!(Config::parse("policy=/nonexistent/razdor-lab-no-such.bnet").is_err());
+        assert!(Config::parse("max:600:net=").is_err());
+        assert!(Config::parse("max:600:greedy=x").is_err());
+    }
+
+    /// With `RAZDOR_BNET_REF` (the prefix of a .bnet file, as the bnet tests read it) the net
+    /// flags round-trip and switch the search on.
+    #[test]
+    fn net_configurations_round_trip() {
+        let Ok(prefix) = std::env::var("RAZDOR_BNET_REF") else { return };
+        let path = format!("{prefix}.bnet");
+        let s = format!("max:600:lost:net={path}:order={path}");
+        let c = Config::parse(&s).expect("a net configuration");
+        assert_eq!(c.label(), s);
+        assert_eq!(c.budget().map(|b| (b.net_leaf, b.net_order, b.bnet.is_some())), Some((true, true, true)));
+        assert!(Config::parse(&format!("max:600:net={path}:net={path}")).is_err());
+        assert_eq!(Config::parse(&format!("policy={path}")).map(Config::label), Ok(format!("policy={path}")));
     }
 }

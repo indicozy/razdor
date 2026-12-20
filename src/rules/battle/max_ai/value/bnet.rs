@@ -53,7 +53,7 @@ pub(crate) struct Config {
 }
 
 /// The net with its weights in row-major f32 vectors (a `[out, in]` matrix is `out` rows of `in`).
-pub(crate) struct BattleNet {
+pub struct BattleNet {
     cfg: Config,
     /// The raw column of each global, then of each cell field (36 rows of `unit`).
     glob_cols: Vec<usize>,
@@ -311,6 +311,30 @@ impl BattleNet {
         let n = codes.len().min(LEGAL_CAP);
         let (value, logits) = self.eval_raw(&feat, &legal, n);
         (value, codes.into_iter().zip(logits).collect())
+    }
+
+    /// The win logit alone, for `side` (the side to move), with no legal list: the leaf
+    /// score of the search (`MaxBudget::net_leaf`). Same features as [`BattleNet::eval`].
+    pub(crate) fn value(&self, b: &Battle, side: Team) -> f32 {
+        let mut feat = vec![0i16; features()];
+        let _ = b.max_features(side, &mut feat);
+        self.eval_raw(&feat, &[], 0).0
+    }
+}
+
+// Razdor lab code: a net is compared and shown by identity, so `MaxBudget` (which holds a
+// `&'static BattleNet` and derives `Eq`) keeps its derives. The weights are never printed.
+impl PartialEq for BattleNet {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for BattleNet {}
+
+impl std::fmt::Debug for BattleNet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BattleNet")
     }
 }
 

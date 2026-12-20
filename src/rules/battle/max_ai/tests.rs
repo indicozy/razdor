@@ -1192,3 +1192,16 @@ fn mopup_does_not_hold_when_the_last_enemy_can_kill_or_outhit_the_heal() {
     turn_of(&mut bt, 1);
     assert!(mopup_plan(&bt, Team::Player).is_none(), "a hit that can kill one of ours");
 }
+
+/// Razdor lab code: the net's leaf score is for the searching side. The mover's logit flips
+/// when the other side is to move, and a score stays strictly inside the terminal wins.
+#[test]
+fn net_leaf_score_reads_the_side_to_move() {
+    for z in [-8.0f32, -1.5, 0.0, 0.3, 4.0] {
+        let mine = net_leaf_score(z, true);
+        assert_eq!(net_leaf_score(z, false), -mine);
+        assert!(mine.abs() < WIN);
+    }
+    assert_eq!(net_leaf_score(0.0, true), 0);
+    assert!(net_leaf_score(4.0, true) > 0 && net_leaf_score(4.0, false) < 0);
+}

@@ -95,6 +95,11 @@ const SHORT_SALT: StateKey = 0x5348_4f52_5420_524f_4c4c_4f55_5420_2020;
 /// Tells the table entries of the player model's searches from the original's ([`MaxBudget::key_salt`]).
 const MODEL_SALT: StateKey = 0x4d4f_4445_4c20_4f50_504f_4e45_4e54_2020;
 /// Tells the table entries of the human rollouts' searches apart ([`MaxBudget::key_salt`]).
+/// Razdor lab code: the table keys of a search that reads the battle net (`MaxBudget::key_salt`).
+const NET_LEAF_SALT: StateKey = 0x4c45_4146_2020_4e45_5420_5343_4f52_4500;
+
+const NET_SALT: StateKey = 0x524e_4554_2020_4c41_4253_414c_5420_0002;
+
 const HUMAN_SALT: StateKey = 0x4855_4d41_4e20_524f_4c4c_4f55_5453_0001;
 /// A quick fight's proof of a win ([`Search::forced_win`], [`MaxStakes::Quick`]): at most
 /// this many actions ahead and this many positions, or `FORCED_SHARE` times a node budget's
@@ -182,6 +187,15 @@ pub struct MaxBudget {
     pub lost_play: LostPlay,
     /// The rollouts' moves ([`RolloutPolicy`]); the table keys are salted apart from the original's.
     pub rollout: RolloutPolicy,
+    /// Razdor lab code: the trained battle net ([`value::bnet::BattleNet`]), read by the two
+    /// switches below. `None` in the game and in every fixed budget.
+    pub(crate) bnet: Option<&'static value::bnet::BattleNet>,
+    /// Razdor lab code: a leaf past the root's children (ply 2 on) is scored by the net's win
+    /// logit, not by a rollout ([`Search::net_leaf`]). Needs `bnet`.
+    pub net_leaf: bool,
+    /// Razdor lab code: the search's move order keeps the original's pick first and sorts the rest
+    /// by the net's policy logit ([`Battle::max_order_net`]). Needs `bnet`.
+    pub net_order: bool,
 }
 
 impl MaxBudget {
@@ -189,17 +203,29 @@ impl MaxBudget {
     fn key_salt(&self) -> StateKey {
         let model = if self.player_model { MODEL_SALT } else { 0 };
         let human = if self.rollout == RolloutPolicy::Human { HUMAN_SALT } else { 0 };
-        model ^ human
+        // Razdor lab code: the net's values and orders are kept apart from the rest's.
+        let net = if self.net_leaf() || self.net_order() { NET_SALT } else { 0 };
+        model ^ human ^ net
+    }
+
+    /// The leaf score is the net's (the lab's switch and its net both there).
+    fn net_leaf(&self) -> bool {
+        self.net_leaf && self.bnet.is_some()
+    }
+
+    /// The move order is the net's (the lab's switch and its net both there).
+    fn net_order(&self) -> bool {
+        self.net_order && self.bnet.is_some()
     }
 
     /// The battle on screen: [`MAX_AI_BUDGET`] per decision, and the lost-position play
     /// [`LostPlay::BestRollout`] (measured 2026-12-01, see [`LostPlay`]).
-    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::BestRollout, rollout: RolloutPolicy::Original };
+    pub const GAME: MaxBudget = MaxBudget { time: Some(MAX_AI_BUDGET), max_depth: MAX_DEPTH, max_nodes: u64::MAX, short_rollouts: false, parallel: true, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::BestRollout, rollout: RolloutPolicy::Original, bnet: None, net_leaf: false, net_order: false };
 
     /// No clock: at most `max_depth` actions ahead and `max_nodes` positions, the same
     /// choice on any machine.
     pub const fn fixed(max_depth: u32, max_nodes: u64) -> MaxBudget {
-        MaxBudget { time: None, max_depth, max_nodes, short_rollouts: false, parallel: false, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original }
+        MaxBudget { time: None, max_depth, max_nodes, short_rollouts: false, parallel: false, prefetch: false, player_model: false, guard: false, lost_play: LostPlay::Original, rollout: RolloutPolicy::Original, bnet: None, net_leaf: false, net_order: false }
     }
 }
 
@@ -423,6 +449,13 @@ impl Battle {
     /// (in tactical worth, a kill counting its whole worth again), heals, the rest of the
     /// cells' actions, steps, a pass.
     fn max_order(&self, id: usize, own: bool) -> Vec<MaxMove> {
+        self.max_order_net(id, own, None)
+    }
+
+    /// [`Battle::max_order`], with the rest sorted by `net`'s policy logits when given (Razdor
+    /// lab code, `MaxBudget::net_order`): the logits descending, ties in the order above. The
+    /// original's pick stays first.
+    fn max_order_net(&self, id: usize, own: bool, net: Option<&value::bnet::BattleNet>) -> Vec<MaxMove> {
         let legal = self.max_moves(id, own);
         // The original's own pick, even where the retreat rule of `max_moves` drops it: it stays
         // the first move and the floor of the root's choice (Safety: the `max_beats_the_original_on_*` tests).
@@ -444,6 +477,12 @@ impl Battle {
         };
         let mut rest: Vec<Plan> = legal.iter().copied().filter(|&p| MaxMove(Some(p)) != original).collect();
         rest.sort_by_key(|p| std::cmp::Reverse(key(p)));
+        if let Some(net) = net {
+            let logits = net.eval(self, self.fighters[id].team).1;
+            let logit = |p: &Plan| logits.iter().find(|(c, _)| *c == MaxMove(Some(*p)).code()).map_or(f32::NEG_INFINITY, |&(_, l)| l);
+            // A stable sort: the logits' ties keep the order above.
+            rest.sort_by(|a, b| logit(b).total_cmp(&logit(a)));
+        }
         std::iter::once(original).chain(rest.into_iter().map(|p| MaxMove(Some(p)))).collect()
     }
 
@@ -734,7 +773,7 @@ impl Battle {
         let mut root = self.clone();
         root.log.clear();
         root.stale_reads.borrow_mut().clear();
-        let mut moves = root.max_order(id, true);
+        let mut moves = root.max_order_net(id, true, budget.bnet.filter(|_| budget.net_order()));
         if budget.guard || root.max_guard {
             moves = root.guard_moves(id, moves);
         }
@@ -763,8 +802,10 @@ impl Battle {
             salt: budget.key_salt(),
             model: budget.player_model,
             human: budget.rollout == RolloutPolicy::Human,
+            net: budget.bnet.filter(|_| budget.net_leaf()),
+            net_order: budget.bnet.filter(|_| budget.net_order()),
         };
-        let all_moves = root.max_order(id, false);
+        let all_moves = root.max_order_net(id, false, budget.bnet.filter(|_| budget.net_order()));
         let mut done = None;
         // The depth-1 scores with their moves, before the filter below (`LostPlay::BestRollout`).
         let mut first: Option<(Vec<MaxMove>, Vec<i64>)> = None;
@@ -836,6 +877,16 @@ impl Battle {
             elapsed: t0.elapsed(),
         })
     }
+}
+
+/// Razdor lab code: the net's leaf score for the searching side. `logit` is the win logit for
+/// the side to move; `mover_is_searching` says whether that is the searching side. The win
+/// probability (2p - 1) maps onto the search scale strictly inside (-WIN, WIN): the terminal
+/// wins and losses stay exact.
+fn net_leaf_score(logit: f32, mover_is_searching: bool) -> i64 {
+    let z = if mover_is_searching { logit as f64 } else { -(logit as f64) };
+    let q = 2.0 / (1.0 + (-z).exp()) - 1.0;
+    (q * (WIN - 1) as f64).round() as i64
 }
 
 /// The move of a depth-1 search with the highest exact rollout score, and that score: the first of
@@ -919,6 +970,10 @@ struct Search<'a> {
     model: bool,
     /// The rollouts' moves are the human policy's ([`RolloutPolicy::Human`]).
     human: bool,
+    /// Razdor lab code: the net that scores the leaves past the root's children (`MaxBudget::net_leaf`).
+    net: Option<&'static value::bnet::BattleNet>,
+    /// Razdor lab code: the net that orders the moves (`MaxBudget::net_order`).
+    net_order: Option<&'static value::bnet::BattleNet>,
 }
 
 /// The rollouts of one node's leaves played ahead on other threads ([`MaxBudget::prefetch`],
@@ -1269,6 +1324,8 @@ impl<'a> Search<'a> {
             salt: self.salt,
             model: self.model,
             human: self.human,
+            net: self.net,
+            net_order: self.net_order,
         }
     }
 
@@ -1456,7 +1513,7 @@ impl<'a> Search<'a> {
         let mut best = if maxing { -INF } else { INF };
         let mut best_move = None;
         let own = b.fighters[id].team == self.side && !self.forced;
-        let mut order = b.max_order(id, own);
+        let mut order = b.max_order_net(id, own, self.net_order);
         if let Some(i) = first.and_then(|f| order.iter().position(|&m| m == f)) {
             let m = order.remove(i);
             order.insert(0, m);
@@ -1526,6 +1583,11 @@ impl<'a> Search<'a> {
         if b.outcome() != Outcome::Ongoing || ply > ROLLOUT_PLIES {
             return b.max_eval(self.side);
         }
+        // Razdor lab code: the net scores the leaves from ply 2 on; the root's children keep
+        // their rollouts (the safety floor and the lost-position fallback's values).
+        if let Some(net) = self.net.filter(|_| ply >= 2) {
+            return self.net_leaf(net, b);
+        }
         // The root's children keep full rollouts: the first iteration's safety rule weighs
         // each action by the original's own play to the end.
         let short = self.short && ply >= 2;
@@ -1565,6 +1627,24 @@ impl<'a> Search<'a> {
             for &k in &chain[..keyed] {
                 t.rollout_add(k, v);
             }
+        }
+        v
+    }
+
+    /// Razdor lab code: a leaf scored by the net ([`net_leaf_score`]), cached under its own key
+    /// (`NET_LEAF_SALT`) when the tables are on.
+    fn net_leaf(&mut self, net: &value::bnet::BattleNet, b: &Battle) -> i64 {
+        let key = self.tables.map(|_| b.max_key(self.side) ^ self.salt ^ NET_LEAF_SALT);
+        if let (Some(t), Some(k)) = (self.tables, key) {
+            if let Some(v) = t.rollout_get(k) {
+                self.rollout_hits += 1;
+                return v;
+            }
+        }
+        let mover = b.active().map_or(self.side, |i| b.fighters[i].team);
+        let v = net_leaf_score(net.value(b, mover), mover == self.side);
+        if let (Some(t), Some(k)) = (self.tables, key) {
+            t.rollout_add(k, v);
         }
         v
     }
