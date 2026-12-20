@@ -286,7 +286,7 @@ fn run_enemy(b: &mut Battle, next: Option<&BattleAct>, max: &MaxMoves) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use super::*;
@@ -303,7 +303,7 @@ mod tests {
     use razdor_wire::analytics::BattleOutcome;
     use razdor_wire::frame;
 
-    fn header() -> ReplayHeader {
+    pub(crate) fn header() -> ReplayHeader {
         header_with(ExperimentalRules::default())
     }
 
@@ -326,7 +326,7 @@ mod tests {
     /// acts are recorded (`Begin`, then each accepted act or a pass). The enemy's turns are not
     /// recorded, unless `screen_shape`: then each is recorded as the battle screen records a computer
     /// turn it plays itself, a `HeroAutoStep` that plays it. Returns the battle's start and its acts.
-    fn played(c: &Arc<Content>, dt: &crate::dt::install::DtInstall, screen_shape: bool, rules: ExperimentalRules) -> Option<(BattleStart, Vec<BattleAct>, BattleOutcome)> {
+    pub(crate) fn played(c: &Arc<Content>, dt: &crate::dt::install::DtInstall, screen_shape: bool, rules: ExperimentalRules) -> Option<(BattleStart, Vec<BattleAct>, BattleOutcome)> {
         played_in(c, dt, screen_shape, rules, 0..8)
     }
 
@@ -380,7 +380,7 @@ mod tests {
     /// (`max_choice` with a small fixed budget) as the battle screen does: each enemy decision is
     /// recorded as the engine records it. Returns the start, the player's acts, the enemy's
     /// recorded moves and the result.
-    fn played_max(c: &Arc<Content>, dt: &crate::dt::install::DtInstall) -> Option<(BattleStart, Vec<BattleAct>, Vec<Entry>, BattleOutcome)> {
+    pub(crate) fn played_max(c: &Arc<Content>, dt: &crate::dt::install::DtInstall) -> Option<(BattleStart, Vec<BattleAct>, Vec<Entry>, BattleOutcome)> {
         let (m, s) = biggest(dt);
         for i in 0..8.min(s.armies.len()) {
             let mut g0: Game = fresh(c, &m, &s);
@@ -426,7 +426,7 @@ mod tests {
         None
     }
 
-    fn entries(acts: &[BattleAct]) -> Vec<Entry> {
+    pub(crate) fn entries(acts: &[BattleAct]) -> Vec<Entry> {
         acts.iter().enumerate().map(|(i, a)| Entry { at: Stamp { stretch: i as u64, ask: 0 }, input: Input::Player(PlayerAction::Battle(a.clone())) }).collect()
     }
 
@@ -445,7 +445,7 @@ mod tests {
     }
 
     /// The fetched frame of a record of `entries` with its metadata's game and mod hash.
-    fn fetched_entries(header: &ReplayHeader, start: &BattleStart, entries: &[Entry], outcome: BattleOutcome, game: &str, mod_hash: Option<&str>) -> Vec<u8> {
+    pub(crate) fn fetched_entries(header: &ReplayHeader, start: &BattleStart, entries: &[Entry], outcome: BattleOutcome, game: &str, mod_hash: Option<&str>) -> Vec<u8> {
         let record = cut_bytes(header, start, entries).unwrap();
         let meta = serde_json::json!({
             "game": game,

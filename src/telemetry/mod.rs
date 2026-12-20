@@ -17,6 +17,7 @@ pub mod events;
 pub mod jitter;
 pub mod native;
 pub mod perf;
+pub mod samples;
 pub mod queue;
 pub mod sanitize;
 pub mod state;
