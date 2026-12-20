@@ -90,7 +90,7 @@ fn open(b: &Battle, id: usize, source: u8) -> Open {
 }
 
 /// Each legal decision as (kind, cell, fighter), the cell relative to the mover (`cell_of`).
-fn encode(b: &Battle, id: usize, codes: &[MaxCode]) -> Vec<[u8; 3]> {
+pub(crate) fn encode(b: &Battle, id: usize, codes: &[MaxCode]) -> Vec<[u8; 3]> {
     let team = b.fighters[id].team;
     let moves = b.moves(id);
     let mut next_move = 0;

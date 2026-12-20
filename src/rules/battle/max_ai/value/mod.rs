@@ -13,3 +13,6 @@
 
 pub(crate) mod features;
 // `net` is left out until the search reads the net (`MaxBudget::value_net`): its evaluation has no caller.
+
+// The battle net f32 evaluation of the exported .bnet (lab code: no caller in the game yet).
+pub(crate) mod bnet;
