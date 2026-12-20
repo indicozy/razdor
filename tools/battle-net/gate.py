@@ -47,6 +47,7 @@ ACT_RE = re.compile(r"^MaxMove\(Some\(Act\((\d+), (\w+)\)\)\)$")
 MOVE_RE = re.compile(r"^MaxMove\(Some\(Move\(Slot \{ row: (\w+), col: (\d+) \}\)\)\)$")
 PASS_RE = re.compile(r"^MaxMove\(Some\(Pass\)\)$")
 PLAYER_ACT_RE = re.compile(r"ActWith \{ target: (\d+), kind: (\d+) \}")
+PLAYER_MOVE_RE = re.compile(r"MoveActive \{ to: Slot \{ row: (\w+), col: (\d+) \} \}")
 
 
 def parse_max_move(text):
@@ -84,12 +85,28 @@ def match_entry(legal, n_legal, parsed):
     return int(hits[0]) if len(hits) else -1
 
 
-def player_act_entry(text):
-    """(kind, fighter) of a player_act string like 'ActWith { target: 15, kind: 2 }', or None."""
-    m = PLAYER_ACT_RE.search(text or "")
-    if not m:
-        return None
-    return int(m.group(2)), int(m.group(1))
+def player_act_key(text):
+    """(form, (kind, cell, fighter)) of a player_act string, in match_entry's terms: ActWith
+    {target, kind} is an act on that fighter, MoveActive {to} a move to that own cell, Pass the
+    pass. None for anything else (or no text)."""
+    text = text or ""
+    m = PLAYER_ACT_RE.search(text)
+    if m:
+        return "act", (int(m.group(2)), None, int(m.group(1)))
+    m = PLAYER_MOVE_RE.search(text)
+    if m and m.group(1) in ROW_CODES and int(m.group(2)) < COLS:
+        return "move", (KIND_MOVE, ROW_CODES[m.group(1)] * COLS + int(m.group(2)), None)
+    if text.strip() == "Pass":
+        return "pass", (KIND_PASS, None, None)
+    return None
+
+
+def entry_is(entry, key):
+    """True when a legal entry (kind, cell, fighter) is the given key; None fields are not
+    compared."""
+    kind, cell, fighter = key
+    return (int(entry[0]) == kind and (cell is None or int(entry[1]) == cell)
+            and (fighter is None or int(entry[2]) == fighter))
 
 
 class Join:
@@ -201,13 +218,15 @@ def run_gate(args):
         if mi < 0:
             counts["max_entry_miss"] += 1
             continue
-        pa = player_act_entry(rec.get("player_act"))
+        pa = player_act_key(rec.get("player_act"))
         lab = int(corpus.meta[row, data.M_LABEL])
-        if pa is not None and lab >= 0:
+        if pa is not None and 0 <= lab < int(n_legal[i]):
+            # The sample's label entry should be the move the player actually made.
             counts["label_checked"] += 1
-            ent = feat_legal[i][lab]
-            if int(ent[0]) == pa[0] and int(ent[2]) == pa[1]:
+            counts["label_checked_" + pa[0]] += 1
+            if entry_is(feat_legal[i][lab], pa[1]):
                 counts["label_matches_player_act"] += 1
+                counts["label_matches_" + pa[0]] += 1
         counts["entry_matched"] += 1
         keep.append(i)
         max_idx.append(mi)

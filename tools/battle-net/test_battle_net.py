@@ -285,10 +285,18 @@ class BattleNetTest(unittest.TestCase):
         self.assertEqual(gate.match_entry(legal, 3, (8, None, None)), -1)
         self.assertEqual(gate.match_entry(legal, 0, (8, None, None)), -1)
 
-    def test_player_act_entry(self):
-        self.assertEqual(gate.player_act_entry("ActWith { target: 15, kind: 2 }"), (2, 15))
-        self.assertIsNone(gate.player_act_entry("MoveActive { to: 3 }"))
-        self.assertIsNone(gate.player_act_entry(None))
+    def test_player_act_key(self):
+        self.assertEqual(gate.player_act_key("ActWith { target: 15, kind: 2 }"), ("act", (2, None, 15)))
+        self.assertEqual(gate.player_act_key("MoveActive { to: Slot { row: Back, col: 4 } }"),
+                         ("move", (7, 10, None)))
+        self.assertEqual(gate.player_act_key("Pass"), ("pass", (8, None, None)))
+        self.assertIsNone(gate.player_act_key("MoveActive { to: Slot { row: Nope, col: 1 } }"))
+        self.assertIsNone(gate.player_act_key(None))
+        self.assertIsNone(gate.player_act_key(""))
+        entry = np.array([2, 255, 15], dtype=np.uint8)
+        self.assertTrue(gate.entry_is(entry, (2, None, 15)))
+        self.assertFalse(gate.entry_is(entry, (2, None, 14)))
+        self.assertFalse(gate.entry_is(entry, (8, None, None)))
 
     def test_auc_and_ece_helpers(self):
         p = np.array([0.1, 0.4, 0.35, 0.8])
