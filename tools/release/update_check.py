@@ -373,6 +373,8 @@ def game_env(display, xdg, saves, log, dt_dir):
         "RAZDOR_LOG": str(log),
         "RAZDOR_SAVE_DIR": str(saves),
         "RAZDOR_SIZE": "1280x800",
+        # A release check is not a player: each run would be counted as a new player.
+        "RAZDOR_TELEMETRY": "off",
     })
     if dt_dir:
         env["RAZDOR_DT_DIR"] = dt_dir
@@ -778,6 +780,8 @@ def carry_env(display, base, log):
         "RAZDOR_LOG": str(log),
         "RAZDOR_SAVE_DIR": str(base / "saves"),
         "RAZDOR_SIZE": "1280x800",
+        # A release check is not a player: each run would be counted as a new player.
+        "RAZDOR_TELEMETRY": "off",
         "RAZDOR_NO_AUDIO": "1",
         "ALSA_CONFIG_PATH": str(base / "asound.conf"),
     })

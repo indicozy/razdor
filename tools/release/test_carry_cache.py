@@ -212,5 +212,16 @@ class JobsTests(HermeticTestCase):
         self.assertIn("could not start", rows[0][2])
 
 
+class TelemetryOffTests(unittest.TestCase):
+    """Release checks run the game with telemetry off, whatever the owner's shell says."""
+
+    def test_game_and_carry_envs_turn_telemetry_off(self):
+        with unittest.mock.patch.dict(os.environ, {"RAZDOR_TELEMETRY": "on"}):
+            env = uc.game_env(":99", Path("/x/xdg"), Path("/x/saves"), Path("/x/log"), None)
+            self.assertEqual(env["RAZDOR_TELEMETRY"], "off")
+            env = uc.carry_env(":99", Path("/x/base"), Path("/x/log"))
+            self.assertEqual(env["RAZDOR_TELEMETRY"], "off")
+
+
 if __name__ == "__main__":
     unittest.main()

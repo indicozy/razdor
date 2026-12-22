@@ -130,7 +130,89 @@ fn render_shows_settings_and_only_the_log_tail() {
     assert!(html.contains("line 100"));
     assert!(html.contains("line 41\n"));
     assert!(!html.contains("line 40\n"));
-    assert!(html.contains("Log tail (60 of 100 lines)"));
+    assert!(html.contains("Log tail (60 of 100 lines, 0 stack lines left out)"));
+}
+
+fn report_with_log(log: Vec<String>) -> CrashReport {
+    serde_json::from_value(serde_json::json!({
+        "schema": 1,
+        "install_id": "0123456789abcdef0123456789abcdef",
+        "razdor": "1.5.5",
+        "platform": "linux",
+        "game": "base",
+        "screen": "battle",
+        "at": 0,
+        "settings": {},
+        "panic_text": "panicked at x",
+        "log": log,
+        "has_save": false
+    }))
+    .expect("parses")
+}
+
+fn html_of(log: Vec<String>) -> String {
+    let report = report_with_log(log);
+    render(LOC, MSG, &[Detail { item: sample_item("linux", None), report: Some(report) }], 1, None)
+}
+
+#[test]
+fn stack_lines_are_left_out_of_the_tail_and_counted() {
+    let mut log: Vec<String> = (1..=30).map(|i| format!("[{i}.0] tick {i}")).collect();
+    log.push("panic at battle.rs".into());
+    log.push("  0: libfoo.so+0x1234".into());
+    log.push("[ 12.840] 1: razdor::battle::step".into());
+    log.push("    at /src/combat.rs:99".into());
+    log.push("razdor+0x99".into());
+    log.push("frames:".into());
+    log.push(String::new());
+    log.push("[ 13.000] tail line".into());
+    let html = html_of(log);
+    assert!(html.contains("Log tail (32 of 38 lines, 6 stack lines left out)"), "{html}");
+    assert!(html.contains("tail line"));
+    assert!(!html.contains("libfoo.so"));
+    assert!(!html.contains("combat.rs:99"));
+    assert!(!html.contains("razdor+0x99"));
+}
+
+#[test]
+fn the_panic_section_still_shows_the_stack() {
+    let mut report = report_with_log(vec!["[1.0] start".into()]);
+    report.panic_text = "panicked\n  0: libfoo.so+0x1234\n    at /src/x.rs:1".into();
+    let html = render(LOC, MSG, &[Detail { item: sample_item("linux", None), report: Some(report) }], 1, None);
+    assert!(html.contains("<h3>Panic</h3><pre>panicked\n  0: libfoo.so+0x1234\n    at /src/x.rs:1</pre>"), "{html}");
+}
+
+#[test]
+fn a_map_line_outside_the_shown_tail_is_shown_above_escaped() {
+    let mut log = vec!["[1.0] map: file=<a>.DTm".to_string()];
+    log.extend((1..=100).map(|i| format!("[{i}.0] tick {i}")));
+    let html = html_of(log);
+    let above = html.find("map: file=&lt;a&gt;.DTm").expect("the map line is shown");
+    assert!(above < html.find("Log tail (").expect("heading"), "{html}");
+    assert!(!html.contains("map: file=<a>"));
+}
+
+#[test]
+fn a_map_line_inside_the_shown_tail_is_not_repeated_above() {
+    let mut log: Vec<String> = (1..=100).map(|i| format!("[{i}.0] tick {i}")).collect();
+    log.push("[101.0] map: file=b.DTm title=y".into());
+    let html = html_of(log);
+    assert_eq!(html.matches("map: file=b.DTm").count(), 1, "{html}");
+    assert!(!html.contains("Last map (not in the tail)"));
+}
+
+#[test]
+fn normal_lines_and_their_numbers_are_kept() {
+    let log: Vec<String> = vec![
+        "[1.0] start from /home/alice".into(),
+        "fine, not a frame: ok".into(),
+        "line 3 at home".into(),
+        "[ 4.5] library loaded".into(),
+    ];
+    let html = html_of(log);
+    assert!(html.contains("Log tail (4 of 4 lines, 0 stack lines left out)"));
+    assert!(html.contains("library loaded"));
+    assert!(html.contains("fine, not a frame"));
 }
 
 #[test]
