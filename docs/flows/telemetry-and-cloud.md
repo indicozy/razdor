@@ -45,7 +45,7 @@ GitHub Pages and GitVerse Pages keep the old hand-made site (the `gh-pages` bran
 | `GET /v1/bench`, `POST /v1/bench` | performance test reports (last 50) | account key |
 | `GET /v1/public/stats` | the site's counter: top maps of the last 7 days, the hardest maps (≥ 20 starts), top games; aggregates only, computed at most once an hour, CORS open | none |
 | `GET /healthz` | `ok` | none |
-| `GET /admin`, `POST /admin/login`, `POST /admin/unban`, `POST /admin/crash/status` | the dashboard (password, cookie session): overview cards with week-over-week changes, health badges, charts with release marks (`?days=7\|30\|90`), sortable maps and FPS tables, crash groups with a "new" tag and crashes per 100 players; works on phones and in dark mode. A crash group can be marked resolved or not solved: resolved groups are listed last, and their crashes received up to the mark are left out of the top counts and crashes per 100 players (a report that arrives after the mark counts again) | password |
+| `GET /admin`, `POST /admin/login`, `POST /admin/unban`, `POST /admin/crash/status` | the dashboard (password, cookie session): overview cards with week-over-week changes, health badges, charts with release marks (`?days=7\|30\|90`), sortable maps and FPS tables, crash groups with a "new" tag and crashes per 100 players; works on phones and in dark mode. A crash group can be marked resolved or not solved: resolved groups are listed last, and their crashes received up to the mark are left out of the top counts and crashes per 100 players (a report that arrives after the mark counts again); a group's page shows each report's log tail (the last 60 lines, stack lines such as `N: name`, `at`, `lib…so+0x…` and `razdor+0x…` left out; the last map line is shown above when it is outside that tail) | password |
 | `GET /admin/api/summary.json` | the dashboard's numbers as JSON (`?days=` as above) | admin token or session |
 
 The admin listing `GET /v1/battles` pages by keyset on `(received_at, id)`: `limit` defaults to 1000 (at most
@@ -176,7 +176,7 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   context (no allocation, no `std::fs`), and skips it after a panic (`note_panicked`).
 - `src/telemetry/crash.rs`: `note_panic` (from `diag.rs`'s panic hook, after the quiet check), `collect`
   (at the first `set_context` of the run: queues the pending report with the consent yes, with the cleaned last 200 lines of
-  `razdor.previous.log`), `answer` and `queue_save` (the save item waits for the report's server id).
+  `razdor.previous.log`, and the last `map: file=` line first when it falls outside those 200 (`crash::log_tail`)), `answer` and `queue_save` (the save item waits for the report's server id).
 - `src/telemetry/sanitize.rs`: `Paths` replaces the home folder, the install folder, the saves folder and
   the save names by `<home>`, `<dt>`, `<saves>`, `<save>`. The longest names go first, both separators,
   ASCII case ignored.
@@ -355,7 +355,7 @@ records nothing, the batch validates, the 7-day sweep, the run's restart, progre
 cadence, the counters once a session, the older save, the settings diff, the map hash), and covers the state file, the queue
 (reopen, cap, refusal, purge), the gates (before consent only the ping; no, delete and new id), the
 sender (2xx, refusal, throttle backoff, consent items never sent without consent, an unreachable host
-that does not block enqueueing and keeps the queue under 5 MB), the crash report (cleaned log, no
+that does not block enqueueing and keeps the queue under 5 MB), the crash report (cleaned log with the last map line kept, no
 question without a yes, the save only on «Отправить») and the sanitizer. `ui::main_menu::tests` covers
 the new rows' list. `telemetry::battles::tests` covers the packing (deterministic, the header validates, the
 hash and length match the bytes, the record reads back), the send time (the next UTC hour), no record without

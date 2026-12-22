@@ -133,8 +133,39 @@ fn device_cell(value: &Option<String>) -> String {
 }
 
 /// The last `n` lines of a log, in order.
-fn tail(lines: &[String], n: usize) -> &[String] {
+fn tail<T>(lines: &[T], n: usize) -> &[T] {
     &lines[lines.len().saturating_sub(n)..]
+}
+
+/// The mark of the map line the game's perf log writes when a map opens.
+const MAP_MARK: &str = "map: file=";
+
+/// The line after an optional `[ 12.840]` stamp, with the stamp cut off.
+fn unstamped(line: &str) -> &str {
+    let t = line.trim_start();
+    if let Some(rest) = t.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let inner = &rest[..end];
+            if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ' ') {
+                return rest[end + 1..].trim_start();
+            }
+        }
+    }
+    t
+}
+
+/// A stack line the page leaves out of the log tail: a frame `N: name`, its `at path`, a
+/// `libX.so+0x…` or `razdor+0x…` address, the `frames:` header, or an empty line.
+fn is_stack_line(line: &str) -> bool {
+    let s = unstamped(line);
+    let numbered = s.split_once(": ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let lib_frame = s.starts_with("lib") && s.contains(".so+0x");
+    s.is_empty()
+        || numbered
+        || lib_frame
+        || s.starts_with("at ")
+        || s.starts_with("razdor+0x")
+        || s.starts_with("frames:")
 }
 
 /// The page's body: the group's heading, its status, its reports and each report's settings and log
@@ -205,12 +236,19 @@ fn render_report(d: &Detail) -> String {
         }
         b.push_str("</tbody></table>");
     }
-    let log = tail(&report.log, LOG_TAIL_LINES).join("\n");
+    let kept: Vec<String> = report.log.iter().filter(|l| !is_stack_line(l)).cloned().collect();
+    let shown = tail(&kept, LOG_TAIL_LINES);
+    let stack = report.log.len() - kept.len();
+    if let Some(i) = kept.iter().rposition(|l| l.contains(MAP_MARK)) {
+        if i < kept.len() - shown.len() {
+            b.push_str(&format!("<p class=\"muted\">Last map (not in the tail):</p><pre>{}</pre>", esc(&kept[i])));
+        }
+    }
     b.push_str(&format!(
-        "<h3>Log tail ({} of {} lines)</h3><pre>{}</pre>",
-        report.log.len().min(LOG_TAIL_LINES),
+        "<h3>Log tail ({} of {} lines, {stack} stack lines left out)</h3><pre>{}</pre>",
+        shown.len(),
         report.log.len(),
-        esc(&log)
+        esc(&shown.join("\n"))
     ));
     b.push_str(&format!("<h3>Panic</h3><pre>{}</pre></details></section>", esc(&report.panic_text)));
     b

@@ -294,6 +294,25 @@ pub fn tail_lines(text: &str, n: usize) -> Vec<&str> {
     lines
 }
 
+/// The mark of the map line the perf log writes when a map opens (`src/ui/perf_log.rs`).
+const MAP_MARK: &str = "map: file=";
+
+/// The log lines sent with a report: the last `n` lines, and the last map line first when it falls
+/// outside them, so the map is kept even in a long session. `n` is at least 1.
+pub fn log_tail(text: &str, n: usize) -> Vec<&str> {
+    let tail = tail_lines(text, n);
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len() - tail.len();
+    match lines.iter().rposition(|l| l.contains(MAP_MARK)) {
+        Some(i) if i < start => {
+            let mut out = vec![lines[i]];
+            out.extend_from_slice(&lines[lines.len() - (n - 1)..]);
+            out
+        }
+        _ => tail,
+    }
+}
+
 /// `s` cut to `n` characters (the wire limits count characters).
 fn cut(s: String, n: usize) -> String {
     if s.chars().count() <= n {
@@ -327,7 +346,7 @@ pub fn collect(
     let pending: Pending = serde_json::from_slice(&bytes).ok()?;
     let log: Vec<String> = previous_log
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|t| tail_lines(&t, LOG_LINES).into_iter().map(|l| cut(paths.clean(l), limits::MAX_LOG_LINE_CHARS)).collect())
+        .map(|t| log_tail(&t, LOG_LINES).into_iter().map(|l| cut(paths.clean(l), limits::MAX_LOG_LINE_CHARS)).collect())
         .unwrap_or_default();
     let install_id = razdor_wire::InstallId::parse(&hub.install_id()).ok()?;
     let report = CrashReport {
@@ -422,6 +441,40 @@ mod tests {
         let paths = Paths::new(Some(Path::new("/home/alice")), Some(Path::new("/home/alice/Games/DT")), None, &[]);
         assert_eq!(paths.clean(last[0]), "[100.0] line 100 <dt>/maps/a.DTm");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_map_line_outside_the_tail_is_sent_first_then_the_last_199_lines() {
+        let mut text = String::from("[1.0] start\n[2.0] map: file=a.DTm title=x\n");
+        for i in 0..300 {
+            text.push_str(&format!("[{i}.0] tick {i}\n"));
+        }
+        let last = log_tail(&text, LOG_LINES);
+        assert_eq!(last.len(), LOG_LINES);
+        assert_eq!(last[0], "[2.0] map: file=a.DTm title=x");
+        assert_eq!(last[1], "[101.0] tick 101");
+        assert_eq!(last[LOG_LINES - 1], "[299.0] tick 299");
+    }
+
+    #[test]
+    fn the_map_line_inside_the_tail_keeps_the_plain_tail() {
+        let mut text = String::new();
+        for i in 0..300 {
+            text.push_str(&format!("[{i}.0] tick {i}\n"));
+        }
+        text.push_str("[300.0] map: file=b.DTm title=y\n");
+        let last = log_tail(&text, LOG_LINES);
+        assert_eq!(last, tail_lines(&text, LOG_LINES));
+        assert_eq!(last[LOG_LINES - 1], "[300.0] map: file=b.DTm title=y");
+    }
+
+    #[test]
+    fn no_map_line_keeps_the_plain_tail() {
+        let mut text = String::new();
+        for i in 0..300 {
+            text.push_str(&format!("[{i}.0] tick {i}\n"));
+        }
+        assert_eq!(log_tail(&text, LOG_LINES), tail_lines(&text, LOG_LINES));
     }
 
     #[test]
