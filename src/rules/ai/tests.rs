@@ -2309,6 +2309,28 @@ fn off_screen_battles_keep_the_static_side_records() {
 }
 
 #[test]
+fn a_side_of_more_than_twelve_living_units_is_cached() {
+    // A garrison plus the player's units left there can pass 12 living units: the cache hit
+    // must not index past the 12 records of a side.
+    let mut s = map();
+    s.armies = vec![army(1, (30, 10), 4, ENEMY, 0, &[troop(6, 0, 1)]), army(2, (31, 10), 2, ALLY, 0, &[troop(4, 0, 2)])];
+    let g = start(&s);
+    let cc = g.content.clone();
+    let one = army_units(&cc, &g.world.armies[0]);
+    let big = Side { units: (0..14).flat_map(|_| one.clone()).collect(), defence: 0, strength_defence: 0, bare: false };
+    let other = Side { units: army_units(&cc, &g.world.armies[1]), defence: 0, strength_defence: 0, bare: false };
+    let mut old = [[0; RECORDS]; 2];
+    old[0] = [7; RECORDS];
+    old[1] = [9; RECORDS];
+    let mut cache = SimCache { records: old, ..SimCache::default() };
+    let r = cache.get(&cc, &big, &other);
+    let after = cache.records;
+    cache.records = old;
+    assert_eq!(cache.get(&cc, &big, &other), r);
+    assert_eq!(cache.records, after);
+}
+
+#[test]
 fn an_ai_battle_between_armies_records_the_clash_for_the_map() {
     // The same fight as `an_ai_battle_beats_a_side_whose_end_strength_is_0`: the attacker
     // (army 1) wins, so it is the clash's winner. The record is what the interface takes for
