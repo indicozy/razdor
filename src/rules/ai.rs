@@ -1007,8 +1007,11 @@ impl SimCache {
         let records = self.records;
         if let Some(p) = self.played.get(&key).and_then(|v| v.iter().find(|p| p.reads.iter().all(|&(k, i, dmg, killable)| (records[k][i] <= dmg) == killable))) {
             let (r, counts, left) = (p.result, p.counts, p.left);
+            // A garrison plus the player's units left there can pass 12; only the first 12
+            // have records, as `fill_records` does.
             for k in 0..2 {
-                self.records[k][..counts[k]].copy_from_slice(&left[k][..counts[k]]);
+                let n = counts[k].min(RECORDS);
+                self.records[k][..n].copy_from_slice(&left[k][..n]);
             }
             frame_probe::count(Counter::FightHits);
             return r;
