@@ -666,6 +666,15 @@ Defaults = По умолчанию
 
 # Adding a map («Добавить карту…» in the new-game window, src/ui/map_import.rs)
 Add a map… = Добавить карту…
+Enable the mod = Включить мод
+Download ({mb} MB) = Скачать ({mb} МБ)
+The map «{title}» was made with the mod «{mod}». = Карта «{title}» сделана для мода «{mod}».
+The map «{title}» was made with the mod «{mod}», which you do not have. = Карта «{title}» сделана для мода «{mod}», которого у вас нет.
+The map «{title}» was made with the mod «{mod}», which is not in the catalog. = Карта «{title}» сделана для мода «{mod}», которого нет в каталоге.
+These maps were made with the mod «{mod}». = Эти карты сделаны для мода «{mod}».
+These maps were made with the mod «{mod}», which you do not have. = Эти карты сделаны для мода «{mod}», которого у вас нет.
+These maps were made with the mod «{mod}», which is not in the catalog. = Эти карты сделаны для мода «{mod}», которого нет в каталоге.
+The mod could not be switched to now. = Мод сейчас не включить.
 A .DTm file or a .zip archive: an archive may hold a campaign or several maps. = Файл .DTm или архив .zip: в архиве может быть кампания или несколько карт.
 Discord Times maps and archives = Карты Discord Times и архивы
 All files = Все файлы
@@ -684,7 +693,7 @@ Keep the old = Не заменять
 Maps added: {n} = Добавлено карт: {n}
 Nothing was added: the maps are already in the game. = Ничего не добавлено: такие карты уже есть в игре.
 Cannot copy the map: {e}. = Не удалось скопировать карту: {e}.
-«{file}» uses units or items that are not in your game ({ids}): it needs a mod, and it may work wrongly. It cannot be started. = «{file}» использует воинов или предметы, которых нет в вашей игре ({ids}): ей нужен мод, и она может работать неправильно. Начать её нельзя.
+«{file}» uses units or items that are not in your game ({ids}): it needs a mod. It cannot be started. = «{file}» использует воинов или предметы, которых нет в вашей игре ({ids}): ей нужен мод. Начать её нельзя.
 The map «{title}» uses units or items that are not in your game ({ids}). It needs a mod, so it cannot be started. = Карта «{title}» использует воинов или предметы, которых нет в вашей игре ({ids}). Ей нужен мод, поэтому её нельзя начать.
 The save «{name}» uses units or items that are not in your game ({ids}). It was made with another mod: choose that mod and load it again. = Сохранение «{name}» использует воинов или предметы, которых нет в вашей игре ({ids}). Оно сделано с другим модом: выберите этот мод и загрузите снова.
 units {units}; items {items} = воины {units}; предметы {items}

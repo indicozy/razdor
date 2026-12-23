@@ -26,6 +26,15 @@ rules-menu-1280 | scenarios:РК1-Начало пути | 1280x800 | RAZDOR_SCEN
 rules-preset-1280 | scenarios:РК1-Начало пути | 1280x800 | RAZDOR_SCENE_RULES=1;RAZDOR_SCENE_EXPERIMENTAL=bless,poison,spells,merchant,rear,store
 load-manual-1280 | load | 1280x800 |
 load-auto-1280 | load:auto | 1280x800 |
+# The import's window over a map that needs a mod (the mod «Evolution», the map «Дальняя провинция»):
+# its offer as the state says; the start's window with the download offer.
+import-notice-checking-1280 | import-notice:checking | 1280x800 | LANG=ru_RU.UTF-8
+import-notice-installed-1280 | import-notice:installed | 1280x800 | LANG=ru_RU.UTF-8
+import-notice-download-1280 | import-notice:download | 1280x800 | LANG=ru_RU.UTF-8
+import-notice-busy-1280 | import-notice:busy | 1280x800 | LANG=ru_RU.UTF-8
+import-notice-missing-1280 | import-notice:missing | 1280x800 | LANG=ru_RU.UTF-8
+import-notice-unknown-1280 | import-notice:unknown | 1280x800 | LANG=ru_RU.UTF-8
+start-notice-download-1280 | start-notice:download | 1280x800 | LANG=ru_RU.UTF-8
 authors-1280 | authors:25 | 1280x800 |
 fonts-1280 | fonts | 1280x800 |
 # The world map and its windows

@@ -73,7 +73,7 @@ impl Lacking {
     }
 }
 
-fn lang_code() -> &'static str {
+pub(super) fn lang_code() -> &'static str {
     match lang() {
         Lang::En => "en",
         Lang::Ru => "ru",
@@ -87,7 +87,7 @@ fn check_installed(local: &std::path::Path, base: &std::path::Path, missing: &Un
 }
 
 /// The download of mod `id` from the catalog (its cached copy), on a thread.
-fn start_download(local: PathBuf, id: String) -> Receiver<Result<(), String>> {
+pub(super) fn start_download(local: PathBuf, id: String) -> Receiver<Result<(), String>> {
     let (tx, rx) = channel();
     let lg = lang();
     let spawned = std::thread::Builder::new().name("lacking-download".into()).spawn(move || {

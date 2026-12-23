@@ -43,6 +43,7 @@ pub mod items_view;
 pub mod jukebox;
 pub mod keymap;
 pub mod lacking;
+pub mod map_lacking;
 pub mod language;
 pub mod game_import;
 pub mod launch;
@@ -647,6 +648,7 @@ impl App {
             let built = build_mod(&local, &base, id.as_deref());
             self.apply_mod(id, built);
             self.lacking_switched();
+            self.map_offer_switched();
         }
     }
 
@@ -665,6 +667,7 @@ impl App {
             }
         }
         self.lacking_switched();
+        self.map_offer_switched();
         // A choice made meanwhile starts now (a holiday switch that landed during this one keeps its turn).
         if let Some(next) = holiday::queued_next(self.mod_queued.take(), self.active_mod.as_deref()) {
             self.choose_mod(next);
@@ -1640,6 +1643,7 @@ impl App {
             // The holiday look's files (the music, the bell, the sleigh) are kept the same way (`holiday_start::files_tick`).
             holiday_start::files_tick(holiday::start_due(&self.audio.settings, holiday::today()), holiday_start::game_ready(self.assets.dt.is_some(), game_import::busy()));
             self.poll_mod_switch();
+            self.poll_map_lacking();
             self.poll_lacking();
             self.poll_map_repair();
         });
@@ -1981,9 +1985,9 @@ impl App {
                 let pick = scenario.and_then(|i| Some((self.scenarios.get(i)?, self.dt_content.clone()?)));
                 // A map that names units or items the install lacks (a mod's files damaged or removed)
                 // is not started: the game would panic on them (`map_refs`), so the list stays.
-                let lacking = pick.as_ref().is_some_and(|(entry, content)| !razdor::rules::map_refs::unknown(&entry.scenario, content).is_empty());
-                if lacking {
-                    self.message = Some(tr("This map needs units or items the install does not have: a mod's files may be damaged or missing.").into());
+                let unknown = pick.as_ref().map(|(e, c)| (*e, razdor::rules::map_refs::unknown(&e.scenario, c))).filter(|(_, u)| !u.is_empty());
+                if let Some((entry, unknown)) = unknown {
+                    map_lacking::show_start(entry, &unknown);
                     Some(Screen::ScenarioSelect)
                 } else {
                     new_game::class_select(game, &self.demo, pick, &self.assets)
@@ -2326,6 +2330,7 @@ impl App {
         if let Some(written) = map_import::modal() {
             self.maps_written(&written);
         }
+        self.map_lacking_frame();
         // «Обновить игру из архива…»: its question, progress or notice, over the settings.
         game_import::modal();
         // The saves of an older release (`ui::saves_move`): its popup or its result, over the screen.

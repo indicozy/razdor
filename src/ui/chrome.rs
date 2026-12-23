@@ -2852,6 +2852,21 @@ pub fn marble_label_width(h: f32, label: &str) -> f32 {
     })
 }
 
+/// True when [`button_label`] cuts `label` with «…» on a marble button `h` tall and `width` wide
+/// (its size as the button draws it: the fit, then the grown size where it fits).
+pub fn marble_label_cut(h: f32, label: &str, width: f32) -> bool {
+    let g = super::display::button_grow();
+    super::typography::Role::Button.with(|| {
+        let normal = super::widgets::fit_size(label, width - 10.0, label_size(h / g, 1.0));
+        let grown = if g > 1.0 { super::dt_font::legacy_metrics_if(true, || super::display::grown_label_size(normal, g, width - 10.0, |s| measure(label, s).width)) } else { normal };
+        let is_grown = grown > normal;
+        super::dt_font::legacy_metrics_if(is_grown, || {
+            let size = if is_grown { grown } else { normal };
+            super::widgets::ellipsize(label, width - 10.0, size) != label
+        })
+    })
+}
+
 /// The width `label` takes on a pill `h` tall, as [`pill_button`] draws it (before the fit to the pill).
 pub fn pill_label_width(h: f32, label: &str) -> f32 {
     let mut width = 0.0;

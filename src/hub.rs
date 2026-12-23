@@ -30,6 +30,7 @@
 
 mod mods;
 /// Which mod a refused save needs (1552): pure decision, see the module.
+pub mod map_mod;
 pub mod save_mod;
 
 pub use mods::*;

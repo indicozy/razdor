@@ -406,6 +406,21 @@ fn groups(maps: &[(&str, u8, &str)]) -> Vec<Group> {
         .collect()
 }
 
+/// The map files of a group, its chapters too, in the order the group lists them.
+fn group_files<'a>(scenarios: &'a [ScenarioEntry], g: &Group) -> Vec<&'a str> {
+    std::iter::once(&g.first).chain(&g.chapters).map(|&m| scenarios[m].file.as_str()).collect()
+}
+
+/// The group a picked map name (a map file's stem, as `pick_map` takes it) names: the first whose
+/// map's stem is that name, else the first with a map file that starts with it. `groups` holds
+/// each group's map files, already without their extension.
+fn pick_index(groups: &[Vec<&str>], name: &str) -> Option<usize> {
+    groups
+        .iter()
+        .position(|files| files.contains(&name))
+        .or_else(|| groups.iter().position(|files| files.iter().any(|f| f.starts_with(name))))
+}
+
 /// Whether a group belongs to the base game's group under a played mod (1445b, 1445c): every map
 /// of it, its chapters too, is `base_game`, so a campaign moves as a unit and a campaign with a
 /// map the mod changed stays in the main part.
@@ -1152,13 +1167,21 @@ fn scenario_select_screen(scenarios: &[ScenarioEntry], has_install: bool, mods: 
             BASE_OPEN.with(|b| b.set(open));
         }
     }
+    // A pick of a map in the base group opens that group first, so the pick below finds it.
+    if let Some(name) = PICK.with(|p| p.borrow().clone()) {
+        let groups: Vec<Vec<&str>> = main.iter().chain(&base).map(|g| group_files(scenarios, g)).collect();
+        if pick_index(&groups, &name).is_some_and(|i| i >= main_len) {
+            BASE_OPEN.with(|b| b.set(true));
+        }
+    }
     let base_open = base_count > 0 && BASE_OPEN.with(Cell::get);
     let mut list = main;
     if base_open {
         list.extend(base);
     }
     if let Some(name) = PICK.with(|p| p.borrow_mut().take()) {
-        if let Some(i) = list.iter().position(|g| std::iter::once(&g.first).chain(&g.chapters).any(|&m| scenarios[m].file.starts_with(&name))) {
+        let groups: Vec<Vec<&str>> = list.iter().map(|g| group_files(scenarios, g)).collect();
+        if let Some(i) = pick_index(&groups, &name) {
             PICKED.with(|p| p.set(i));
             PICKED_MAP.with(|p| p.set(None));
             if super::snapshot::card_scene() {
@@ -2837,5 +2860,16 @@ mod tests {
         for f in [LangFilter::Russian, LangFilter::English] {
             assert!(f.keeps(MapLang::Unknown), "{f:?} keeps an unknown map");
         }
+    }
+
+    #[test]
+    fn a_pick_finds_the_group_whose_map_stem_is_the_name_first() {
+        let groups = vec![vec!["map10"], vec!["map1", "map1b"], vec!["other"], vec!["v1.2 map"]];
+        assert_eq!(pick_index(&groups, "map1"), Some(1), "exact stem beats an earlier prefix");
+        assert_eq!(pick_index(&groups, "map1b"), Some(1), "a chapter's stem");
+        assert_eq!(pick_index(&groups, "map"), Some(0), "else the first whose file starts with it");
+        assert_eq!(pick_index(&groups, "v1.2 map"), Some(3), "a dot in the name is not an extension");
+        assert_eq!(pick_index(&groups, "v1"), Some(3), "a prefix may end before the dot");
+        assert_eq!(pick_index(&groups, "missing"), None, "no group");
     }
 }

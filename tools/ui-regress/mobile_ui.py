@@ -145,6 +145,13 @@ SCREENS = [
     ("load-lacking-download", "load-lacking:downloadable", {"LANG": "ru_RU.UTF-8"}),
     ("load-lacking-confirm", "load-lacking:confirm", {"LANG": "ru_RU.UTF-8"}),
     ("load-lacking-installed-long", "load-lacking:installed-long", {"LANG": "ru_RU.UTF-8"}),
+    # The import's window over a map that needs a mod (the states of `import-notice:<state>`).
+    ("import-notice-installed", "import-notice:installed", {"LANG": "ru_RU.UTF-8"}),
+    ("import-notice-download", "import-notice:download", {"LANG": "ru_RU.UTF-8"}),
+    ("import-notice-busy", "import-notice:busy", {"LANG": "ru_RU.UTF-8"}),
+    ("import-notice-missing", "import-notice:missing", {"LANG": "ru_RU.UTF-8"}),
+    ("import-notice-unknown", "import-notice:unknown", {"LANG": "ru_RU.UTF-8"}),
+    ("start-notice-download", "start-notice:download", {"LANG": "ru_RU.UTF-8"}),
     ("custom-battle", "custom-battle", {}),
     ("victory", "victory:РК1-Начало пути", {}),
     # An event's rewards (a player's report 1453): mana, a joined unit and items; and more rows.

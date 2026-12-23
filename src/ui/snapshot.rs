@@ -6,7 +6,7 @@
 //! `RAZDOR_SNOWFALL=0` turns the falling snow off (the setting «Снегопад»; the snow on the land stays) on the map and in the menu.
 //!
 //! Scenes (`<map>` is a map file name of the install without `.DTm`, e.g. `РК3-Столица`):
-//! `title`, `fonts` (sample lines in many scripts), `update` (a made-up release on offer), `authors[:<seconds>]`, `options[:<group>]`, `scenarios[:<map>]`, `import-notice` (the scenario list with «Добавить карту…»'s notice), `tutorial`, `holiday-welcome` (the main menu with the holiday look's welcome window up), `load[:manual|auto[:<row>]]`, `editor[:<map>[:<text to find>]]`, `classes:<map>`, `map:<map>[:x,y]`, `minimap:<map>`, `clash:<map>` (the first two armies fight on the explored map), `walk:<map>:dx,dy` (the
+//! `title`, `fonts` (sample lines in many scripts), `update` (a made-up release on offer), `authors[:<seconds>]`, `options[:<group>]`, `scenarios[:<map>]`, `import-notice[:<state>]` (the scenario list with «Добавить карту…»'s notice; with a state, the refused map «Дальняя провинция» needs the mod «Evolution» and its window shows the offer: `checking`, `installed`, `download`, `busy` (the download runs), `missing` (not in the catalog), `unknown`), `start-notice:download` (the start's window with the download offer), `tutorial`, `holiday-welcome` (the main menu with the holiday look's welcome window up), `load[:manual|auto[:<row>]]`, `editor[:<map>[:<text to find>]]`, `classes:<map>`, `map:<map>[:x,y]`, `minimap:<map>`, `clash:<map>` (the first two armies fight on the explored map), `walk:<map>:dx,dy` (the
 //! hero sets off that many cells away), `building:<map>:<n>`
 //! (the hero in the n-th building; `:barracks`, `:garrison`, `:market`, `:sanctuary` open that tab; `:store` makes it his with loot and opens its store (the store tab shows only with `RAZDOR_SCENE_EXPERIMENTAL=store`, the switch «Склад в своих зданиях»); `:market-pack` the market's pack list), `army:<map>[:<n>[:<unit id>[:<level>]]]` (squad member n selected, made that unit at that level), `journal:<map>` / `hero:<map>[:<tab>]`, `spells:<map>` (`spells-pages:<map>`: 20 spells, page 2 open),
 //! `menu:<map>`, `defeat:<map>` (the lost battle's report), `event:<map>:<n>` (the map's event n's window; `RAZDOR_SCENE_LOST=<id>,…` adds its lost-items row; `RAZDOR_SCENE_JOINED=<id>,…` and `RAZDOR_SCENE_LEFT=<id>,…` its units rows),`learnt:<map>[:<id>,…]` (the event window with new spells, the hero with no mana), `report:<map>[:<gold>]` (the noon report), `settings:<map>[:<group>|keys]` (`<group>`: map, battle, screen, controls, other; `keys`: Razdor's keys window over the controls group), `battle:<map>:<n>` (against the n-th army), `hub[:<tab>[:<id>[:<search>]]]` ("Maps and mods"), `studio-start` (Razdor Studio's start page), `studio[:<folder>][:<map>][:<army>][:<option>…]` (Razdor Studio on a package folder, the hello-story sample by default: that map shown, that army selected; options `drawer`, `scale=<pct>`, `tool=<name>`, `brush=<n>`), `custom` (the custom battle
@@ -661,6 +661,22 @@ fn game_from_save(app: &mut App) -> Result<Option<Game>, String> {
     Ok(Some(game))
 }
 
+/// The window of a map that needs a mod (`import-notice:<state>`, `start-notice:<state>`): the
+/// offer its `state` names (see the header); the map and the mod are made up, no hub is read.
+fn map_lacking_scene(start: bool, state: &str) {
+    use razdor::hub::save_mod::Offer;
+    let download = || Offer::Download { id: "evolution".into(), size: 12_862_927 };
+    let (offer, checked, busy) = match state {
+        "checking" => (Offer::Unknown, false, false),
+        "installed" => (Offer::Installed { id: "evolution".into() }, true, false),
+        "download" => (download(), true, false),
+        "busy" => (download(), true, true),
+        "missing" => (Offer::NotInCatalog { id: "evolution".into() }, true, false),
+        _ => (Offer::Unknown, true, false),
+    };
+    super::map_lacking::show_scene(start, offer, checked, busy);
+}
+
 fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
     let mut parts = scene.split(':');
     let kind = parts.next().unwrap_or_default();
@@ -720,17 +736,28 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             return Ok(());
         }
         // `import-notice`: the scenario list with «Добавить карту…»'s notice over it (the maps
-        // written, and a warning about a map that needs a mod), as an import leaves it.
+        // written, and a map that needs a mod and cannot be started), as an import leaves it.
         "import-notice" => {
             app.screen = Screen::ScenarioSelect;
+            if let Some(state) = parts.next() {
+                map_lacking_scene(false, state);
+                return Ok(());
+            }
             super::map_import::notice(
                 razdor::i18n::tr("Add a map…"),
                 vec![
                     razdor::trf!("Maps added: {n}", n = 2),
                     "Fresh.DTm, Other.DTm".to_string(),
-                    razdor::trf!("«{file}» uses units or items that are not in your game ({ids}): it needs a mod, and it may work wrongly. It cannot be started.", file = "Mod.DTm", ids = "units 104; items 35"),
+                    razdor::trf!("«{file}» uses units or items that are not in your game ({ids}): it needs a mod. It cannot be started.", file = "Mod.DTm", ids = "units 104; items 35"),
                 ],
             );
+            return Ok(());
+        }
+        // `start-notice:download`: the start's window of a map whose mod is in the catalog (the
+        // download offer; the other states of `import-notice` work here too).
+        "start-notice" => {
+            app.screen = Screen::ScenarioSelect;
+            map_lacking_scene(true, parts.next().unwrap_or("download"));
             return Ok(());
         }
         "tutorial" => {
