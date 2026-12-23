@@ -28,6 +28,39 @@ pub const CODES: &[Code] = &[
                   Fix: move some choices to a follow-up node, or merge similar ones.",
     },
     Code {
+        id: "D003",
+        title: "more than 2 dialog choices",
+        explain: "A dialog has more than 2 choices (a warning). The game's dialog window shows at most two\n\
+                  choices, and a list window for more does not exist yet.\n\
+                  Fix: keep two choices, or split the dialog into several dialogs.",
+    },
+    Code {
+        id: "D004",
+        title: "dialog picture path is not inside the package",
+        explain: "The picture of a dialog (`picture = \"…\"`) is an absolute path, or it goes up with `..`,\n\
+                  so it does not name a file in the package.\n\
+                  Fix: write a relative path under the package, such as picture = \"pictures/gate.png\".",
+    },
+    Code {
+        id: "D005",
+        title: "dialog picture file is missing",
+        explain: "The picture named by a dialog's `picture` is not in the package.\n\
+                  Fix: add the PNG file at that path, or correct the name in the dialog.",
+    },
+    Code {
+        id: "D006",
+        title: "dialog picture is not a PNG",
+        explain: "The file named by a dialog's `picture` cannot be read as a PNG picture.\n\
+                  Fix: save the picture as a PNG file and give its path in the dialog.",
+    },
+    Code {
+        id: "D007",
+        title: "dialog picture is too large",
+        explain: "The dialog's picture is wider than 640 pixels or taller than 480 pixels, the size of\n\
+                  the original game's event picture.\n\
+                  Fix: scale the picture down to at most 640 by 480 pixels.",
+    },
+    Code {
         id: "M001",
         title: "map entry is outside the map",
         explain: "A map entry (a unit, a building or a start point) has coordinates outside the map's\n\

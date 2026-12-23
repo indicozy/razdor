@@ -180,6 +180,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use crate::pack::files::Files;
+    use crate::rules::game::Event;
 
     #[test]
     fn the_hash_follows_the_content_not_the_order() {
@@ -324,4 +325,196 @@ mod tests {
         assert!(hello_plays, "hello-story opens and plays 30 days");
     }
 
+    /// Prints the trace lines since `printed` (each once).
+    fn route_print_trace(g: &Game, printed: &mut usize) {
+        use crate::rules::triggers::Trace;
+        let Some(trace) = g.triggers.trace.as_ref() else { return };
+        for (at, t) in &trace[*printed..] {
+            match t {
+                Trace::Fired { trigger, moment } => println!("FIRED {trigger} (on {moment}) at minute {at}"),
+                Trace::Dialog { id, choices } => println!("DIALOG {id} choices {choices:?} at minute {at}"),
+                Trace::Answer { dialog, choice } => println!("ANSWER {dialog} {choice:?}"),
+                Trace::Spawn { army } => println!("SPAWN {army} at minute {at}"),
+                Trace::End(e) => println!("END {e:?} at minute {at}"),
+                other => println!("TRACE {other:?} at minute {at}"),
+            }
+        }
+        *printed = trace.len();
+    }
+
+    /// Answers what the story and the scripts ask (the first choice, «yes»), auto-plays a battle
+    /// the hero walked into (`fight_it_out`, the AI on both sides), and prints the trace.
+    /// `false` when the hero lost the battle.
+    fn route_settle(g: &mut Game, events: Vec<Event>, printed: &mut usize) -> bool {
+        use crate::rules::ai::real_maps::fight_it_out;
+        use crate::rules::battle::Outcome;
+        let mut queue = events;
+        for _ in 0..10_000 {
+            queue.extend(g.drain_events());
+            if let Some(e) = queue.pop() {
+                if let Event::Package(d) = e {
+                    let choice = d.choices.first().cloned();
+                    println!("DIALOG-ANSWER {} -> {:?}", d.id, choice);
+                    queue.extend(g.answer_story_dialog(&d.id, choice.as_deref()));
+                    route_print_trace(g, printed);
+                }
+                continue;
+            }
+            if g.pending_question().is_some() {
+                queue.extend(g.answer_question(true));
+                continue;
+            }
+            if g.foe.is_some() {
+                let at = g.tile();
+                let o = fight_it_out(g);
+                println!("BATTLE at ({}, {}): {o:?}", at.0, at.1);
+                route_print_trace(g, printed);
+                if o == Outcome::Defeat {
+                    return false;
+                }
+                continue;
+            }
+            break;
+        }
+        route_print_trace(g, printed);
+        true
+    }
+
+    /// How one route line ended.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Leg {
+        Arrived,
+        Unreachable,
+        Timeout,
+        Dead,
+    }
+
+    /// The explored cell a click can target that is nearer to `to` than the hero is, the nearest
+    /// such to `to`. `None` when the hero stands at the closest point he can reach.
+    fn route_frontier(g: &Game, to: crate::rules::map::Tile) -> Option<crate::rules::map::Tile> {
+        let dist = |a: crate::rules::map::Tile, b: crate::rules::map::Tile| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+        let here = dist(g.tile(), to);
+        let (w, h) = (g.world.map.w, g.world.map.h);
+        let mut best: Option<(i32, crate::rules::map::Tile)> = None;
+        for y in 0..h {
+            for x in 0..w {
+                let t = (x, y);
+                let k = dist(t, to);
+                if k < here && best.is_none_or(|(bk, _)| k < bk) && g.can_target(t) {
+                    best = Some((k, t));
+                }
+            }
+        }
+        best.map(|(_, t)| t)
+    }
+
+    /// Walks the hero to `to` with the game's own planner (`set_destination`, then `tick`), as a
+    /// click does; re-plans after a stop, like the replay walker.
+    fn route_walk(g: &mut Game, to: crate::rules::map::Tile, printed: &mut usize) -> Leg {
+        for _ in 0..400 {
+            if g.tile() == to {
+                return Leg::Arrived;
+            }
+            if !g.moving() && !g.set_destination(to) {
+                // The planner targets explored cells only: walk to the fog's edge nearest `to`
+                // (a normal click, the hero sees more on the way), then ask again.
+                let Some(step) = route_frontier(g, to) else { return Leg::Unreachable };
+                println!("FRONTIER {step:?} on the way to {to:?}");
+                if !g.set_destination(step) {
+                    return Leg::Unreachable;
+                }
+            }
+            for _ in 0..2000 {
+                let ev = g.tick(1.0);
+                if !route_settle(g, ev, printed) || g.hero().hp <= 0 {
+                    return Leg::Dead;
+                }
+                if !g.moving() {
+                    break;
+                }
+            }
+        }
+        if g.tile() == to {
+            Leg::Arrived
+        } else {
+            Leg::Timeout
+        }
+    }
+
+    /// Waits `days` days (the game's wait, battles and dialogs answered as they come).
+    fn route_wait_days(g: &mut Game, days: u64, printed: &mut usize) -> Leg {
+        use crate::rules::clock::MINUTES_PER_DAY;
+        let end = g.clock.total_minutes() + (days * MINUTES_PER_DAY) as f64;
+        for _ in 0..200_000 {
+            if g.clock.total_minutes() >= end {
+                return Leg::Arrived;
+            }
+            let ev = g.wait(4);
+            if !route_settle(g, ev, printed) || g.hero().hp <= 0 {
+                return Leg::Dead;
+            }
+        }
+        Leg::Timeout
+    }
+
+    /// Plays a package's route at the rules level, no window. Env: `RAZDOR_DT_DIR` (the install),
+    /// `RAZDOR_PACK_PLAY` (the package folder), `RAZDOR_PACK_ROUTE` (a text file, one `x,y` waypoint
+    /// per line; `#` lines are comments, `wait N` waits N days). Each waypoint is walked with the
+    /// normal planner; an unreachable one is reported and skipped. Prints each fired trigger, each
+    /// dialog and its answer (the first choice), each battle (auto-played) and the ending. Stops
+    /// when the hero dies. Run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn play_route_from_env() {
+        use crate::dt::install::ENV_VAR;
+        use crate::rules::content::{Content, HeroClass};
+        use crate::rules::game::Game;
+        use crate::rules::map::Tile;
+        use std::sync::Arc;
+        let folder = PathBuf::from(std::env::var_os("RAZDOR_PACK_PLAY").expect("RAZDOR_PACK_PLAY is not set"));
+        let route_file = PathBuf::from(std::env::var_os("RAZDOR_PACK_ROUTE").expect("RAZDOR_PACK_ROUTE is not set"));
+        let dt_dir = std::env::var_os(ENV_VAR).expect("RAZDOR_DT_DIR is not set");
+        let route = std::fs::read_to_string(&route_file).unwrap_or_else(|e| panic!("route file: {e}"));
+        let dt = DtInstall::load(Path::new(&dt_dir)).unwrap();
+        let base = Arc::new(Content::from_dt(&dt));
+        let opened = open(&folder, None, lang(), &dt).unwrap_or_else(|e| panic!("open: {e}"));
+        let content = Arc::new(base.with_package(opened.units.clone(), opened.items.clone()));
+        let mut g = Game::from_scenario(content, &opened.scenario, HeroClass::Knight);
+        g.triggers.trace = Some(Vec::new());
+        opened.start(&mut g);
+        let mut printed = 0usize;
+        let mut unreachable: Vec<String> = Vec::new();
+        let mut dead = false;
+        for (n, raw) in route.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let leg = if let Some(days) = line.strip_prefix("wait ") {
+                let days: u64 = days.trim().parse().unwrap_or_else(|_| panic!("route line {}: bad wait", n + 1));
+                route_wait_days(&mut g, days, &mut printed)
+            } else {
+                let (x, y) = line.split_once(',').unwrap_or_else(|| panic!("route line {}: want x,y", n + 1));
+                let to: Tile = (
+                    x.trim().parse().unwrap_or_else(|_| panic!("route line {}: bad x", n + 1)),
+                    y.trim().parse().unwrap_or_else(|_| panic!("route line {}: bad y", n + 1)),
+                );
+                route_walk(&mut g, to, &mut printed)
+            };
+            println!("LEG {} {line}: {leg:?} (hero at {:?}, minute {:.0})", n + 1, g.tile(), g.clock.total_minutes());
+            match leg {
+                Leg::Unreachable => unreachable.push(line.to_string()),
+                Leg::Dead => {
+                    dead = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        route_print_trace(&g, &mut printed);
+        println!("FIRED ONCE IDS: {:?}", g.triggers.fired);
+        println!("UNREACHABLE WAYPOINTS: {unreachable:?}");
+        println!("HERO DIED: {dead}");
+        println!("STORY END: {:?}", g.story_end());
+    }
 }

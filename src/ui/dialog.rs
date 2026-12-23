@@ -153,6 +153,15 @@ pub struct Dialog {
     /// enabled (Razdor's, the owner's request; the caller looks at the save folder once, when
     /// it shows the report).
     pub load_last: bool,
+    /// Razdor's package feature: the window of a package story's ending (`package_victory`); its
+    /// OK goes to the main menu (or the studio).
+    pub package_end: bool,
+    /// Razdor's package feature: the id of the package story's dialog this window shows (set for
+    /// the windows `story::package_dialog` makes). Its answer goes to `Game::answer_story_dialog`.
+    pub package: Option<String>,
+    /// The choice ids of that dialog, in the story's order: Yes is the first, No the second
+    /// (`story::package_answer`). Empty for a plain «OK» window.
+    pub package_choices: Vec<String>,
     /// The launch's «Продолжить игру?» (`session`): a question whose Yes loads the session slot
     /// (`App::check_session`); not a scenario question.
     pub resume: bool,
@@ -171,6 +180,9 @@ impl Dialog {
     pub fn new(title: impl Into<String>) -> Dialog {
         Dialog {
             resource_report: false,
+            package_end: false,
+            package: None,
+            package_choices: Vec::new(),
             title: title.into(),
             text: Vec::new(),
             marked: None,
@@ -271,6 +283,19 @@ impl Dialog {
         d.chord = true;
         d.defeat = true;
         d.load_last = load_last;
+        d
+    }
+
+    /// Razdor's package feature: the window of a package story's `victory` (the original's victory
+    /// picture `Stnd-2`, as a scenario's ending shows it). Its OK goes to the main menu.
+    pub fn package_victory() -> Dialog {
+        let ini = |key: &str, ours: &'static str| {
+            super::chrome::ui_text("Event", key).filter(|_| razdor::i18n::lang() == razdor::i18n::Lang::Ru).unwrap_or_else(|| tr(ours).to_string())
+        };
+        let mut d = Dialog::new(ini("VictoryTitle", razdor::i18n::n_("Victory over the enemy!")));
+        d.picture = super::chrome::win_ugs("Stnd-2").map(Picture::Still);
+        d.chord = true;
+        d.package_end = true;
         d
     }
 

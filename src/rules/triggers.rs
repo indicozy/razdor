@@ -219,6 +219,8 @@ pub struct DialogDef {
     pub text: String,
     /// The unit whose portrait the window shows.
     pub speaker: Option<UnitId>,
+    /// The package path of the picture the window shows in place of the speaker's portrait.
+    pub picture: Option<String>,
     pub choices: Vec<Choice>,
 }
 

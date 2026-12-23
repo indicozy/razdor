@@ -2845,6 +2845,37 @@ pub(crate) mod tests {
         assert_eq!(loaded.story_end(), Some(Ending::Victory), "the loaded story goes on");
     }
 
+    /// Razdor's package feature: a package story saved mid-way and loaded with its package reaches
+    /// its `victory`; the loaded game keeps the ending, and a save made after it keeps it too.
+    #[test]
+    fn a_package_story_saved_mid_way_reaches_its_victory_after_the_load() {
+        use crate::pack::open::test_support::{opened, story_package};
+        use crate::rules::triggers::{Ending, When};
+        let opened = opened(&story_package());
+        let demo = demo();
+        let content = Arc::new(demo.with_package(opened.units.clone(), opened.items.clone()));
+        let mut g = Game::from_scenario(content.clone(), &opened.scenario, HeroClass::Knight);
+        opened.start(&mut g);
+        g.drain_events();
+        g.answer_story_dialog("intro", Some("take"));
+        let mut out = Vec::new();
+        g.pass_time(14.0 * 24.0 * 60.0, &mut out);
+        assert_eq!(g.story_end(), None, "no ending before the army is beaten");
+        let meta = meta_of(&g, SaveKind::Manual, "mid story").unwrap();
+        let bytes = encode(&meta, &g).unwrap();
+        let install = Install { dir: Path::new("."), content: content.clone(), pack: Some(&opened) };
+        let (m, back) = decode(&bytes).unwrap();
+        let mut loaded = restore(&m, back, demo.clone(), Some(&install)).unwrap();
+        assert_eq!(loaded.story_end(), None, "the loaded game is still on its story");
+        loaded.story_events(When::ArmyDefeated(200));
+        assert_eq!(loaded.story_end(), Some(Ending::Victory), "the host is beaten: victory");
+        let meta = meta_of(&loaded, SaveKind::Manual, "the end").unwrap();
+        let bytes = encode(&meta, &loaded).unwrap();
+        let (m, back) = decode(&bytes).unwrap();
+        let again = restore(&m, back, demo, Some(&install)).unwrap();
+        assert_eq!(again.story_end(), Some(Ending::Victory), "a save after the ending keeps it");
+    }
+
     /// A package game whose package is not open (or changed) does not load: the error names the
     /// package, and nothing panics.
     #[test]

@@ -1,0 +1,6 @@
+# The game's start shows the dialog `hello_q` (triggers/hello.toml; its picture and texts are the package's own).
+[[trigger]]
+id = "hello_start"
+map = "first-light"
+when = { event = "game_start" }
+then = [ { dialog = "hello_q" } ]
