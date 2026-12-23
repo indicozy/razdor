@@ -417,7 +417,7 @@ fn group_files<'a>(scenarios: &'a [ScenarioEntry], g: &Group) -> Vec<&'a str> {
 fn pick_index(groups: &[Vec<&str>], name: &str) -> Option<usize> {
     groups
         .iter()
-        .position(|files| files.iter().any(|&f| f == name))
+        .position(|files| files.contains(&name))
         .or_else(|| groups.iter().position(|files| files.iter().any(|f| f.starts_with(name))))
 }
 

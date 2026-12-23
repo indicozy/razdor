@@ -8,19 +8,18 @@
 //! follow the answer.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 
 use macroquad::prelude::*;
-use razdor::dt::map_import::{self, Map};
+use razdor::dt::map_import::Map;
 use razdor::hub::map_mod::{map_need, map_offer};
 use razdor::hub::save_mod::{self, Need, Offer};
-use razdor::hub::{self, Catalog, Hub, Installed, Source};
+use razdor::hub::{self, Hub, Source};
 use razdor::i18n::{lang, tr, Lang};
 use razdor::local;
 use razdor::rules::content::Content;
 use razdor::rules::map_refs::{self, Unknown};
-use razdor::rules::save::SaveMod;
 use razdor::trf;
 
 use super::audio::{cue, Cue};
@@ -45,6 +44,13 @@ pub struct Refused {
     title: String,
     bytes: Bytes,
     unknown: Unknown,
+}
+
+impl Refused {
+    /// Whether the map's file is one of `names` written (the names compare ignoring case).
+    pub fn is_written(&self, names: &[String]) -> bool {
+        names.iter().any(|w| w.eq_ignore_ascii_case(&self.file_name))
+    }
 }
 
 /// The map's title when it has one, else its file stem.
@@ -488,6 +494,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use razdor::rules::save::SaveMod;
 
     fn recorded(id: &str) -> Need {
         Need::Recorded(SaveMod { id: id.into(), version: Default::default() })

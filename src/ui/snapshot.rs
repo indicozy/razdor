@@ -720,7 +720,7 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             return Ok(());
         }
         // `import-notice`: the scenario list with «Добавить карту…»'s notice over it (the maps
-        // written, and a warning about a map that needs a mod), as an import leaves it.
+        // written, and a map that needs a mod and cannot be started), as an import leaves it.
         "import-notice" => {
             app.screen = Screen::ScenarioSelect;
             super::map_import::notice(
@@ -728,7 +728,7 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
                 vec![
                     razdor::trf!("Maps added: {n}", n = 2),
                     "Fresh.DTm, Other.DTm".to_string(),
-                    razdor::trf!("«{file}» uses units or items that are not in your game ({ids}): it needs a mod, and it may work wrongly. It cannot be started.", file = "Mod.DTm", ids = "units 104; items 35"),
+                    razdor::trf!("«{file}» uses units or items that are not in your game ({ids}): it needs a mod. It cannot be started.", file = "Mod.DTm", ids = "units 104; items 35"),
                 ],
             );
             return Ok(());

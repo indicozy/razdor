@@ -23,6 +23,7 @@ use razdor::rules::map_refs;
 use razdor::trf;
 
 use super::audio::{cue, Cue};
+use super::map_lacking::{self, Refused};
 use super::chrome;
 use super::widgets::*;
 use super::ScenarioEntry;
@@ -58,7 +59,7 @@ enum Modal {
     /// What was added, or why nothing was: one line of text per entry, then OK.
     Notice { title: String, lines: Vec<String> },
     /// Maps whose names the folder already has: replace them, or add only the new ones.
-    Replace { folder: PathBuf, maps: Vec<Map>, taken: Vec<String>, warnings: Vec<String> },
+    Replace { folder: PathBuf, maps: Vec<Map>, taken: Vec<String>, refused: Vec<Refused> },
 }
 
 local! {
@@ -79,7 +80,7 @@ pub fn can_start() -> bool {
 
 /// True while a window of this module is open (it takes the input, as a dialog does).
 pub fn open() -> bool {
-    MODAL.with_borrow(|m| m.is_some())
+    MODAL.with_borrow(|m| m.is_some()) || map_lacking::open()
 }
 
 fn busy() -> bool {
@@ -98,27 +99,8 @@ pub fn refused(entry: &ScenarioEntry, content: &Content) -> bool {
     if unknown.is_empty() {
         return false;
     }
-    let title = if entry.scenario.title.trim().is_empty() { entry.file.as_str() } else { entry.scenario.title.as_str() };
-    let text = trf!("The map «{title}» uses units or items that are not in your game ({ids}). It needs a mod, so it cannot be started.", title, ids = unknown.text());
-    notice(tr("Add a map…"), vec![text]);
+    map_lacking::show_start(entry, &unknown);
     true
-}
-
-/// The warnings a map being imported earns: the same reasons `refused` gives, as the import
-/// words them.
-fn warnings(maps: &[Map], content: &Content) -> Vec<String> {
-    maps.iter()
-        .filter_map(|m| {
-            let unknown = map_refs::unknown(&m.scenario, content);
-            (!unknown.is_empty()).then(|| {
-                trf!(
-                    "«{file}» uses units or items that are not in your game ({ids}): it needs a mod, and it may work wrongly. It cannot be started.",
-                    file = m.file_name.clone(),
-                    ids = unknown.text()
-                )
-            })
-        })
-        .collect()
 }
 
 /// Each frame: opens a requested picker, takes its answer and imports the file picked. Returns
@@ -166,12 +148,12 @@ pub fn tick(install: Option<&DtInstall>, content: Option<&Content>) -> Option<Ve
     // The base install's maps (a mod's merged folder is built from it, so a map goes there).
     let base = razdor::dt::install::base_dir().unwrap_or_else(|| install.dir.clone());
     let folder = map_import::maps_folder(&base);
-    let warnings = content.map(|c| warnings(&maps, c)).unwrap_or_default();
+    let refused = content.map(|c| map_lacking::refused_maps(&maps, c)).unwrap_or_default();
     let taken = map_import::conflicts(&folder, &maps);
     if taken.is_empty() {
-        return write(&folder, &maps, false, &warnings);
+        return write(&folder, &maps, false, refused);
     }
-    MODAL.with_borrow_mut(|m| *m = Some(Modal::Replace { folder, maps, taken, warnings }));
+    MODAL.with_borrow_mut(|m| *m = Some(Modal::Replace { folder, maps, taken, refused }));
     None
 }
 
@@ -187,27 +169,32 @@ pub fn modal() -> Option<Vec<String>> {
             MODAL.with_borrow_mut(|m| *m = Some(Modal::Notice { title, lines }));
             None
         }
-        Modal::Replace { folder, maps, taken, warnings } => match replace_window(&taken) {
+        Modal::Replace { folder, maps, taken, refused } => match replace_window(&taken) {
             None => {
-                MODAL.with_borrow_mut(|m| *m = Some(Modal::Replace { folder, maps, taken, warnings }));
+                MODAL.with_borrow_mut(|m| *m = Some(Modal::Replace { folder, maps, taken, refused }));
                 None
             }
-            Some(replace) => write(&folder, &maps, replace, &warnings),
+            Some(replace) => write(&folder, &maps, replace, refused),
         },
     }
 }
 
 /// Copies `maps` into `folder` and says what happened (in a notice). The names written, if any.
-fn write(folder: &Path, maps: &[Map], replace: bool, warnings: &[String]) -> Option<Vec<String>> {
+/// The refused maps that were written get the window of the map mod offer; the others are dropped.
+fn write(folder: &Path, maps: &[Map], replace: bool, mut refused: Vec<Refused>) -> Option<Vec<String>> {
     match map_import::write_maps(folder, maps, replace) {
         Ok(written) => {
-            let mut lines = if written.is_empty() {
+            let lines = if written.is_empty() {
                 vec![tr("Nothing was added: the maps are already in the game.").to_string()]
             } else {
                 vec![trf!("Maps added: {n}", n = written.len()), written.join(", ")]
             };
-            lines.extend(warnings.iter().cloned());
-            notice(tr("Add a map…"), lines);
+            refused.retain(|r| r.is_written(&written));
+            if refused.is_empty() {
+                notice(tr("Add a map…"), lines);
+            } else {
+                map_lacking::show_import(lines, refused);
+            }
             Some(written).filter(|w| !w.is_empty())
         }
         Err(e) => {

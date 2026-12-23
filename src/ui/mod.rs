@@ -647,8 +647,8 @@ impl App {
             // No thread to be had: the switch is made here, as before.
             let built = build_mod(&local, &base, id.as_deref());
             self.apply_mod(id, built);
-            self.map_offer_switched();
             self.lacking_switched();
+            self.map_offer_switched();
         }
     }
 
@@ -666,8 +666,8 @@ impl App {
                 self.message = Some(tr("The mod does not play; the base game is played.").into());
             }
         }
-        self.map_offer_switched();
         self.lacking_switched();
+        self.map_offer_switched();
         // A choice made meanwhile starts now (a holiday switch that landed during this one keeps its turn).
         if let Some(next) = holiday::queued_next(self.mod_queued.take(), self.active_mod.as_deref()) {
             self.choose_mod(next);
