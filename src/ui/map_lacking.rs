@@ -256,6 +256,15 @@ fn resolve(w: &mut Window, (need, offer, title): Checked, active: Option<&str>) 
     w.checked = true;
 }
 
+/// The offer once its mod has downloaded: the mod is installed now, so a switch that then fails
+/// offers the switch again, not a second download.
+fn installed_after_download(offer: &Offer) -> Offer {
+    match offer {
+        Offer::Download { id, .. } => Offer::Installed { id: id.clone() },
+        other => other.clone(),
+    }
+}
+
 fn offer_id(offer: &Offer) -> Option<&str> {
     match offer {
         Offer::Installed { id } | Offer::Download { id, .. } | Offer::NotInCatalog { id } => Some(id),
@@ -408,7 +417,14 @@ impl App {
                 offer_id(&w.offer).map(str::to_string)
             });
             match (result.unwrap_or_else(|()| Err(tr("The download stopped unexpectedly.").into())), id) {
-                (Ok(()), Some(id)) => self.map_switch(id),
+                (Ok(()), Some(id)) => {
+                    WINDOW.with_borrow_mut(|w| {
+                        if let Some(w) = w.as_mut() {
+                            w.offer = installed_after_download(&w.offer);
+                        }
+                    });
+                    self.map_switch(id)
+                }
                 (Err(e), _) => WINDOW.with_borrow_mut(|w| {
                     if let Some(w) = w.as_mut() {
                         w.note = Some(trf!("The mod could not be downloaded: {e}.", e = e));
@@ -601,6 +617,12 @@ mod tests {
         let (_, lines, buttons) = w.view();
         assert!(lines.iter().all(|l| !l.contains("Ark")), "the map's words wait for the check: {lines:?}");
         assert_eq!(buttons.len(), 1);
+    }
+
+    #[test]
+    fn a_downloaded_mod_is_offered_as_installed() {
+        assert_eq!(installed_after_download(&Offer::Download { id: "m1".into(), size: 1 }), Offer::Installed { id: "m1".into() });
+        assert_eq!(installed_after_download(&Offer::Unknown), Offer::Unknown, "nothing downloaded: nothing changes");
     }
 
     #[test]
