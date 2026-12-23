@@ -572,6 +572,13 @@ fn install_entries(install: Option<&razdor::dt::install::DtInstall>) -> Vec<Scen
         .collect()
 }
 
+/// The package a save of `origin` was made with, among `folders` in order (the folder the save
+/// names, then the packages folder). Only the same package counts: id, version, hash and map.
+fn package_of_save(install: &razdor::dt::install::DtInstall, origin: &save::ScenarioRef, folders: &[std::path::PathBuf]) -> Option<razdor::pack::open::Opened> {
+    let save::ScenarioRef::Pack { map, .. } = origin else { return None };
+    folders.iter().find_map(|p| razdor::pack::open::open(p, Some(map), razdor::pack::open::lang(), install).ok().filter(|o| o.same_package(origin)))
+}
+
 impl App {
     pub fn new(assets: Assets, demo: Arc<Content>) -> Self {
         let audio = Audio::new(assets.dt.as_ref().map(|d| &d.install));
@@ -1100,10 +1107,41 @@ impl App {
         }
     }
 
+    /// The package a save of `origin` was made with: the folder it names, else one in the packages
+    /// folder. Only the same package counts (id, version, hash and map), see [`Opened::same_package`].
+    fn saved_package(&self, origin: &save::ScenarioRef) -> Option<razdor::pack::open::Opened> {
+        let save::ScenarioRef::Pack { path, .. } = origin else { return None };
+        let install = &self.assets.dt.as_ref()?.install;
+        let mut folders = vec![std::path::PathBuf::from(path)];
+        if let Some(local) = razdor::hub::local_dir() {
+            if let Ok(dir) = std::fs::read_dir(razdor::hub::packages_dir(&local)) {
+                folders.extend(dir.flatten().map(|e| e.path()));
+            }
+        }
+        package_of_save(install, origin, &folders)
+    }
+
     fn load(&mut self, path: &std::path::Path) {
-        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: self.pack.as_ref() });
+        // A package save loads with its package: the open one, else the one it was made with. The
+        // package is kept only after the load succeeds; a missing or changed one gives PackageMissing.
+        let meta = save::read_meta(path).ok();
+        let found = match meta.as_ref().map(|m| &m.scenario) {
+            Some(origin @ save::ScenarioRef::Pack { .. }) if !self.pack.as_ref().is_some_and(|p| p.same_package(origin)) => self.saved_package(origin),
+            _ => None,
+        };
+        let pack = found.as_ref().or(self.pack.as_ref());
+        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack });
         match save::load(path, self.demo.clone(), install.as_ref()) {
             Ok(mut game) => {
+                if let Some(save::ScenarioRef::Pack { .. }) = meta.as_ref().map(|m| &m.scenario) {
+                    if let Some(p) = found {
+                        self.pack = Some(p);
+                    }
+                    story::set_package_root(self.pack.as_ref().map(|p| p.path.clone()));
+                } else {
+                    self.pack = None;
+                    story::set_package_root(None);
+                }
                 // Loading a save made earlier in the same run does not clear what the run has used (1532).
                 game.keep_run_mark(self.run_mark_of_same_map(&game).as_ref());
                 game.take_old_keep_xp(self.audio.settings.keep_xp_on_promotion);
@@ -2781,5 +2819,49 @@ mod package_listing_tests {
         let p = e.package.as_ref().expect("a package entry names its package");
         assert!(!p.map.is_empty(), "the entry names the package's map");
         assert!(e.scenario.header.offered_classes().iter().any(|&c| c), "the package's map offers a class");
+    }
+}
+
+#[cfg(test)]
+mod package_save_tests {
+    use super::*;
+
+    /// A save's package is found by its origin (id, version, hash and map), in the folder it names or
+    /// the packages folder; a missing or a changed package is not the save's.
+    #[test]
+    fn a_save_finds_its_package_by_the_same_id_version_hash_and_map() {
+        let Ok(install) = razdor::dt::install::DtInstall::from_env() else {
+            eprintln!("skipped: no install (RAZDOR_DT_DIR)");
+            return;
+        };
+        // A temporary folder stands for the hub's folder; the player's data is not touched.
+        let root = std::env::temp_dir().join(format!("razdor-package-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = razdor::hub::packages_dir(&root).join("hello-story");
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packs/hello-story");
+        copy_example(&example, &folder);
+        let opened = razdor::pack::open::open(&folder, None, razdor::pack::open::lang(), &install).expect("the example opens");
+        let origin = opened.origin();
+        let missing = root.join("missing");
+        let found = package_of_save(&install, &origin, &[missing.clone(), folder.clone()]);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(found.is_some_and(|p| p.same_package(&origin)), "the package is found in the packages folder");
+        assert!(package_of_save(&install, &origin, &[missing]).is_none(), "a missing package is not found");
+        let mut changed = origin.clone();
+        if let save::ScenarioRef::Pack { hash, .. } = &mut changed {
+            *hash ^= 1;
+        }
+        assert!(package_of_save(&install, &changed, &[folder]).is_none(), "a changed package is not the save's");
+    }
+
+    fn copy_example(from: &std::path::Path, to: &std::path::Path) {
+        if from.is_dir() {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap().flatten() {
+                copy_example(&e.path(), &to.join(e.file_name()));
+            }
+        } else {
+            std::fs::copy(from, to).unwrap();
+        }
     }
 }
