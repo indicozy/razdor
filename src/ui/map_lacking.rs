@@ -265,6 +265,48 @@ fn installed_after_download(offer: &Offer) -> Offer {
     }
 }
 
+/// A snapshot scene's window (no hub is read, no worker starts): `start` for a start's window,
+/// else an import's; `offer` is the one it shows, `checked` whether the check has answered, `busy`
+/// whether a download runs.
+fn scene(start: bool, offer: Offer, checked: bool, busy: bool) -> Window {
+    let title = if start { "Дальняя провинция".to_string() } else { tr("Add a map…").to_string() };
+    let map = Refused {
+        stem: "Дальняя провинция".into(),
+        file_name: "Дальняя провинция.DTm".into(),
+        title: "Дальняя провинция".into(),
+        bytes: Bytes::Mem(Vec::new()),
+        unknown: Unknown { units: vec![104, 105, 106], items: vec![35] },
+    };
+    // A download that never ends: its sender is kept, so the window shows it running.
+    let download = busy.then(|| {
+        let (tx, rx) = channel::<Result<(), String>>();
+        std::mem::forget(tx);
+        (1, rx)
+    });
+    Window {
+        id: 1,
+        title,
+        lines: Vec::new(),
+        start,
+        maps: vec![map],
+        wanted: false,
+        checking: None,
+        checked,
+        played: false,
+        offer,
+        mod_title: "Evolution".into(),
+        download,
+        switching: false,
+        note: None,
+    }
+}
+
+/// Shows the snapshot scene of `scene` (see there).
+pub fn show_scene(start: bool, offer: Offer, checked: bool, busy: bool) {
+    let window = scene(start, offer, checked, busy);
+    WINDOW.with_borrow_mut(|w| *w = Some(window));
+}
+
 fn offer_id(offer: &Offer) -> Option<&str> {
     match offer {
         Offer::Installed { id } | Offer::Download { id, .. } | Offer::NotInCatalog { id } => Some(id),
@@ -623,6 +665,23 @@ mod tests {
     fn a_downloaded_mod_is_offered_as_installed() {
         assert_eq!(installed_after_download(&Offer::Download { id: "m1".into(), size: 1 }), Offer::Installed { id: "m1".into() });
         assert_eq!(installed_after_download(&Offer::Unknown), Offer::Unknown, "nothing downloaded: nothing changes");
+    }
+
+    #[test]
+    fn a_scene_shows_its_offer_and_reads_no_hub() {
+        let download = Offer::Download { id: "evolution".into(), size: 12_862_927 };
+        let w = scene(false, download.clone(), true, false);
+        let (_, lines, buttons) = w.view();
+        assert!(lines[0].contains("Дальняя провинция") && lines[0].contains("Evolution"), "{lines:?}");
+        assert_eq!(buttons[0].0, trf!("Download ({mb} MB)", mb = mb_text(12_862_927)));
+        let w = scene(false, download.clone(), false, false);
+        let (_, lines, buttons) = w.view();
+        assert!(lines.iter().all(|l| !l.contains("Дальняя")), "the check is running: {lines:?}");
+        assert_eq!(buttons.len(), 1);
+        let w = scene(true, download, true, true);
+        let (title, _, buttons) = w.view();
+        assert_eq!(title, "Дальняя провинция");
+        assert_eq!(buttons.len(), 1, "a download runs: only OK");
     }
 
     #[test]
