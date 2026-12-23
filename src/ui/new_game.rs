@@ -79,6 +79,7 @@ local! {
     /// The «Продолжить» choice made this frame: the slot's file, for the app to load
     /// (`take_continue_request`).
     static CONTINUE_REQUEST: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    static PACKAGE_REQUEST: RefCell<Option<PackageStart>> = const { RefCell::new(None) };
     /// The map preview of the scenario shown: (index into `scenarios`, texture).
     static PREVIEW: RefCell<Option<(usize, Texture2D)>> = const { RefCell::new(None) };
     /// The scenario's own picture, decoded once per scenario shown (`None`: it has none).
@@ -719,6 +720,21 @@ fn map_slot_of(file: &str) -> Option<(std::path::PathBuf, razdor::rules::save::S
 /// loads it, as a save picked in the load window).
 pub fn take_continue_request() -> Option<std::path::PathBuf> {
     CONTINUE_REQUEST.with_borrow_mut(Option::take)
+}
+
+/// Razdor's package feature: the class window's «Начать» on a package's map, to be started by the
+/// app (`take_package_request`): the package's file, its map, the hero, the hero's name and rules.
+pub struct PackageStart {
+    pub path: std::path::PathBuf,
+    pub map: String,
+    pub hero: HeroClass,
+    pub name: String,
+    pub rules: ExperimentalRules,
+}
+
+/// The package start asked since the last call (the app opens it, `App::start_package`).
+pub fn take_package_request() -> Option<PackageStart> {
+    PACKAGE_REQUEST.with_borrow_mut(Option::take)
 }
 
 /// A snapshot's hero window with the «Начать» question up (`RAZDOR_SCENE_ASK=1`).
@@ -2096,9 +2112,14 @@ pub fn tutorial_offer(scenarios: &[ScenarioEntry]) -> Option<Screen> {
 pub fn class_select(game: &mut Option<Game>, demo: &Arc<Content>, scenario: Option<(&ScenarioEntry, Arc<Content>)>, assets: &Assets) -> Option<Screen> {
     // A map that needs a mod's units or items is not started (its notice says why).
     if let Some((e, content)) = &scenario {
-        if map_import::refused(e, content) {
+        // A package's units are the package's own: the app checks them when it starts the package.
+        if e.package.is_none() && map_import::refused(e, content) {
             return Some(Screen::ScenarioSelect);
         }
+    }
+    // A package's start needs the hero window's picture; without it the package is not started here.
+    if scenario.as_ref().is_some_and(|(e, _)| e.package.is_some()) && chrome::win("Win-marble").is_none() {
+        return Some(Screen::ScenarioSelect);
     }
     if scenario.is_none() || chrome::win("Win-marble").is_none() {
         return screens::class_select(game, demo, scenario, assets);
@@ -2291,6 +2312,10 @@ pub fn class_select(game: &mut Option<Game>, demo: &Arc<Content>, scenario: Opti
     }
     if start {
         cue(Cue::Button);
+        if let Some(p) = &e.package {
+            PACKAGE_REQUEST.with_borrow_mut(|r| *r = Some(PackageStart { path: p.path.clone(), map: p.map.clone(), hero, name: name.clone(), rules: experimental_rules() }));
+            return leave_hero_window(Screen::WorldMap);
+        }
         super::items_view::reset_pack_view();
         keep_rules(experimental_rules());
         *game = Some(screens::start_game(demo, Some((e, &content)), hero, &name));
@@ -2825,7 +2850,7 @@ mod tests {
         let Some(dir) = std::env::var_os(razdor::dt::install::ENV_VAR) else { return };
         let dt = razdor::dt::install::DtInstall::load(std::path::Path::new(&dir)).unwrap();
         let sc: Vec<ScenarioEntry> =
-            dt.maps.iter().filter(|m| !razdor::translate::job::is_translated_file(&m.name)).map(|m| ScenarioEntry { file: m.name.clone(), path: m.path.clone(), scenario: m.load().unwrap(), base_game: false, lang: MapLang::Unknown }).collect();
+            dt.maps.iter().filter(|m| !razdor::translate::job::is_translated_file(&m.name)).map(|m| ScenarioEntry { file: m.name.clone(), path: m.path.clone(), scenario: m.load().unwrap(), base_game: false, lang: MapLang::Unknown, package: None }).collect();
         let maps: Vec<(&str, u8, &str)> = sc.iter().map(|e| (e.file.as_str(), e.scenario.header.scenario_kind, e.scenario.next_map.as_str())).collect();
         let list = groups(&maps);
         let rk: Vec<&Group> = list.iter().filter(|g| g.chapters.iter().any(|&c| sc[c].file.starts_with("РК6"))).collect();

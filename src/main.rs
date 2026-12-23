@@ -360,7 +360,7 @@ async fn main() {
     if let Some(result) = ui::pack_requested() {
         match result {
             Ok(req) => {
-                if let Err(e) = app.start_package(&req.folder, req.map.as_deref(), req.hero) {
+                if let Err(e) = app.start_package(&req.folder, req.map.as_deref(), req.hero, "", razdor::rules::content::ExperimentalRules::default()) {
                     eprintln!("--pack: {e}");
                     std::process::exit(2);
                 }
