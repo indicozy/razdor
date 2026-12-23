@@ -1191,6 +1191,22 @@ impl App {
     /// file name), as the original's restart snapshot holds it ([`Game::restart`]).
     fn restart(&mut self) {
         let Some(old) = self.game.as_ref() else { return };
+        // A package game starts its package again with the same hero, name and rules, never the demo.
+        if let Some(save::ScenarioRef::Pack { map, .. }) = &old.origin {
+            let (origin, map) = (old.origin.clone(), map.clone());
+            let (hero, name, rules) = (old.start_class(), old.hero_name.clone().unwrap_or_default(), old.experimental);
+            let folder = self.pack.as_ref().filter(|p| origin.as_ref().is_some_and(|o| p.same_package(o))).map(|p| p.path.clone());
+            let Some(folder) = folder else {
+                self.message = Some(tr("The map of this game is not in the install.").into());
+                self.screen = Screen::WorldMap;
+                return;
+            };
+            if let Err(e) = self.start_package(&folder, Some(&map), hero, &name, rules) {
+                self.message = Some(e);
+                self.screen = Screen::WorldMap;
+            }
+            return;
+        }
         let game = match &old.origin {
             Some(save::ScenarioRef::Map { file, .. }) => {
                 // The install's map, else the map the save carries (saves-data §12.2): a save
