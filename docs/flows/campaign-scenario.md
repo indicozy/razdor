@@ -223,8 +223,8 @@ macOS; Android's document picker through `android/MainActivityInject.java`, poll
 `.zip` (any depth, base names only), and copies them into the install's `Maps_Rus` (atomically;
 a taken name asks «Заменить?»). The import then reads the install's maps and the list again
 (`App::maps_written`) and picks the first map. A map that names unit types or items the install
-lacks is warned about at the import and refused at the start (`rules/map_refs.rs`, a notice),
-because `Content::unit` would panic on it.
+lacks is warned about at the import and refused at the start (`rules/map_refs.rs`; the start's
+window is the «A map that needs a mod» paragraph of `app-and-ui.md`), because `Content::unit` would panic on it.
 
 ## Traps (from past bugs)
 
