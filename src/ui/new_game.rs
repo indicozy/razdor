@@ -406,9 +406,6 @@ fn groups(maps: &[(&str, u8, &str)]) -> Vec<Group> {
         .collect()
 }
 
-/// Whether a group belongs to the base game's group under a played mod (1445b, 1445c): every map
-/// of it, its chapters too, is `base_game`, so a campaign moves as a unit and a campaign with a
-/// map the mod changed stays in the main part.
 /// The map files of a group, its chapters too, in the order the group lists them.
 fn group_files<'a>(scenarios: &'a [ScenarioEntry], g: &Group) -> Vec<&'a str> {
     std::iter::once(&g.first).chain(&g.chapters).map(|&m| scenarios[m].file.as_str()).collect()
@@ -416,15 +413,17 @@ fn group_files<'a>(scenarios: &'a [ScenarioEntry], g: &Group) -> Vec<&'a str> {
 
 /// The group a picked map name (a map file's stem, as `pick_map` takes it) names: the first whose
 /// map's stem is that name, else the first with a map file that starts with it. `groups` holds
-/// each group's map files.
+/// each group's map files, already without their extension.
 fn pick_index(groups: &[Vec<&str>], name: &str) -> Option<usize> {
-    let stem = |file: &str| file.rsplit_once('.').map_or(file, |(s, _)| s).to_string();
     groups
         .iter()
-        .position(|files| files.iter().any(|f| stem(f) == name))
+        .position(|files| files.iter().any(|&f| f == name))
         .or_else(|| groups.iter().position(|files| files.iter().any(|f| f.starts_with(name))))
 }
 
+/// Whether a group belongs to the base game's group under a played mod (1445b, 1445c): every map
+/// of it, its chapters too, is `base_game`, so a campaign moves as a unit and a campaign with a
+/// map the mod changed stays in the main part.
 fn is_base_group(scenarios: &[ScenarioEntry], g: &Group) -> bool {
     std::iter::once(&g.first).chain(&g.chapters).all(|&m| scenarios[m].base_game)
 }
@@ -2865,10 +2864,12 @@ mod tests {
 
     #[test]
     fn a_pick_finds_the_group_whose_map_stem_is_the_name_first() {
-        let groups = vec![vec!["map10.DTm"], vec!["map1.DTm", "map1b.DTm"], vec!["other.DTm"]];
+        let groups = vec![vec!["map10"], vec!["map1", "map1b"], vec!["other"], vec!["v1.2 map"]];
         assert_eq!(pick_index(&groups, "map1"), Some(1), "exact stem beats an earlier prefix");
         assert_eq!(pick_index(&groups, "map1b"), Some(1), "a chapter's stem");
         assert_eq!(pick_index(&groups, "map"), Some(0), "else the first whose file starts with it");
+        assert_eq!(pick_index(&groups, "v1.2 map"), Some(3), "a dot in the name is not an extension");
+        assert_eq!(pick_index(&groups, "v1"), Some(3), "a prefix may end before the dot");
         assert_eq!(pick_index(&groups, "missing"), None, "no group");
     }
 }
