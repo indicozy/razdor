@@ -428,6 +428,16 @@ pub(super) fn field_at(inner: Rect, line: usize) -> Rect {
     Rect::new(inner.x + 24.0 * k * f, inner.y + 34.0 * k * f + line as f32 * 20.0 * k * f - 2.0 * k * f, inner.w - 48.0 * k * f, 24.0 * k * f)
 }
 
+/// The width of a desktop button row's buttons: `base` (150·k) unless a label is cut at it
+/// (`need`, the widest label's width with its side padding), then `need` up to `cap` (the window's
+/// inside width less its margins, split over the row), never narrower than `base`.
+fn desktop_button_width(base: f32, need: Option<f32>, cap: f32) -> f32 {
+    match need {
+        None => base,
+        Some(need) => base.max(need.min(cap)),
+    }
+}
+
 pub(super) fn buttons(inner: Rect, labels: &[&str]) -> Option<usize> {
     let k = chrome::k();
     let f = phone_factor();
@@ -439,7 +449,15 @@ pub(super) fn buttons(inner: Rect, labels: &[&str]) -> Option<usize> {
             let w = (150.0 * k * f).min((inner.w - 48.0 * k * f - (n - 1.0) * gap) / n);
             (w, h, gap, inner.y + inner.h - h - 12.0 * k * f)
         }
-        None => (150.0 * k, 28.0 * k, 12.0 * k, inner.y + inner.h - 40.0 * k),
+        None => {
+            let h = 28.0 * k;
+            let gap = 12.0 * k;
+            let base = 150.0 * k;
+            let cut = labels.iter().any(|l| chrome::marble_label_cut(h, l, base));
+            let need = labels.iter().map(|l| chrome::marble_label_width(h, l) + 10.0).fold(0.0, f32::max).ceil();
+            let cap = (inner.w - 48.0 * k - (n - 1.0) * gap) / n;
+            (desktop_button_width(base, cut.then_some(need), cap), h, gap, inner.y + inner.h - 40.0 * k)
+        }
     };
     let total = n * w + (n - 1.0) * gap;
     // A phone centres its row (the one button under the text); the desktop keeps it at the right.
@@ -463,4 +481,26 @@ pub(super) fn buttons(inner: Rect, labels: &[&str]) -> Option<usize> {
         x += w + gap;
     }
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::desktop_button_width;
+
+    #[test]
+    fn a_label_that_fits_keeps_150() {
+        assert_eq!(desktop_button_width(150.0, None, 900.0), 150.0);
+    }
+
+    #[test]
+    fn a_longer_label_widens_the_row() {
+        assert_eq!(desktop_button_width(150.0, Some(190.0), 900.0), 190.0);
+    }
+
+    #[test]
+    fn the_widening_is_capped_by_the_window() {
+        assert_eq!(desktop_button_width(150.0, Some(400.0), 260.0), 260.0);
+        // A row whose share of the window is below 150 keeps 150, as it does now.
+        assert_eq!(desktop_button_width(150.0, Some(190.0), 120.0), 150.0);
+    }
 }
