@@ -334,6 +334,15 @@ pub const VOCAB: &[Entry] = &[
         about: "The hero steps onto that army or it greets him: its triggers run before any battle, and one that fires means no battle.",
         example: r#"{ event = "hero_meets_army", army = "patrol" }"#,
     },
+    Entry {
+        section: Section::Event,
+        name: "battle_round",
+        value: None,
+        keys: &[req("army", Ty::Id("army")), req("round", Ty::Int)],
+        aliases: &[],
+        about: "The battle against that army reaches the start of that round, or ends before it: the moment is raised then, before the battle is settled.",
+        example: r#"{ event = "battle_round", army = "patrol", round = 3 }"#,
+    },
     // Conditions (`if`).
     Entry {
         section: Section::Condition,
@@ -711,6 +720,15 @@ pub const VOCAB: &[Entry] = &[
         aliases: &["heal_army", "heal_squad", "restore_squad"],
         about: "The hero's squad is healed to full and its fallen stand up again, for nothing.",
         example: r#"{ restore_army = "player" }"#,
+    },
+    Entry {
+        section: Section::Action,
+        name: "call_off_battle",
+        value: Some(Ty::Bool),
+        keys: &[],
+        aliases: &["cancel_battle", "end_battle_no_winner"],
+        about: "The running battle ends with no winner: the squad and the armies are put back as the battle began, with no dead, experience or loot. Outside a battle it does nothing.",
+        example: r#"{ call_off_battle = true }"#,
     },
 ];
 

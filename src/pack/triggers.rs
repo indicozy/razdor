@@ -18,7 +18,7 @@ use super::load::{Located, Package};
 use super::refs::{valid_id, DtKind, Ref};
 
 /// The events a trigger can wait for (`when`).
-pub const EVENTS: [&str; 14] = [
+pub const EVENTS: [&str; 15] = [
     "game_start",
     "day_start",
     "week_start",
@@ -33,11 +33,12 @@ pub const EVENTS: [&str; 14] = [
     "var_changed",
     "army_arrives",
     "hero_meets_army",
+    "battle_round",
 ];
 /// The conditions (`if`). Each is a table with one of these keys (its kind).
 pub const CONDITIONS: [&str; 10] = ["var", "random", "hero_at", "army_at", "has_named_unit", "has_item", "gold", "army_alive", "building_owner", "has_spell"];
 /// The actions (`then`), each a table with one of these keys.
-pub const ACTIONS: [&str; 31] = [
+pub const ACTIONS: [&str; 32] = [
     "set",
     "add",
     "random_var",
@@ -69,13 +70,14 @@ pub const ACTIONS: [&str; 31] = [
     "quest",
     "complete_quest",
     "restore_army",
+    "call_off_battle",
 ];
 /// The keys that are arguments, not kinds. A kind key is one of the lists above; a key here
 /// never is. Each argument of the vocabulary (`vocab::VOCAB`) is here (a test checks it).
-pub const ARGUMENTS: [&str; 37] = [
+pub const ARGUMENTS: [&str; 38] = [
     "value", "op", "at", "faction", "to", "of", "in", "unit", "named", "class", "spell", "all", "building", "army", "item", "min", "max", "minutes",
     "permanent", "towards", "troops", "model", "choice", "event", "garrison", "percent", "go_to", "go_to_building", "follow", "patrol", "attack", "clear", "next",
-    "var", "title", "text", "rules",
+    "var", "title", "text", "rules", "round",
 ];
 
 /// A problem with one table: what is wrong, and what to do about it.
@@ -361,6 +363,9 @@ pub enum Event {
     /// that fires (its `if` holds) means no battle, and the army forgets him for now (the original's meeting
     /// events, `Game::meet_as`). No trigger fires: the battle is as before (a hostile army, or a step onto any).
     HeroMeetsArmy(String),
+    /// The battle against an army reaches the start of a round (`round`, 1 or more): the moment is raised
+    /// once the battle reaches it, or when the battle ends before it (Razdor package feature).
+    BattleRound { army: String, round: u32 },
 }
 
 /// A cell or an area of the map: `[x, y]` or `[x, y, w, h]`.
@@ -486,6 +491,10 @@ pub enum Action {
     /// for nothing (a night's rest at the hub's healers; the raise of a town's service without its price; a
     /// carried army has no dead at a hand-over, so at a chapter's start the heal is what it does there).
     RestoreArmy,
+    /// `call_off_battle = true`: the running battle ends with no winner, and the armies are put back as they
+    /// were when it began (outside a battle it does nothing). Actions on an army before it in the same list
+    /// are undone by it: `razdor-pack check` warns.
+    CallOffBattle,
 }
 
 /// A map figure: a unit's (its kind's picture, `dt:<alias>`) or an army model's (`model = "bandits"`).
@@ -715,6 +724,15 @@ pub fn parse_event(t: &Table) -> Res<Event> {
         "hero_meets_army" => {
             rest(&["army"])?;
             Ok(Event::HeroMeetsArmy(name_of(need(t, "hero_meets_army", "army")?, "army")?))
+        }
+        "battle_round" => {
+            rest(&["army", "round"])?;
+            let army = name_of(need(t, "battle_round", "army")?, "army")?;
+            let round = int_of(need(t, "battle_round", "round")?, "`round`")?;
+            if round < 1 || round > i64::from(u32::MAX) {
+                return bad("`round` is 1 or more", "e.g. `round = 3` (the third round of the battle)");
+            }
+            Ok(Event::BattleRound { army, round: round as u32 })
         }
         other => coded(bad(format!("unknown event `{other}`"), super::vocab::nearest(other, &EVENTS).map_or_else(|| format!("events are: {}", EVENTS.join(", ")), |n| format!("did you mean `{n}`?"))), "T001"),
     }
@@ -1046,6 +1064,13 @@ pub fn parse_action(t: &Table) -> Res<Action> {
             check_args(t, kind, &[])?;
             Ok(Action::CompleteQuest(name_of(v, "quest")?))
         }
+        "call_off_battle" => {
+            check_args(t, kind, &[])?;
+            match v.as_bool() {
+                Some(true) => Ok(Action::CallOffBattle),
+                _ => bad("`call_off_battle` is written `call_off_battle = true`", "it ends the running battle with no winner"),
+            }
+        }
         "restore_army" => {
             check_args(t, kind, &[])?;
             match holder_of(v, "`restore_army`")? {
@@ -1299,6 +1324,7 @@ pub fn check(pkg: &Package, r: &mut Report) {
 /// a `game_start` trigger sets from a condition and that only later triggers read (`frozen_at_start`).
 fn lint(pkg: &Package, r: &mut Report) {
     for t in &pkg.triggers {
+        call_off_order(&t.file, t.line, &t.value.then, r);
         if let (Event::HeroMeetsArmy(army), true) = (&t.value.when, t.value.once) {
             r.warning_hint(
                 &t.file,
@@ -1308,7 +1334,50 @@ fn lint(pkg: &Package, r: &mut Report) {
             );
         }
     }
+    for d in &pkg.dialogs {
+        for c in &d.value.choices {
+            call_off_order(&d.file, d.line, &c.then, r);
+        }
+    }
     frozen_at_start(pkg, r);
+}
+
+/// An action on an army before `call_off_battle` in the same list (T006, a warning): the rewind puts the
+/// armies back as the battle began, so that action is undone. An action after it is kept.
+fn call_off_order(file: &str, line: u32, then: &[Action], r: &mut Report) {
+    let Some(at) = then.iter().position(|a| matches!(a, Action::CallOffBattle)) else { return };
+    // The rewind restores the armies, the squad and a fought garrison: every action that changes them is undone.
+    let on_army = then[..at].iter().any(|a| {
+        matches!(
+            a,
+            Action::ArmyGoal { .. }
+                | Action::ArmySpeed { .. }
+                | Action::ArmyFigure { .. }
+                | Action::RemoveArmy(_)
+                | Action::StartBattle { .. }
+                | Action::SpawnArmy { .. }
+                | Action::TeleportArmy { .. }
+                | Action::SetFaction { .. }
+                | Action::SetRelation { .. }
+                | Action::AddUnits { .. }
+                | Action::Cast { .. }
+                | Action::RemoveSpells(_)
+                | Action::GiveUnit { .. }
+                | Action::GiveXp { .. }
+                | Action::RemoveUnit { .. }
+                | Action::RestoreArmy
+        )
+    });
+    if on_army {
+        r.warning_at(
+            "T006",
+            file,
+            Some(line),
+            Some("then"),
+            "an army action stands before `call_off_battle` in the same list: the call-off puts the armies back, so it is undone",
+            Some("move `call_off_battle` above the army action, or give the army action after it".into()),
+        );
+    }
 }
 
 /// A variable a `game_start` trigger sets, from a condition of that trigger, that only triggers which do
@@ -1537,7 +1606,7 @@ impl Scope<'_, '_> {
         match &t.when {
             Event::HeroEnters(p) => self.place(file, line, "hero_enters", p),
             Event::HeroEntersBuilding(b) | Event::BuildingCaptured(b) | Event::BuildingLost(b) => self.building(file, line, b),
-            Event::ArmyDefeated(a) | Event::HeroMeetsArmy(a) => self.army(file, line, a),
+            Event::ArmyDefeated(a) | Event::HeroMeetsArmy(a) | Event::BattleRound { army: a, .. } => self.army(file, line, a),
             Event::ArmyArrives { army, at, building } => {
                 self.army(file, line, army);
                 if let Some((x, y)) = at {
@@ -2294,6 +2363,52 @@ mod check_tests {
         let d = r.diagnostics.iter().find(|d| d.severity == Severity::Error && d.message.contains("wehn")).unwrap_or_else(|| panic!("{}", r.to_text()));
         assert_eq!(d.hint.as_deref(), Some("did you mean `when`?"), "{d:?}");
     }
+
+    fn t006_count(then: Vec<Action>) -> usize {
+        let mut r = Report::default();
+        call_off_order("story.toml", 1, &then, &mut r);
+        r.diagnostics.iter().filter(|d| d.code.as_deref() == Some("T006")).count()
+    }
+
+    #[test]
+    fn every_action_that_changes_the_armies_before_the_call_off_is_t006() {
+        let r = || Ref::parse("dt:swordsman").unwrap();
+        let army = || Entity::Army("rebels".into());
+        let before = vec![
+            Action::SpawnArmy { army: "rebels".into(), at: (5, 6), faction: 4, model: 5, troops: vec![r()] },
+            Action::TeleportArmy { army: "rebels".into(), to: Dest::Building("castle".into()) },
+            Action::SetFaction { of: army(), faction: 4 },
+            Action::SetRelation { of: army(), towards: 1, value: 0 },
+            Action::AddUnits { of: army(), troops: vec![r()] },
+            Action::Cast { spell: r(), holder: Holder::Player, until: Until::Permanent },
+            Action::RemoveSpells(Holder::Player),
+            Action::GiveUnit { unit: r(), named: None },
+            Action::GiveXp { amount: 5, to: Holder::Player },
+            Action::RemoveUnit { named: "bo".into(), holder: Holder::Player },
+            Action::RestoreArmy,
+            Action::RemoveArmy("rebels".into()),
+            Action::StartBattle { army: "rebels".into(), rules: "dt".into() },
+            Action::ArmySpeed { army: "rebels".into(), percent: 50 },
+        ];
+        for a in before {
+            let shown = format!("{a:?}");
+            assert_eq!(t006_count(vec![a, Action::CallOffBattle]), 1, "{shown} before the call-off");
+        }
+    }
+
+    #[test]
+    fn the_right_order_and_other_actions_are_no_t006() {
+        assert_eq!(t006_count(vec![Action::CallOffBattle, Action::RemoveArmy("rebels".into())]), 0, "after it is kept");
+        assert_eq!(t006_count(vec![Action::GiveGold(5), Action::CallOffBattle]), 0, "no army is changed");
+        assert_eq!(t006_count(vec![Action::CallOffBattle]), 0);
+    }
+
+    #[test]
+    fn battle_round_needs_a_round_of_one_or_more_and_a_known_army() {
+        let round0 = report(&format!("{VARS}[[trigger]]\nid = \"r\"\nwhen = {{ event = \"battle_round\", army = \"rebels\", round = 0 }}\nthen = [ {{ dialog = \"gate\" }} ]\n"), GATE);
+        assert!(messages(&round0, Severity::Error).iter().any(|m| m.contains("`round` is 1 or more")), "{}", round0.to_text());
+    }
+
 }
 
 #[cfg(test)]
@@ -2330,6 +2445,14 @@ mod map_refs_tests {
         let story = "[[trigger]]\nid = \"a\"\nwhen = { event = \"hero_enters\", at = [10, 10, 5, 5] }\nif = [ { army_at = \"e\", at = [30, 30] } ]\nthen = [ { spawn_army = \"host\", at = [20, 20], faction = \"enemy\", troops = [\"dt:knight\"] }, { dialog = \"d\" } ]\n\n[[trigger]]\nid = \"b\"\nwhen = { event = \"army_defeated\", army = \"host\" }\nthen = [ { victory = true } ]\n";
         let dialogs = "[[dialog]]\nid = \"d\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"c\"\ntext = \"t.x\"\nthen = [ { teleport_army = \"e\", to = \"t\" } ]\n";
         assert_eq!(errors(story, dialogs), "", "a story whose names are on the map");
+    }
+
+    #[test]
+    fn a_battle_round_names_an_army_the_map_has() {
+        let unknown = errors("[[trigger]]\nid = \"r\"\nwhen = { event = \"battle_round\", army = \"nobody\", round = 2 }\nthen = [ { give_gold = 1 } ]\n", "");
+        assert!(unknown.contains("no army `nobody` in map `m`"), "{unknown}");
+        let fine = errors("[[trigger]]\nid = \"r\"\nwhen = { event = \"battle_round\", army = \"e\", round = 2 }\nthen = [ { give_gold = 1 } ]\n", "");
+        assert_eq!(fine, "", "a round of the map's army `e` is fine");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use super::compile::{compare, has_spell, matches, moment_name, place_has};
 use super::*;
 use crate::rules::ai;
 use crate::rules::events::EventWorld;
-use crate::rules::game::{Event, Game};
+use crate::rules::game::{Event, Foe, Game};
 use crate::rules::units::{SpellSlot, SPELL_SLOTS};
 use crate::rules::world::{Army, Troop};
 use std::collections::{BTreeSet, VecDeque};
@@ -151,6 +151,40 @@ impl Game {
             events.push(e);
         }
         (events, fired)
+    }
+
+    /// The lowest round a not yet fired `battle_round` trigger of the current foe army waits for, past the
+    /// rounds already raised in this battle (Razdor package feature). The battle view stops there. None
+    /// without a story, outside an army battle, and when no such trigger is left.
+    pub fn story_stop_round(&self) -> Option<u32> {
+        let story = self.story.as_ref()?;
+        self.battle_undo.as_ref()?;
+        let Some(Foe::Army(i)) = self.foe else { return None };
+        let id = self.world.armies.get(i)?.id;
+        story
+            .triggers
+            .iter()
+            .filter(|t| !(t.once && self.triggers.fired.contains(&t.id)))
+            .filter_map(|t| match t.when {
+                When::BattleRound { army, round } if army == id && round > self.story_round_raised => Some(round),
+                _ => None,
+            })
+            .min()
+    }
+
+    /// Raises the `battle_round` moment of the current foe army at `round` (Razdor package feature): its
+    /// triggers run, and the events they open come back. The bool tells whether the battle was called off
+    /// by one of them (`call_off_battle`). Nothing without a story, outside an army battle.
+    pub fn story_battle_round(&mut self, round: u32) -> (Vec<Event>, bool) {
+        let Some(story) = self.story.clone() else { return (Vec::new(), false) };
+        if self.battle_undo.is_none() {
+            return (Vec::new(), false);
+        }
+        let Some(Foe::Army(i)) = self.foe else { return (Vec::new(), false) };
+        let Some(id) = self.world.armies.get(i).map(|a| a.id) else { return (Vec::new(), false) };
+        self.story_round_raised = self.story_round_raised.max(round);
+        let (events, _) = self.run_queue_counted(&story, VecDeque::from([When::BattleRound { army: id, round }]));
+        (events, self.battle_undo.is_none())
     }
 
     /// What a battle's end is compared with: the armies beaten and the buildings taken so far.

@@ -97,6 +97,7 @@ impl Game {
                 self.journal.story_quest(id, minutes, title, text);
             }
             Act::RestoreArmy => self.restore_package_army(),
+            Act::CallOffBattle => self.call_off_story_battle(),
             Act::CompleteQuest(id) => {
                 let minutes = self.clock.total_minutes() as u64;
                 self.journal.story_quest_done(id, minutes);
@@ -631,5 +632,132 @@ mod tests {
         assert!(fired, "its actions ran");
         assert!(events.is_empty(), "no window opened: {events:?}");
         assert_eq!(g.story_var("seen"), Some(VarValue::Bool(true)));
+    }
+
+    /// A story with the triggers (`None`: no story at all), and a battle the hero is in against an army of
+    /// two knights beside him (Razdor package feature: `call_off_battle`, `battle_round`).
+    fn battle_with(triggers: Option<Vec<Trigger>>) -> Game {
+        let mut g = game();
+        let s = story(&[("hits", VarValue::Int(0))], triggers.clone().unwrap_or_default(), vec![]);
+        if triggers.is_some() {
+            g.attach_story(s.clone());
+        }
+        let here = g.tile();
+        let free = |g: &Game, t| g.world.map.passable(t) && g.world.location_at(t).is_none();
+        let at = g.world.map.grid.neighbours(here).find(|&n| free(&g, n)).unwrap();
+        let mut q = VecDeque::new();
+        g.act(&Act::Spawn { army: 201, at, faction: 4, model: 5, troops: vec![unit("knight"), unit("knight")] }, &s, &mut q);
+        g.drain_events();
+        g.act(&Act::StartBattle(201), &s, &mut q);
+        let _ = g.start_battle();
+        g
+    }
+
+    fn round_trigger(id: &str, round: u32, cond: Vec<crate::rules::triggers::Cond>, then: Vec<Act>) -> Trigger {
+        trig(id, When::BattleRound { army: 201, round }, cond, then)
+    }
+
+    fn add_hits() -> Act {
+        Act::Add { name: "hits".into(), value: 1, min: None, max: None }
+    }
+
+    #[test]
+    fn battle_round_is_raised_once_at_its_round() {
+        let mut g = battle_with(Some(vec![round_trigger("second", 2, vec![], vec![add_hits()])]));
+        let (events, off) = g.story_battle_round(1);
+        assert!(events.is_empty() && !off, "round 1 is not round 2");
+        assert_eq!(g.story_var("hits"), Some(VarValue::Int(0)));
+        g.story_battle_round(2);
+        assert_eq!(g.story_var("hits"), Some(VarValue::Int(1)), "raised at its round");
+        g.story_battle_round(2);
+        assert_eq!(g.story_var("hits"), Some(VarValue::Int(1)), "and once");
+    }
+
+    #[test]
+    fn story_stop_round_is_the_next_round_a_trigger_waits_for() {
+        let g = battle_with(None);
+        assert_eq!(g.story_stop_round(), None, "without a story");
+        let mut g = battle_with(Some(vec![round_trigger("three", 3, vec![], vec![]), round_trigger("five", 5, vec![], vec![])]));
+        assert_eq!(g.story_stop_round(), Some(3));
+        g.story_battle_round(3);
+        assert_eq!(g.story_stop_round(), Some(5), "after the round 3 moment was raised");
+        g.story_battle_round(5);
+        assert_eq!(g.story_stop_round(), None, "no trigger is left");
+        let mut g = battle_with(Some(vec![round_trigger("never", 2, vec![crate::rules::triggers::Cond::Random(0)], vec![add_hits()])]));
+        assert_eq!(g.story_stop_round(), Some(2));
+        g.story_battle_round(2);
+        assert_eq!(g.story_var("hits"), Some(VarValue::Int(0)), "its condition failed");
+        assert_eq!(g.story_stop_round(), None, "the battle goes on past a failed round: no stop again");
+    }
+
+    #[test]
+    fn call_off_restores_wounded_and_dead_units_on_both_sides_with_no_experience() {
+        let mut g = battle_with(Some(vec![]));
+        let s = g.story.clone().unwrap_or_default();
+        let i = g.world.armies.iter().position(|a| a.id == 201).unwrap();
+        if g.squad.len() < 2 {
+            let taken: Vec<_> = g.squad.iter().map(|u| u.slot).collect();
+            let free = g.content.formation.free_slot(&taken, crate::rules::formation::Row::Back).unwrap();
+            g.squad.push(crate::rules::units::Unit::new(&g.content, unit("knight"), free));
+        }
+        let squad: Vec<(i32, i32)> = g.squad.iter().map(|u| (u.hp, u.xp)).collect();
+        let troops: Vec<i32> = g.world.armies[i].troops.iter().map(|t| t.hurt).collect();
+        let mut b = g.start_battle();
+        b.begin();
+        let mine: Vec<usize> = (0..b.fighters.len()).filter(|&k| b.fighters[k].team == crate::rules::battle::Team::Player).collect();
+        let theirs: Vec<usize> = (0..b.fighters.len()).filter(|&k| b.fighters[k].team == crate::rules::battle::Team::Enemy).collect();
+        assert!(mine.len() >= 2 && theirs.len() >= 2, "a wounded and a dead unit on each side");
+        b.fighters[mine[0]].hp = 0;
+        b.fighters[mine[1]].hp -= 2;
+        b.fighters[theirs[0]].hp = 0;
+        b.fighters[theirs[1]].hp -= 2;
+        g.battle_write_back(&b);
+        assert_ne!(g.squad.iter().map(|u| (u.hp, u.xp)).collect::<Vec<_>>(), squad, "the fight changed the squad");
+        g.act(&Act::CallOffBattle, &s, &mut VecDeque::new());
+        assert_eq!(g.squad.iter().map(|u| (u.hp, u.xp)).collect::<Vec<_>>(), squad, "the squad as before the battle, no experience");
+        assert_eq!(g.world.armies.iter().find(|a| a.id == 201).map(|a| a.troops.iter().map(|t| t.hurt).collect::<Vec<_>>()), Some(troops), "the army as before");
+        assert!(g.foe.is_none() && g.story_stop_round().is_none());
+    }
+
+    #[test]
+    fn army_actions_after_the_call_off_stick() {
+        let cell = (40, 40);
+        let then = vec![Act::CallOffBattle, Act::ArmyGoal { army: 201, goal: Some(crate::rules::ai::goals::Goal::GoTo(cell)) }, Act::RemoveArmy(202)];
+        let mut g = battle_with(Some(vec![round_trigger("call", 1, vec![], then)]));
+        let here = g.tile();
+        let at = g.world.map.grid.neighbours(here).filter(|&n| g.world.map.passable(n) && g.world.location_at(n).is_none()).nth(1).unwrap();
+        let s = g.story.clone().unwrap_or_default();
+        g.act(&Act::Spawn { army: 202, at, faction: 4, model: 5, troops: vec![unit("knight")] }, &s, &mut VecDeque::new());
+        g.drain_events();
+        let (_, off) = g.story_battle_round(1);
+        assert!(off, "the trigger called the battle off");
+        assert!(g.world.armies.iter().all(|a| a.id != 202), "the removal after the call-off is kept");
+        let goal = g.world.armies.iter().find(|a| a.id == 201).and_then(|a| a.mind.goal.as_ref()).map(|x| x.goal.clone());
+        assert_eq!(goal, Some(crate::rules::ai::goals::Goal::GoTo(cell)), "the goal after the call-off is kept, and army 201 stays");
+    }
+
+    #[test]
+    fn call_off_works_with_no_back_cell_and_the_hero_stays() {
+        let mut g = battle_with(Some(vec![]));
+        let s = g.story.clone().unwrap_or_default();
+        assert!(g.back_to.is_none());
+        let here = g.tile();
+        g.act(&Act::CallOffBattle, &s, &mut VecDeque::new());
+        assert!(g.foe.is_none(), "the battle is over");
+        assert_eq!(g.tile(), here, "no back cell: he stays where he is");
+    }
+
+    #[test]
+    fn a_call_off_outside_a_battle_does_nothing() {
+        let mut g = game();
+        g.attach_story(story(&[], vec![], vec![]));
+        let s = g.story.clone().unwrap_or_default();
+        let (squad, here) = (g.squad.iter().map(|u| u.hp).collect::<Vec<_>>(), g.tile());
+        g.act(&Act::CallOffBattle, &s, &mut VecDeque::new());
+        assert!(g.foe.is_none());
+        assert_eq!((g.tile(), g.squad.iter().map(|u| u.hp).collect::<Vec<_>>()), (here, squad));
+        let (events, off) = g.story_battle_round(1);
+        assert!(events.is_empty() && !off, "no moment outside a battle");
+        assert_eq!(g.story_stop_round(), None);
     }
 }

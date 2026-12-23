@@ -119,6 +119,14 @@ pub const CODES: &[Code] = &[
                   `razdor-pack schema`).",
     },
     Code {
+        id: "T006",
+        title: "army action before call_off_battle",
+        explain: "A trigger's or a dialog choice's `then` list has an action on an army (army_goal, army_speed,\n\
+                  army_figure, remove_army, start_battle) before `call_off_battle`. A call-off puts the armies back\n\
+                  as the battle began, so that action is undone (a warning).\n\
+                  Fix: move `call_off_battle` above the army action, or put the army action after it.",
+    },
+    Code {
         id: "V001",
         title: "unknown variable",
         explain: "A trigger or dialog reads or sets a variable that no file declares.\n\

@@ -96,6 +96,7 @@ pub fn event_text(e: &Event) -> String {
         Event::VarChanged(v) => format!("var_changed {v}"),
         Event::ArmyArrives { army, .. } => format!("army_arrives {army}"),
         Event::HeroMeetsArmy(army) => format!("hero_meets_army {army}"),
+        Event::BattleRound { army, round } => format!("battle_round {army} {round}"),
     }
 }
 

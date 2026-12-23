@@ -241,6 +241,7 @@ then = [ { give_gold = -20 } ]                      # optional actions
 | `hero_enters` | `at` | the hero steps onto a cell, or into an area |
 | `hero_enters_building` | `building` | the hero enters a building |
 | `army_defeated` | `army` | the player beats an army (battle end) |
+| `battle_round` | `army`, `round` (1 or more) | the battle against that army reaches the start of that round (its first round is 1). It fires once. If the battle would end earlier (either side beaten), it fires before the battle is settled, so a story can call it off (`call_off_battle`) and a quick win or loss cannot skip it. Raised in a battle only; the battle view stops there |
 | `army_arrives` | `army`, and `at` (a cell) or `building` (a building id), either or neither | an army with an `army_goal` reaches its cell (`go_to`, each `patrol` cell) or walks into its building (`go_to_building`); raised at the end of the AI's tick, at the arrival's minute |
 | `hero_meets_army` | `army` | the hero steps onto that army, or it greets him: its triggers run before any battle (below) |
 | `building_captured` | `building` | the hero takes a building (walking in, or its garrison beaten) |
@@ -307,6 +308,7 @@ spawned one), checked by `razdor-pack check`.
 | `quest` | `= "<quest-id>"`, `title = "<text key>"`, `text = "<text key>"` | an active diary entry («Активные»): added, or its texts updated when the id is already active (its date stays, no duplicate); the texts are shown in the game's language (`story_text`) |
 | `complete_quest` | `= "<quest-id>"` | that quest's entry moves to «Выполненные», dated now; a quest not active (or unknown) does nothing |
 | `restore_army` | `= "player"` | the hero's squad is healed to full and its fallen members stand up again, for nothing (a night's rest at the hub's healers, the town's raise without its price; a carried army has no dead at a hand-over, so at a chapter's start the heal is what it does there) |
+| `call_off_battle` | `= true` | the running battle ends with no winner: the squad, the armies and a fought garrison are put back as the battle began (as «Отступить» does), with no dead, experience, loot or chronicle entry; the army forgets the hero for 120 minutes. It does not need the retreat to be allowed. Actions after it act on the restored armies. Outside a battle it does nothing |
 | `start_battle` | the army is the value, `rules = "dt"` or `"lua:<script>"` | the army meets the hero now, in that battle (a field battle for a script; «Field battles») |
 
 Units and items are `dt:<alias>` or the package's own ids; spells are `dt:spell/<alias>`. A
@@ -363,7 +365,11 @@ Warnings about what the rules do not say (the story still plays): a `hero_meets_
 `once = false` to greet every meeting; a variable that a `game_start` trigger sets from a condition
 and only later triggers read (it keeps its value from the start); a greeting army that stands on or
 next to a building, when no action of its greetings (the triggers and the dialogs they open) moves it
-(`army_goal`, `remove_army`, `start_battle` or `teleport_army` of that army): it may block the way.
+(`army_goal`, `remove_army`, `start_battle` or `teleport_army` of that army): it may block the way; and an
+action that changes the armies, the squad or a garrison (`spawn_army`, `teleport_army`, `set_faction`,
+`set_relation`, `add_units`, `cast_on_army`, `remove_spells`, `give_unit`, `give_xp`, `remove_unit`, `restore_army`,
+`remove_army`, `army_goal`, `army_speed`, `army_figure`, `start_battle`) before a `call_off_battle` in the same list
+(`T006`): the call-off puts those back, so the action is undone.
 
 **The diary.** A `quest` and a `complete_quest` are the package's journal entries (`rules::journal`,
 `Entry::story`). Every dialog that is shown is also recorded in «Сообщения», with its title and text,

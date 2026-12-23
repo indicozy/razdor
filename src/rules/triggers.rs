@@ -100,6 +100,9 @@ pub enum When {
     /// As a trigger: the hero meets this army (he steps onto it, or it greets him). Raised by the
     /// meeting itself, before any battle.
     HeroMeetsArmy(ArmyId),
+    /// The battle against this army reaches the start of this round (Razdor package feature). Raised by
+    /// `Game::story_battle_round`, also when the battle ends before that round.
+    BattleRound { army: ArmyId, round: u32 },
 }
 
 /// Whose units, items or spells an action or a condition looks at.
@@ -187,6 +190,9 @@ pub enum Act {
     CompleteQuest(String),
     /// The hero's squad healed to full, and its fallen members raised (`restore_army`).
     RestoreArmy,
+    /// The running battle ends with no winner: the armies and the squad are put back as the battle began
+    /// (`call_off_battle`). Outside a battle it does nothing.
+    CallOffBattle,
 }
 
 /// A trigger of a package's story, resolved.
@@ -265,6 +271,7 @@ impl Story {
                     When::BuildingCaptured(b) => ("building_captured", Spot::Building(*b), None),
                     When::BuildingLost(b) => ("building_lost", Spot::Building(*b), None),
                     When::HeroMeetsArmy(a) => ("hero_meets_army", Spot::Army(*a), Some(*a)),
+                    When::BattleRound { .. } => return None,
                     When::ArmyArrives { army, at, building } => {
                         let spot = match (at, building) {
                             (Some((x, y)), _) => Spot::Place(Place::Cell(*x, *y)),

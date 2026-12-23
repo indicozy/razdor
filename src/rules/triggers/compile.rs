@@ -342,6 +342,7 @@ impl Builder<'_> {
                 When::ArmyArrives { army: self.army(army)?, at: *at, building }
             }
             pt::Event::HeroMeetsArmy(army) => When::HeroMeetsArmy(self.army(army)?),
+            pt::Event::BattleRound { army, round } => When::BattleRound { army: self.army(army)?, round: *round },
         })
     }
 
@@ -446,6 +447,7 @@ impl Builder<'_> {
             pt::Action::Quest { id, title, text } => Act::Quest { id: id.clone(), title: title.clone(), text: text.clone() },
             pt::Action::CompleteQuest(id) => Act::CompleteQuest(id.clone()),
             pt::Action::RestoreArmy => Act::RestoreArmy,
+            pt::Action::CallOffBattle => Act::CallOffBattle,
             pt::Action::Ending(_) => return self.cut("end_campaign"),
         })
     }
@@ -504,6 +506,7 @@ pub(super) fn moment_name(story: &Story, when: &When) -> String {
             text
         }
         When::HeroMeetsArmy(a) => format!("hero_meets_army {}", army(a)),
+        When::BattleRound { army: a, round } => format!("battle_round {} {round}", army(a)),
     }
 }
 
@@ -516,6 +519,7 @@ pub(super) fn matches(on: &When, raised: &When) -> bool {
         (When::ArmyArrives { army, at, building }, When::ArmyArrives { army: raised, at: cell, building: raised_building }) => {
             army == raised && at.is_none_or(|p| Some(p) == *cell) && building.is_none_or(|b| Some(b) == *raised_building)
         }
+        (When::BattleRound { army, round }, When::BattleRound { army: raised, round: at }) => army == raised && round == at,
         (a, b) => a == b,
     }
 }
