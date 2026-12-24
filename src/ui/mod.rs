@@ -526,7 +526,8 @@ fn package_entries(install: Option<&razdor::dt::install::DtInstall>) -> Vec<Scen
     package_entries_in(&razdor::hub::packages_dir(&dir), install)
 }
 
-/// The packages in `folder` (see `package_entries`).
+/// The packages in `folder` (see `package_entries`). Two packages of one id (a folder and a
+/// `.rzpack`, or two files) are listed as one (`one_per_id`).
 fn package_entries_in(folder: &std::path::Path, install: Option<&razdor::dt::install::DtInstall>) -> Vec<ScenarioEntry> {
     let Some(install) = install else { return Vec::new() };
     let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)
@@ -537,20 +538,84 @@ fn package_entries_in(folder: &std::path::Path, install: Option<&razdor::dt::ins
         .filter(|p| p.is_dir() || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rzpack")))
         .collect();
     paths.sort();
-    paths
+    let opened: Vec<razdor::pack::open::Opened> = paths
         .iter()
         .filter_map(|path| match razdor::pack::open::open(path, None, razdor::pack::open::lang(), install) {
-            Ok(o) => {
-                let lang = razdor::dt::map_lang::language_of(None, razdor::dt::map_lang::of_scenario(&o.scenario), &o.id);
-                let package = PackageRef { path: o.path.clone(), id: o.id.clone(), map: o.map.clone() };
-                Some(ScenarioEntry { file: format!("package:{}", o.id), path: o.path, scenario: o.scenario, base_game: false, lang, package: Some(package) })
-            }
+            Ok(o) => Some(o),
             Err(e) => {
                 razdor::diag!("package {}: {e}", path.display());
                 None
             }
         })
+        .collect();
+    one_per_id(opened, |o| (o.id.as_str(), o.version.as_str(), is_rzpack(&o.path)))
+        .into_iter()
+        .map(|o| {
+            let lang = razdor::dt::map_lang::language_of(None, razdor::dt::map_lang::of_scenario(&o.scenario), &o.id);
+            let package = PackageRef { path: o.path.clone(), id: o.id.clone(), map: o.map.clone() };
+            let mut scenario = o.scenario;
+            scenario.title = o.title;
+            ScenarioEntry { file: format!("package:{}", o.id), path: o.path, scenario, base_game: false, lang, package: Some(package) }
+        })
         .collect()
+}
+
+/// Whether `path` is a `.rzpack` file.
+fn is_rzpack(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|x| x.eq_ignore_ascii_case("rzpack"))
+}
+
+/// One item of each package id, in the order the ids first come: the newer version
+/// (`cloud::merge::newer_version`); with equal or unreadable versions, the `.rzpack` one. `key` gives
+/// an item's (id, version, is a `.rzpack`).
+fn one_per_id<T>(items: Vec<T>, key: impl Fn(&T) -> (&str, &str, bool)) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
+    for item in items {
+        let (id, version, rzpack) = key(&item);
+        match out.iter().position(|k| key(k).0 == id) {
+            None => out.push(item),
+            Some(i) => {
+                let (_, kept_version, kept_rzpack) = key(&out[i]);
+                let wins = if razdor::cloud::merge::newer_version(version, kept_version) {
+                    true
+                } else if razdor::cloud::merge::newer_version(kept_version, version) {
+                    false
+                } else {
+                    rzpack && !kept_rzpack
+                };
+                if wins {
+                    out[i] = item;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod package_list {
+    use super::one_per_id;
+
+    #[test]
+    fn a_package_of_one_id_is_listed_once_the_newer_version() {
+        let items = [("a", "0.1.0", false), ("b", "1.0.0", false), ("a", "0.2.0", false), ("b", "0.9.0", true)];
+        let kept = one_per_id(items.to_vec(), |t| (t.0, t.1, t.2));
+        assert_eq!(kept, vec![("a", "0.2.0", false), ("b", "1.0.0", false)]);
+    }
+
+    #[test]
+    fn with_equal_versions_the_rzpack_is_listed() {
+        let folder_first = [("a", "0.1.0", false), ("a", "0.1.0", true)];
+        assert_eq!(one_per_id(folder_first.to_vec(), |t| (t.0, t.1, t.2)), vec![("a", "0.1.0", true)]);
+        let rzpack_first = [("a", "0.1.0", true), ("a", "0.1.0", false)];
+        assert_eq!(one_per_id(rzpack_first.to_vec(), |t| (t.0, t.1, t.2)), vec![("a", "0.1.0", true)]);
+    }
+
+    #[test]
+    fn the_versions_compare_by_number() {
+        let items = [("a", "1.5.2", false), ("a", "1.10.0", false)];
+        assert_eq!(one_per_id(items.to_vec(), |t| (t.0, t.1, t.2)), vec![("a", "1.10.0", false)]);
+    }
 }
 
 /// The install's maps for the list (1445c). The folder read is the played one, a mod's merged
