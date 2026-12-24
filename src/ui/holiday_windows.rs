@@ -39,7 +39,7 @@ pub fn frame() {
 }
 
 /// The window's size and unit: a phone's dp (the screen's fraction capped at 440 dp), else the desktop's scale.
-fn sizes() -> (f32, f32, f32, f32) {
+pub(super) fn sizes() -> (f32, f32, f32, f32) {
     let phone = super::display::dp_px();
     let unit = phone.unwrap_or_else(chrome::k);
     let (sw, sh) = (screen_width(), screen_height());

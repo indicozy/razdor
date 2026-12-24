@@ -688,6 +688,11 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             super::holiday_windows::open_greeting();
             return Ok(());
         }
+        // `holiday-map[:ask|busy|failed]`: the main menu with the New Year's map offer up (`ui::holiday_map`).
+        "holiday-map" => {
+            super::holiday_map::show_scene(parts.next().unwrap_or("ask"));
+            return Ok(());
+        }
         // `fonts`: sample lines in many scripts over the title screen (`draw_overlay`).
         "fonts" => {
             FONTS_SCENE.with(|f| f.set(true));

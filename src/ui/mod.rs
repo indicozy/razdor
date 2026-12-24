@@ -61,6 +61,7 @@ pub mod living;
 pub mod holiday;
 pub mod holiday_start;
 pub mod en_pack;
+pub mod holiday_map;
 pub mod holiday_windows;
 pub mod cloud_shadow;
 pub mod crt;
@@ -2185,6 +2186,7 @@ impl App {
         if matches!(self.screen, Screen::MainMenu) {
             self.holiday_switch_tick();
             self.en_pack_tick();
+            self.holiday_map_tick();
         }
         // The mods updated in the Hub while it was open: the one played is loaded again, as the holiday path does.
         for id in std::mem::take(&mut self.hub_updated) {
