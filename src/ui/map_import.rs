@@ -257,6 +257,9 @@ fn package_file_name(id: &str) -> Option<String> {
 /// used: the checked manifest's id names the file. Returns the file's name, or the message to show.
 pub(super) fn import_package(folder: &Path, bytes: &[u8]) -> Result<String, String> {
     let files = razdor::pack::files::Files::from_zip(bytes).map_err(|e| import_error(&ImportError::BadArchive(e)))?;
+    if let Some(text) = razdor::pack::open::too_new(&files) {
+        return Err(text);
+    }
     let (package, _) = razdor::pack::load::Package::parse(files);
     let report = razdor::pack::check::check(&package);
     if let Some(first) = report.diagnostics.iter().find(|d| matches!(d.severity, razdor::pack::diag::Severity::Error)) {
@@ -630,6 +633,18 @@ mod package_import_tests {
         let broken = with_manifest(fixture(), |t| t.replace("author = ", "writer = "));
         let message = import_package(&dir, &zip_of(&broken)).unwrap_err();
         assert!(message.starts_with("The archive cannot be read: "), "{message}");
+        assert!(names(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_package_that_needs_a_newer_razdor_says_so_in_russian_and_nothing_is_written() {
+        let dir = temp_folder("too-new");
+        let newer = zip_of(&with_manifest(fixture(), |t| format!("future_field = 1\nmin_razdor = \"999.0.0\"\n{t}")));
+        let before = razdor::i18n::set_override(Some(razdor::i18n::Lang::Ru));
+        let message = import_package(&dir, &newer);
+        razdor::i18n::set_override(before);
+        assert_eq!(message, Err("Этой карте нужен Раздор 999.0.0 или новее: обновите игру.".to_string()));
         assert!(names(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
