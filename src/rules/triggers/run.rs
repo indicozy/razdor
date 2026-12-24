@@ -614,8 +614,7 @@ mod tests {
     #[test]
     fn a_story_with_only_a_look_attaches_and_gives_it() {
         let mut g = game();
-        let mut s = Story::default();
-        s.look = Some(crate::rules::triggers::MapLook { hour: Some(18.0), ..Default::default() });
+        let s = Story { look: Some(crate::rules::triggers::MapLook { hour: Some(18.0), ..Default::default() }), ..Default::default() };
         g.attach_story(s);
         assert!(g.story().is_some(), "a look alone is a story");
         assert_eq!(g.story_look(), Some(LookNow { hour: Some(18.0), snow: None }));
