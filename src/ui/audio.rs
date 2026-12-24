@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use razdor::dt::data::ArtefactType;
 use razdor::dt::install::DtInstall;
 use razdor::dt::DtError;
-use razdor::dt::sound::{self, parse_ogg, Pcm, SoundTable};
+use razdor::dt::sound::{self, parse_ogg_within, Pcm, SoundTable};
 
 pub use super::jukebox::Mood;
 use super::jukebox::{self, Change, Fade, Jukebox};
@@ -911,12 +911,19 @@ pub fn playing(mood: Mood, package: bool) -> Playing {
     }
 }
 
-/// Decodes a package's `.ogg` bytes (the size limit of [`parse_ogg`] applies) to a sound's WAV
-/// form and decodes it for the output. Runs on the music-load thread.
+/// The longest package track, in seconds: about 100 MB once at the output's rate. Packages come from
+/// other players, so a longer one is refused as it is read.
+const PACKAGE_TRACK_SECS: u32 = 600;
+
+/// Decodes a package's `.ogg` bytes (at most [`PACKAGE_TRACK_SECS`]) to a sound's WAV form and
+/// decodes it for the output. Runs on the music-load thread. Each stage's samples go before the next.
 fn decode_package(bytes: &[u8]) -> Result<(output::Decoded, f64), String> {
-    let pcm = parse_ogg(bytes).map_err(|e| e.to_string())?;
+    let pcm = parse_ogg_within(bytes, PACKAGE_TRACK_SECS).map_err(|e| e.to_string())?;
     let len = pcm.duration();
-    let wav = pcm.resampled(OUTPUT_RATE).to_wav();
+    let at_rate = pcm.resampled(OUTPUT_RATE);
+    drop(pcm);
+    let wav = at_rate.to_wav();
+    drop(at_rate);
     output::decode(&wav).map(|d| (d, len)).ok_or_else(|| "cannot be played".to_string())
 }
 
@@ -2424,6 +2431,6 @@ mod package_music_tests {
     fn a_broken_track_does_not_decode() {
         assert!(decode_package(b"not an ogg file").is_err(), "garbage is refused");
         assert!(decode_package(&[]).is_err(), "an empty file is refused");
-        assert!(parse_ogg(b"RIFF....WAVE").is_err(), "a WAV is not an Ogg Vorbis");
+        assert!(razdor::dt::sound::parse_ogg(b"RIFF....WAVE").is_err(), "a WAV is not an Ogg Vorbis");
     }
 }

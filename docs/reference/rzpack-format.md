@@ -433,7 +433,7 @@ title = "first_light.title"          # text key: the map's name in the list
 description = "first_light.description"   # text key, optional
 start_date = "1300-04-01"           # YYYY-MM-DD on the game's clock (30-day months, 12-month years)
 relations = [[3, 3, 0, -3], [3, 3, 0, -3], [0, 0, 3, -3], [-3, -3, -3, 3]]   # player, ally, neighbour, enemy; −3..3
-music = "music/theme.ogg"          # optional: an Ogg file under music/, looped on this map (M003, M004)
+music = "music/theme.ogg"          # optional: an Ogg file under music/, at most 10 minutes, looped on this map (M003, M004)
 
 [terrain_palette]                   # optional: the colours that differ from the default palette
 grass_plain = "#60a040"

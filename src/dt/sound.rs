@@ -251,6 +251,19 @@ const MAX_OGG_PCM: usize = 256 << 20;
 /// Reads an Ogg Vorbis file (Razdor's own addition, not read by the original): all its
 /// packets as interleaved 16-bit little-endian PCM at the file's own sample rate.
 pub fn parse_ogg(bytes: &[u8]) -> Result<Pcm, DtError> {
+    parse_ogg_up_to(bytes, MAX_OGG_PCM)
+}
+
+/// [`parse_ogg`] for a track of at most `secs` seconds, a longer one refused as it is read. A file
+/// from another player needs it: at a low sample rate the byte limit alone lets the resampled
+/// track be many times bigger.
+pub fn parse_ogg_within(bytes: &[u8], secs: u32) -> Result<Pcm, DtError> {
+    let hdr = OggStreamReader::new(std::io::Cursor::new(bytes)).map_err(|e| bad(&format!("bad Ogg Vorbis: {e}")))?.ident_hdr;
+    let most = u64::from(secs) * u64::from(hdr.audio_sample_rate) * u64::from(hdr.audio_channels) * 2;
+    parse_ogg_up_to(bytes, usize::try_from(most).unwrap_or(MAX_OGG_PCM).min(MAX_OGG_PCM))
+}
+
+fn parse_ogg_up_to(bytes: &[u8], most: usize) -> Result<Pcm, DtError> {
     let mut rdr = OggStreamReader::new(std::io::Cursor::new(bytes)).map_err(|e| bad(&format!("bad Ogg Vorbis: {e}")))?;
     let (rate, channels) = (rdr.ident_hdr.audio_sample_rate, rdr.ident_hdr.audio_channels as u16);
     if !(4000..=192_000).contains(&rate) || !(1..=2).contains(&channels) {
@@ -258,7 +271,7 @@ pub fn parse_ogg(bytes: &[u8]) -> Result<Pcm, DtError> {
     }
     let mut data = Vec::new();
     while let Some(packet) = rdr.read_dec_packet_itl().map_err(|e| bad(&format!("bad Ogg Vorbis: {e}")))? {
-        if data.len() + 2 * packet.len() > MAX_OGG_PCM {
+        if data.len() + 2 * packet.len() > most {
             return Err(bad("Ogg Vorbis longer than Razdor plays"));
         }
         for sample in packet {
@@ -463,6 +476,9 @@ mod tests {
         assert!(peak > 0.3, "{peak}");
         assert_eq!(decode("SOUND.OGG", &ogg, 44100).unwrap(), pcm);
         assert!(parse_ogg(b"OggS not really").is_err());
+        // The length limit of a file from another player: refused as it is read.
+        assert!(parse_ogg_within(&ogg, 60).is_ok_and(|p| p == pcm), "a short track is read whole");
+        assert!(parse_ogg_within(&ogg, 0).is_err(), "a track over the limit is refused");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
