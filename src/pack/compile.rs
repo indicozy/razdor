@@ -423,6 +423,15 @@ pub const BUILDING_NAMES: [&str; 16] = [
     "obelisk",
 ];
 
+/// The variants of each building picture type, from 0: type 1 has 4 (`BUILDING_PICTURES[0]`), type 14 has 10.
+pub const BUILDING_PICTURES: [u8; 14] = [4, 8, 6, 9, 1, 3, 6, 7, 6, 5, 1, 9, 10, 10];
+
+/// Whether a building picture `[type, variant]` exists (`BUILDING_PICTURES`).
+pub fn building_picture_exists(picture: [u8; 2]) -> bool {
+    let [kind, variant] = picture;
+    kind >= 1 && BUILDING_PICTURES.get(kind as usize - 1).is_some_and(|&n| variant < n)
+}
+
 /// The building type code of a name.
 pub fn building_code(name: &str) -> Option<u8> {
     BUILDING_NAMES.iter().position(|b| *b == name).map(|i| i as u8)
@@ -478,7 +487,7 @@ pub fn footprint_of(b: &BuildingSpec) -> (u32, u32) {
 }
 
 /// Object kinds: their class and default sprite (`dtm-format.md` §5).
-pub const OBJECT_KINDS: [(&str, u8, u8); 6] = [("hills", 1, 10), ("mountains", 5, 10), ("stones", 8, 10), ("trees", 9, 0), ("dead_trees", 10, 108), ("thicket", 11, 0)];
+pub const OBJECT_KINDS: [(&str, u8, u8); 7] = [("hills", 1, 10), ("mountains", 5, 10), ("dark_mountains", 6, 10), ("stones", 8, 10), ("trees", 9, 0), ("dead_trees", 10, 108), ("thicket", 11, 0)];
 
 /// Army models by name: the map model code and the behaviour style (`dtm-format.md`, army byte 59).
 pub const ARMY_MODELS: [(&str, u8, u8); 7] = [
@@ -944,6 +953,8 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         let kind = building_code(&b.kind).ok_or_else(|| one_error(format!("{file}: building `{}`: type `{}`", b.id, b.kind)))?;
         let garrison = troop_slots(&b.garrison, ids).map_err(|e| one_error(format!("{file}: building `{}`: {e}", b.id)))?;
         let (width, height) = footprint_of(b);
+        // The picture is a look: `picture` when set, else the picture of the kind.
+        let [picture_type, picture_variant] = b.picture.unwrap_or([kind, 0]);
         let mut barracks = [RecruitSlot::default(); TROOP_SLOTS];
         for (slot, rec) in barracks.iter_mut().zip(&b.recruit) {
             let unit = unit_of(&rec.unit, ids).map_err(|e| one_error(format!("{file}: building `{}`: {e}", b.id)))?;
@@ -953,7 +964,8 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
             x: b.cell[0] as u16,
             y: b.cell[1] as u16,
             kind,
-            picture_type: kind,
+            picture_type,
+            picture_variant,
             size_x: width as u8,
             size_y: height as u8,
             faction,
@@ -1383,6 +1395,27 @@ mod tests {
         assert_eq!((b.size_x, b.size_y), (4, 4), "a village's default: the original maps' most common 4×4");
         let c = compile_demo(&package(&[], &map_toml("", &rest("size = [2, 3]\n")))).unwrap_or_else(|r| panic!("{}", r.to_text()));
         assert_eq!((c.scenario.buildings[0].size_x, c.scenario.buildings[0].size_y), (2, 3), "a size overrides the default");
+    }
+
+    #[test]
+    fn a_building_picture_is_a_look_and_the_kind_keeps_its_rules() {
+        let village = |picture: &str| format!("[[building]]\nid = \"v\"\ntype = \"village\"\nname = \"town.name\"\ncell = [18, 18]\n{picture}faction = \"neighbour\"\n\n");
+        let rest = |picture: &str| format!("{}{}[victory]\nkind = \"defeat_all\"\n", village(picture), enemy_army());
+        let c = compile_demo(&package(&[], &map_toml("", &rest("picture = [3, 2]\n")))).unwrap_or_else(|r| panic!("{}", r.to_text()));
+        let b = &c.scenario.buildings[0];
+        assert_eq!((b.picture_type, b.picture_variant), (3, 2), "the picture the table gives");
+        assert_eq!(b.kind, building_code("village").unwrap(), "the kind stays the village");
+        assert_eq!((b.size_x, b.size_y), (4, 4), "the footprint stays the village's");
+        let c = compile_demo(&package(&[], &map_toml("", &rest("")))).unwrap_or_else(|r| panic!("{}", r.to_text()));
+        assert_eq!((c.scenario.buildings[0].picture_type, c.scenario.buildings[0].picture_variant), (2, 0), "left out: the kind's picture, variant 0");
+    }
+
+    #[test]
+    fn a_dark_mountains_object_is_class_6_with_its_default_sprite() {
+        let rest = "[[object]]\nkind = \"dark_mountains\"\ncell = [12, 12]\n\n".to_string() + enemy_army() + "[victory]\nkind = \"defeat_all\"\n";
+        let c = compile_demo(&package(&[], &map_toml("", &rest))).unwrap_or_else(|r| panic!("{}", r.to_text()));
+        let o = c.scenario.objects.iter().find(|o| (o.x, o.y) == (12, 12)).expect("the object");
+        assert_eq!((o.class, o.sprite), (6, 10), "class 6, the default sprite 10");
     }
 
     /// On the install: each cell of Brod's reedmere (a 4×4 village, bottom-right cell 9, 38) is

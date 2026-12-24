@@ -82,7 +82,7 @@ fn first_level() -> u8 {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectSpec {
-    /// `hills`, `mountains`, `stones`, `trees`, `dead_trees` or `thicket`. Left out when the
+    /// `hills`, `mountains`, `dark_mountains`, `stones`, `trees`, `dead_trees` or `thicket`. Left out when the
     /// object is raw (`ext.dtm`): then only the raw class is known.
     #[serde(default)]
     pub kind: Option<String>,
@@ -120,6 +120,10 @@ pub struct BuildingSpec {
     /// size of the type in the original maps (`compile::default_footprint`).
     #[serde(default)]
     pub size: Option<[u32; 2]>,
+    /// The picture to draw, `[picture type, variant]` (`compile::BUILDING_PICTURES` lists the pairs):
+    /// a look only. The building's kind keeps its rules. Left out: the picture of the kind.
+    #[serde(default)]
+    pub picture: Option<[u8; 2]>,
     /// `player`, `ally`, `neighbour` or `enemy`.
     pub faction: String,
     /// Gold a day (the building's income). A castle or a fort pays its stock at each noon, and the

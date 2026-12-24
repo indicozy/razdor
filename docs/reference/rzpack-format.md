@@ -448,7 +448,7 @@ gold = 300
 mana = 20
 troops = [{ unit = "dawn_knight", level = 1, count = 3 }]   # up to six slots
 
-[[object]]                          # hills, mountains, stones, trees, dead_trees, thicket
+[[object]]                          # hills, mountains, dark_mountains, stones, trees, dead_trees, thicket
 kind = "trees"
 cell = [33, 28]
 
@@ -459,6 +459,7 @@ name = "town.dawnwatch.name"        # text keys
 description = "town.dawnwatch.description"   # optional
 cell = [10, 24]                     # the bottom-right cell of the footprint
 size = [9, 9]                       # optional: width and height in cells, 1 to 9 (Footprints below)
+picture = [1, 2]                   # optional: the picture as [type, variant] (see Building pictures), a look only: the kind keeps its rules
 faction = "player"                  # player, ally, neighbour, enemy
 income = 40                         # gold a day: an owned castle or fort pays its stock at each noon (towns pay nothing)
 gold_max = 160                      # optional: the most the stock holds; four days' income when left out
@@ -572,8 +573,9 @@ from 200 in `items/` order (`src/pack/compile.rs`). The base game's units end at
 **Building types:** palace, town, village, castle, fort, tavern, market, church, smithy, shipyard,
 altar, dungeon_entrance, ruins, stone_bridge, wooden_bridge, obelisk. Each has a default footprint
 (see Footprints); `size` in a `[[building]]` overrides it.
-**Object kinds:** hills (class 1, sprite 10), mountains (5, 10), stones (8, 10), trees (9, 0),
-dead_trees (10, 108), thicket (11, 0, impassable); `sprite` overrides the sprite. An object whose
+**Building pictures:** `picture` = `[type, variant]`, the variants counted from 0. Types 1 to 14 have 4, 8, 6, 9, 1, 3, 6, 7, 6, 5, 1, 9, 10, 10 variants; a pair that does not exist is a check error.
+**Object kinds:** hills (class 1, sprite 10), mountains (5, 10), dark_mountains (6, 10, impassable),
+stones (8, 10), trees (9, 0), dead_trees (10, 108), thicket (11, 0, impassable); `sprite` overrides the sprite. An object whose
 class no object kind carries is kept **raw**: no `kind`, a `cell`, a `sprite` (the raw class has no
 default), and `[object.ext.dtm]` with exactly one key, `class` (0 to 255) — the original's class byte.
 

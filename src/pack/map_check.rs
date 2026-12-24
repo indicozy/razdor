@@ -302,6 +302,9 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
         if !BUILDING_NAMES.contains(&b.kind.as_str()) {
             r.error_hint(file, at(span), format!("building type `{}` is unknown", b.kind), format!("use one of: {}", BUILDING_NAMES.join(", ")));
         }
+        if let Some(picture) = b.picture.filter(|p| !compile::building_picture_exists(*p)) {
+            r.error_hint(file, at(span), format!("building `{}`: picture {} {} does not exist", b.id, picture[0], picture[1]), "a picture is [type, variant]: type 1 to 14, variant from 0 (the counts are in compile::BUILDING_PICTURES)");
+        }
         if compile::faction_code(&b.faction).is_none() {
             r.error_hint(file, at(span), format!("building `{}`: faction `{}` is unknown", b.id, b.faction), "use player, ally, neighbour or enemy");
         }
@@ -684,6 +687,28 @@ mod tests {
         check_maps(&p, &mut r);
         let d = r.diagnostics.iter().find(|d| d.message.contains("on water")).expect("reported");
         assert_eq!(d.line, Some(10), "the object's table line");
+    }
+
+    #[test]
+    fn a_building_picture_that_does_not_exist_is_an_error() {
+        let extra = "[[building]]\nid = \"a\"\ntype = \"village\"\nname = \"town.name\"\ncell = [18, 18]\npicture = [5, 1]\nfaction = \"neighbour\"\n\n\
+            [[building]]\nid = \"b\"\ntype = \"village\"\nname = \"town.name\"\ncell = [9, 9]\npicture = [5, 0]\nfaction = \"neighbour\"\n\n\
+            [victory]\nkind = \"defeat_all\"\n";
+        let p = pkg(&map_toml(extra), grass_png(50, 50));
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        let errs = errors(&r);
+        assert!(errs.iter().any(|m| m.contains("building `a`: picture 5 1 does not exist")), "{}", r.to_text());
+        assert!(!errs.iter().any(|m| m.contains("building `b`")), "{}", r.to_text());
+    }
+
+    #[test]
+    fn dark_mountains_is_an_object_kind() {
+        let extra = "[[object]]\nkind = \"dark_mountains\"\ncell = [6, 6]\n\n[victory]\nkind = \"defeat_all\"\n";
+        let p = pkg(&map_toml(extra), grass_png(50, 50));
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        assert!(!errors(&r).iter().any(|m| m.contains("dark_mountains")), "{}", r.to_text());
     }
 
     #[test]
