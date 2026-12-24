@@ -361,6 +361,44 @@ pub fn shadow_mode() -> ShadowMode {
     ENV_SHADOWS.with(|e| *e).unwrap_or(PREFS.get().shadows)
 }
 
+/// Seconds without a look's frame after which the look counts as left (the map was left or another loaded).
+const LOOK_GAP: f64 = 1.0;
+
+local! {
+    /// The look's shown hour, eased toward its target (None until the look's first frame).
+    static LOOK_SHOWN: Cell<Option<f32>> = Cell::new(None);
+    /// The real time of the last frame that had the look (`-inf` when none).
+    static LOOK_AT: Cell<f64> = Cell::new(f64::NEG_INFINITY);
+}
+
+/// A map's `[look]` holds its own hour: the look's light is drawn while the map is shown and the look
+/// has an hour, whatever «Освещение» and «Ровная яркость» say.
+/// The light of a map with a `[look]` hour (`hour`, the look's, `real_secs` the wall clock, `dt` the frame's
+/// length): eased from the last look's hour like the game clock, and not held to «Ровная яркость». The
+/// settings are not changed. `RAZDOR_LIGHT_HOUR` still wins. A look not drawn for `LOOK_GAP` starts again.
+pub fn frame_light_look(hour: f32, real_secs: f64, dt: f32) -> Light {
+    if real_secs - LOOK_AT.get() > LOOK_GAP {
+        LOOK_SHOWN.set(None);
+    }
+    LOOK_AT.set(real_secs);
+    let target = ENV_HOUR.with(|h| *h).unwrap_or(hour).rem_euclid(24.0);
+    let shown = LOOK_SHOWN.get().map_or(target, |h| ease_hour(h, target, dt));
+    LOOK_SHOWN.set(Some(shown));
+    LAST_HOUR.set(Some(shown));
+    light_at(shown)
+}
+
+/// Whether the map's look holds the light this frame (`frame_light_look` ran a moment ago).
+pub fn look_active() -> bool {
+    crate::ui::clock::now() - LOOK_AT.get() <= LOOK_GAP
+}
+
+/// Drops the look's light: the next frame starts from the settings (and a look starts at its value at once).
+pub fn forget_look() {
+    LOOK_SHOWN.set(None);
+    LOOK_AT.set(f64::NEG_INFINITY);
+}
+
 /// The light of this frame, or None when it is off (the frame is then drawn as before).
 /// `game_hour` is the game's hour of day, `real_secs` the wall clock, `dt` the frame's length.
 pub fn frame_light(game_hour: f32, real_secs: f64, dt: f32) -> Option<Light> {

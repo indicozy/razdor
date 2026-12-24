@@ -26,8 +26,33 @@ pub fn set_pref(on: bool) {
 }
 
 /// Whether the weather is drawn (the setting, or `RAZDOR_WEATHER=1`; the holiday look draws it while «Снегопад» is on).
+/// A map's `[look]` with a snow draws it too, over the settings.
 pub fn on() -> bool {
-    pass_wanted(ON.load(Ordering::Relaxed), holiday::on(), holiday::snowfall())
+    pass_wanted(ON.load(Ordering::Relaxed), holiday::on(), holiday::snowfall()) || look_snow_at(super::clock::now()).is_some()
+}
+
+local! {
+    /// The map's look (`set_look`): its snow (None: the look has none) and the real time it was set.
+    static LOOK: Cell<Option<(Option<f32>, f64)>> = const { Cell::new(None) };
+}
+
+/// Seconds without a look's frame after which the look counts as left.
+const LOOK_GAP: f64 = 1.0;
+
+/// Takes the map's `[look]` in (every frame it has one): its falling snow, None when it has none.
+pub fn set_look(snow: Option<f32>, now: f64) {
+    LOOK.set(Some((snow, now)));
+}
+
+/// Drops the map's look (the map has none, or it was left or another loaded).
+pub fn clear_look() {
+    LOOK.set(None);
+}
+
+/// The look's snow held at real time `now`: Some when the look was set a moment ago and has a snow.
+pub fn look_snow_at(now: f64) -> Option<f32> {
+    let (snow, at) = LOOK.get()?;
+    (now - at <= LOOK_GAP).then_some(snow).flatten()
 }
 
 /// Whether the weather pass is drawn (pure): the setting «Погода», or the holiday look for its snow. With «Снегопад»
@@ -430,18 +455,25 @@ pub fn frame_levels(schedule: &Schedule, t: f64, now: f64) -> Option<Levels> {
         SHOWN.set(None);
         return None;
     }
-    let target = Levels::at(schedule, t);
-    let target = if holiday::on() { holiday_levels(target) } else { target };
-    let target = without_snowfall(target, holiday::snowfall());
+    // The look's snow is held at its level over the settings: no other weather, and «Снегопад» does not take it out.
+    let target = match look_snow_at(now) {
+        Some(snow) => Levels { snow, ..Levels::default() },
+        None => {
+            let target = Levels::at(schedule, t);
+            let target = if holiday::on() { holiday_levels(target) } else { target };
+            without_snowfall(target, holiday::snowfall())
+        }
+    };
     let (shown, at) = SHOWN.get().unwrap_or((target, now));
     let shown = shown.eased_toward(target, (now - at).clamp(0.0, 1.0) as f32);
     SHOWN.set(Some((shown, now)));
     shown.any().then_some(shown)
 }
 
-/// Forgets the shown levels (a game loaded or started: the weather of the new map starts fresh).
+/// Forgets the shown levels and the look (a game loaded or started: the weather of the new map starts fresh).
 pub fn forget() {
     SHOWN.set(None);
+    LOOK.set(None);
 }
 
 /// `RAZDOR_WEATHER_DAY=<n>` (read once): the day that stands for every day, for the snapshots.

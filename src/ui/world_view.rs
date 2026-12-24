@@ -8039,7 +8039,22 @@ fn glow_texture() -> Texture2D {
 /// world (its painted shadows' factor is read there, `daylight::frame_shadow_k`) and the tint after it.
 fn frame_light_of(game: &Game) -> Option<daylight::Light> {
     let now = crate::ui::clock::now();
-    daylight::frame_light(game_hour(game), now, get_frame_time())
+    let dt = get_frame_time();
+    // The map's `[look]` holds the light's hour and the snow; without an hour the light is the settings'.
+    match game.story_look() {
+        Some(look) => {
+            weather::set_look(look.snow, now);
+            match look.hour {
+                Some(hour) => return Some(daylight::frame_light_look(hour, now, dt)),
+                None => daylight::forget_look(),
+            }
+        }
+        None => {
+            weather::clear_look();
+            daylight::forget_look();
+        }
+    }
+    daylight::frame_light(game_hour(game), now, dt)
 }
 
 /// The game clock's hour of day (0..24, fractional).
@@ -8085,6 +8100,14 @@ fn point_lights(game: &Game, art: Option<&DtArt>, cam: &Camera, glow: f32) -> Ve
         let radius = sprite * lights::BUILDING_RADIUS;
         if on_screen(at, radius) {
             out.push(lights::Light { at, radius, strength: glow, owner: lights::Owner::Building(i) });
+        }
+    }
+    // The package's pictures that show (`story_pictures`) with a `light`: a warm pool at their cell, on the explored ground.
+    for p in game.story_pictures().filter(|p| p.light > 0.0 && fog.explored(p.cell)) {
+        let (x, y) = map.center(p.cell);
+        let at = vec2(x, y);
+        if on_screen(at, p.light) {
+            out.push(lights::Light { at, radius: p.light, strength: glow, owner: lights::Owner::Picture });
         }
     }
     for a in game.world.armies.iter() {
@@ -8266,7 +8289,8 @@ fn draw_daylight(game: &Game, cam: &Camera, light: Option<daylight::Light>) {
     let level = super::map_anim::level();
     let t = light.tint;
     super::chrome::multiply(|| draw_rectangle(cam.draw.x, cam.draw.y, cam.draw.w, cam.draw.h, Color::new(t[0], t[1], t[2], 1.0)));
-    if light.glow <= 0.01 {
+    // The look's light is the tint alone at the lowest light quality.
+    if light.glow <= 0.01 || (daylight::look_active() && lights::quality() == lights::Quality::Low) {
         return;
     }
     let tex = glow_tex();
@@ -8306,6 +8330,16 @@ fn draw_daylight(game: &Game, cam: &Camera, light: Option<daylight::Light>) {
                 let flicker = 0.92 + 0.08 * (level * s + (1.0 - level) * 0.5);
                 let (rgb, alpha) = ([1.0, 0.65, 0.30], 0.45 * flicker);
                 glow_at(at, 2.0 * reach, rgb, alpha * l.strength * vis);
+            }
+            // The pictures' pools (`[[picture]]` `light`), as the buildings' lie on the ground.
+            for l in frame.lights.iter().filter(|l| matches!(l.owner, lights::Owner::Picture)) {
+                let vis = visible(l.at);
+                if vis < 0.01 {
+                    continue;
+                }
+                let Some(at) = light_screen(cam, l.at) else { continue };
+                let size = 2.0 * l.radius * cam.scale;
+                glow_at(at, size, lights::WARM, 0.7 * l.strength * vis);
             }
         });
     });

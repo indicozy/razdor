@@ -1279,6 +1279,9 @@ impl App {
         let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack });
         match save::load(path, self.demo.clone(), install.as_ref()) {
             Ok(mut game) => {
+                // The loaded map's look starts at its value at once (`daylight::forget_look`, `weather::forget`).
+                daylight::forget_look();
+                weather::forget();
                 if let Some(save::ScenarioRef::Pack { .. }) = meta.as_ref().map(|m| &m.scenario) {
                     if let Some(p) = found {
                         self.pack = Some(p);
