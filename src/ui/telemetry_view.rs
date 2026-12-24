@@ -44,6 +44,16 @@ enum Answer {
     Open,
 }
 
+/// Whether a question or panel of [`modal`] is over the screen: nothing under it takes a press (one tap on
+/// «Нет» answered the main menu's holiday window below it too).
+pub fn up() -> bool {
+    if PANEL.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return true;
+    }
+    // As [`modal`] decides: without the hub nothing is drawn, so nothing may block the presses.
+    telemetry::hub().is_some_and(|hub| (!DISMISSED.load(Ordering::Relaxed) && hub.question_due(VERSION)) || crash::question().is_some())
+}
+
 /// Draws the question or panel that is due, over the screen (called from `App::frame`).
 pub fn modal() {
     if let Some(name) = snapshot_scene("RAZDOR_SCENE_TELEMETRY") {

@@ -333,7 +333,7 @@ impl App {
         let s = &self.audio.settings;
         let ready = Ready {
             loaded: self.assets.dt.is_some(),
-            busy: !self.holiday_idle() || game_import::busy() || self.holiday_switch_owed(),
+            busy: super::telemetry_view::up() || !self.holiday_idle() || game_import::busy() || self.holiday_switch_owed(),
             welcome_up: holiday_windows::up(),
             in_catalog: launch::fresh().is_some_and(|(c, _)| c.entries.iter().any(|e| e.id == MAP_ID)),
         };
