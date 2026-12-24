@@ -81,6 +81,9 @@ SCREENS = [
     ("title", "title", {}),
     # The Mods link's list open (`main_menu::mod_link_action`): its rows and «Скачать моды…» last.
     ("title-mod-list", "title", {"RAZDOR_SCENE_MOD_LIST": "1"}),
+    # The New Year's look: its welcome window and the New Year's map offer, with the snow and lights on the frame.
+    ("holiday-welcome", "holiday-welcome", {"RAZDOR_HOLIDAY": "1", "RAZDOR_SCENE_HOLIDAY_MOD": "1", "LANG": "ru_RU.UTF-8"}),
+    ("holiday-map", "holiday-map", {"RAZDOR_HOLIDAY": "1", "RAZDOR_SCENE_HOLIDAY_MOD": "1", "LANG": "ru_RU.UTF-8"}),
     # The popup of an older install's saves (Android: `ui::saves_move`), over the main menu.
     ("saves-move", "title", {"RAZDOR_SCENE_SAVES_MOVE": "1"}),
     # The window while the picked folder is copied: the bar at 40%, and while its files are counted (no bar).
