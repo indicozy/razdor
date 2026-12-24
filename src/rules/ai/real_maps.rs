@@ -483,7 +483,8 @@ fn hub_real_catalog() {
 
     // 3. The maps and campaigns, each installed and checked.
     let maps_dir = crate::hub::maps_dir(&temp.0);
-    let mut installed_maps: Vec<(String, String, String)> = Vec::new(); // (entry, file name, sha256)
+    let install = crate::dt::install::DtInstall::load(&base).expect("the base install loads");
+    let mut installed_maps: Vec<(String, std::path::PathBuf, String)> = Vec::new(); // (entry, file, sha256)
     for e in catalog.entries.iter().filter(|e| e.kind != crate::hub::Kind::Mod) {
         let what = format!("{} {}", if e.kind == crate::hub::Kind::Campaign { "campaign" } else { "map" }, e.id);
         if let Err(why) = hub.install(&catalog, &e.id, crate::i18n::Lang::Ru) {
@@ -493,9 +494,12 @@ fn hub_real_catalog() {
         let files = e.files_for("ru");
         let mut problem = None;
         for f in &files {
-            let path = maps_dir.join(&f.name);
-            match std::panic::catch_unwind(AssertUnwindSafe(|| Scenario::load(&path))) {
-                Ok(Ok(_)) => installed_maps.push((e.id.clone(), f.name.clone(), f.sha256.to_lowercase())),
+            // A package map (`.rzpack`) is installed in its own folder and opened as the game opens it.
+            let package = f.name.to_lowercase().ends_with(".rzpack");
+            let path = if package { crate::hub::packages_dir(&temp.0) } else { maps_dir.clone() }.join(&f.name);
+            let load = || if package { crate::pack::open::open(&path, None, "ru", &install).map(|_| ()) } else { Scenario::load(&path).map(|_| ()).map_err(|e| e.to_string()) };
+            match std::panic::catch_unwind(AssertUnwindSafe(load)) {
+                Ok(Ok(())) => installed_maps.push((e.id.clone(), path.clone(), f.sha256.to_lowercase())),
                 Ok(Err(err)) => problem = Some(format!("{}: does not load: {err}", f.name)),
                 Err(p) => problem = Some(format!("{}: panic loading: {}", f.name, panic_text(&*p))),
             }
@@ -528,10 +532,10 @@ fn hub_real_catalog() {
 
     // Every installed map still has the catalog's bytes: a later entry with the same name would
     // have overwritten it.
-    for (entry, name, sum) in &installed_maps {
-        let on_disk = crate::update::sha256_file(&maps_dir.join(name)).unwrap_or_default();
+    for (entry, path, sum) in &installed_maps {
+        let on_disk = crate::update::sha256_file(path).unwrap_or_default();
         if on_disk != *sum {
-            fail(format!("map file {name}"), format!("the file of {entry} is no longer the catalog's (another entry took its name)"), &mut failures);
+            fail(format!("map file {}", path.display()), format!("the file of {entry} is no longer the catalog's (another entry took its name)"), &mut failures);
         }
     }
 
