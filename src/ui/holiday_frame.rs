@@ -15,12 +15,12 @@ use razdor::local;
 use super::{chrome, clock};
 
 /// Logical px (`chrome::k()` units) of one tile of the snow, which repeats across the window.
-const TILE: f32 = 96.0;
+const TILE: f32 = 280.0;
 /// Logical px of the snow's faded end at each side.
-const CAP: f32 = 14.0;
+const CAP: f32 = 16.0;
 /// Logical px the snow overhangs each side of the window.
 const OVER: f32 = 10.0;
-/// Logical px of the snow above the edge; below it the drift hangs 2-6 px (`profile`).
+/// Logical px of the snow above the edge; below it the drift hangs 1-6 px (`profile`).
 const ABOVE: f32 = 10.0;
 /// Logical px of the whole snow band (above and below the edge).
 const SNOW_H: f32 = 16.0;
@@ -32,12 +32,12 @@ const CLOSE_ZONE: f32 = 26.0;
 /// Logical px of wire per arc: about four bulbs per arc.
 const ARC_W: f32 = 80.0;
 /// Logical px the wire sags at the middle of an arc.
-const SAG: f32 = 6.0;
+const SAG: f32 = 7.0;
 /// Logical px from the wire down to a bulb's centre.
 const BULB_DY: f32 = 3.0;
 /// Logical px of a bulb's core (diameter) and of its glow (diameter).
-const BULB_D: f32 = 5.0;
-const GLOW_D: f32 = 14.0;
+const BULB_D: f32 = 6.0;
+const GLOW_D: f32 = 22.0;
 /// Where the four bulbs of an arc sit along it (fractions of the arc's width).
 const BULB_T: [f32; 4] = [0.15, 0.4, 0.6, 0.85];
 /// The bulbs' colours in turn: red, yellow, green, blue.
@@ -67,12 +67,16 @@ local! {
 
 /// Draws the look's snow and lights on the window `r`, whose title strip ends at `strip_bottom`.
 pub fn draw(r: Rect, strip_bottom: f32) {
-    let k = chrome::k();
+    // On a phone the decoration takes the phone's dp when that is bigger, so a bulb stays a bulb.
+    let k = chrome::k().max(super::display::dp_px().unwrap_or(0.0));
     SNOW.with(|c| {
         let mut c = c.borrow_mut();
         let snow = c.get_or_insert_with(make_snow);
         draw_snow(snow, r, k);
     });
+    if !lights_fit(r.h, screen_height()) {
+        return;
+    }
     LIGHTS.with(|c| {
         let mut c = c.borrow_mut();
         let (glow, bulb) = c.get_or_insert_with(make_lights);
@@ -83,9 +87,15 @@ pub fn draw(r: Rect, strip_bottom: f32) {
 /// The snow's height profile at logical x: how far it rises above the edge and hangs below it.
 fn profile(x: f32) -> (f32, f32) {
     let p = TAU * x / TILE;
-    let above = ABOVE * (0.8 + 0.12 * (4.0 * p + 0.7).sin() + 0.08 * (11.0 * p + 2.1).sin());
-    let below = 4.2 + 1.3 * (7.0 * p + 1.3).sin() + 0.5 * (3.0 * p + 0.4).sin();
+    let above = ABOVE * (0.76 + 0.15 * (2.0 * p + 0.7).sin() + 0.09 * (5.0 * p + 2.1).sin());
+    let below = 3.7 + 1.4 * (3.0 * p + 1.3).sin() + 0.8 * (7.0 * p + 0.4).sin();
     (above, below)
+}
+
+/// The lights hang only in a small window (a question, a message). A big one (the settings, the maps' list)
+/// starts its buttons right under the title: the lights behind them showed as specks.
+pub fn lights_fit(window_h: f32, screen_h: f32) -> bool {
+    window_h < 0.6 * screen_h
 }
 
 /// How many arcs of the string fit `width` px at scale `k` (at least one).
@@ -133,18 +143,21 @@ fn make_snow() -> Snow {
 }
 
 /// The snow's RGBA picture, `w` texels wide: the profile at logical x = `offset` + column / `SUP`,
-/// white at the top to pale blue at the bottom, the hanging part only when `below`, the alpha ramping
-/// up across the picture when `fade`.
+/// white at the top to pale blue at the bottom, the hanging part only when `below`, the drift
+/// growing from nothing across the picture when `fade`.
 fn snow_pixels(w: usize, offset: f32, below: bool, fade: bool) -> Vec<u8> {
     let h = (SNOW_H * SUP) as usize;
     let mut px = vec![0u8; w * h * 4];
     for xi in 0..w {
         let (above, under) = profile(xi as f32 / SUP + offset);
-        let under = if below { under } else { 0.0 };
-        let alpha = if fade { 255.0 * xi as f32 / w as f32 } else { 255.0 };
+        // The end of the drift thins to a rounded tip.
+        let thin = if fade { (xi as f32 / w as f32).sqrt() } else { 1.0 };
+        let (above, under) = (above * thin, if below { under * thin } else { 0.0 });
         for yi in 0..h {
             let y = (yi as f32 + 0.5) / SUP - ABOVE;
-            if y < -above || y > under {
+            // The edge's own texel is partly covered: a soft outline.
+            let cover = ((y + above) * SUP + 0.5).min((under - y) * SUP + 0.5).clamp(0.0, 1.0);
+            if cover <= 0.0 {
                 continue;
             }
             let f = ((y + above) / (above + under)).clamp(0.0, 1.0);
@@ -152,7 +165,7 @@ fn snow_pixels(w: usize, offset: f32, below: bool, fade: bool) -> Vec<u8> {
             px[i] = (250.0 - 62.0 * f) as u8;
             px[i + 1] = (253.0 - 46.0 * f) as u8;
             px[i + 2] = (255.0 - 20.0 * f) as u8;
-            px[i + 3] = alpha as u8;
+            px[i + 3] = (255.0 * cover) as u8;
         }
     }
     px
@@ -256,7 +269,7 @@ fn draw_lights(glow: &Texture2D, bulb: &Texture2D, r: Rect, strip_bottom: f32, k
                 glow,
                 c.x - g / 2.0,
                 c.y - g / 2.0,
-                Color::new(cr, cg, cb, 0.55 * f),
+                Color::new(cr, cg, cb, 0.8 * f),
                 DrawTextureParams { dest_size: Some(vec2(g, g)), ..Default::default() },
             );
         }
@@ -292,6 +305,12 @@ mod tests {
     }
 
     #[test]
+    fn a_big_window_has_no_lights() {
+        assert!(lights_fit(200.0, 800.0));
+        assert!(!lights_fit(580.0, 800.0));
+    }
+
+    #[test]
     fn blink_stays_between_dim_and_full() {
         for i in 0..40 {
             for step in 0..300 {
@@ -323,10 +342,10 @@ mod tests {
     fn snow_profile_is_periodic_and_in_range() {
         assert!((profile(0.0).0 - profile(TILE).0).abs() < 1e-4);
         assert!((profile(0.0).1 - profile(TILE).1).abs() < 1e-4);
-        for i in 0..=96 {
+        for i in 0..=TILE as usize {
             let (above, below) = profile(i as f32);
-            assert!((6.0..=10.01).contains(&above), "above {above}");
-            assert!((2.0..=6.01).contains(&below), "below {below}");
+            assert!((5.0..=10.01).contains(&above), "above {above}");
+            assert!((1.0..=6.01).contains(&below), "below {below}");
         }
     }
 }
