@@ -62,6 +62,7 @@ pub mod holiday;
 pub mod holiday_start;
 pub mod en_pack;
 pub mod holiday_map;
+pub mod holiday_frame;
 pub mod holiday_windows;
 pub mod cloud_shadow;
 pub mod crt;
