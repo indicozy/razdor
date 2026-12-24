@@ -1411,15 +1411,17 @@ pub fn restore(meta: &SaveMeta, mut game: Game, demo: Arc<Content>, install: Opt
             let install = install.ok_or(SaveError::NoInstall)?;
             let opened = install.pack.filter(|p| p.same_package(&meta.scenario)).ok_or_else(|| SaveError::PackageMissing(format!("{id} {version}")))?;
             let scenario = &opened.scenario;
-            let lacking = map_refs::unknown(scenario, &install.content);
+            // The package's own units and items are not the install's: the game is played with both.
+            let content = Arc::new(install.content.with_package(opened.units.clone(), opened.items.clone()));
+            let lacking = map_refs::unknown(scenario, &content);
             if !lacking.is_empty() {
                 return Err(SaveError::Lacking { name: meta.name.clone(), unknown: lacking, played_mod: meta.played_mod.clone() });
             }
-            let world = World::from_scenario(scenario, &install.content);
+            let world = World::from_scenario(scenario, &content);
             let (w, h) = (scenario.header.width as i32, scenario.header.height as i32);
             let plants = rng::plant_layer(w, h, scenario.objects.iter().map(|o| (o.x as i32, o.y as i32, o.class, o.sprite)));
             story = Some(opened.story.clone());
-            (install.content.clone(), world, Some(EventEngine::new(scenario)), plants, scenario.armies.len())
+            (content, world, Some(EventEngine::new(scenario)), plants, scenario.armies.len())
         }
     };
     // Razdor's crash guard (not the original's): the save's own state names units or items the
@@ -2834,7 +2836,7 @@ pub(crate) mod tests {
         let meta = meta_of(&g, SaveKind::Manual, "mid story").unwrap();
         assert_eq!(meta.scenario, opened.origin(), "the save names the package and its map");
         let bytes = encode(&meta, &g).unwrap();
-        let install = Install { dir: Path::new("."), content: content.clone(), pack: Some(&opened) };
+        let install = Install { dir: Path::new("."), content: demo.clone(), pack: Some(&opened) };
         let (m, back) = decode(&bytes).unwrap();
         let mut loaded = restore(&m, back, demo.clone(), Some(&install)).unwrap();
         assert!(loaded.story().is_some(), "the story is attached again");
@@ -2863,7 +2865,7 @@ pub(crate) mod tests {
         assert_eq!(g.story_end(), None, "no ending before the army is beaten");
         let meta = meta_of(&g, SaveKind::Manual, "mid story").unwrap();
         let bytes = encode(&meta, &g).unwrap();
-        let install = Install { dir: Path::new("."), content: content.clone(), pack: Some(&opened) };
+        let install = Install { dir: Path::new("."), content: demo.clone(), pack: Some(&opened) };
         let (m, back) = decode(&bytes).unwrap();
         let mut loaded = restore(&m, back, demo.clone(), Some(&install)).unwrap();
         assert_eq!(loaded.story_end(), None, "the loaded game is still on its story");
