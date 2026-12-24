@@ -2484,6 +2484,211 @@ mod tests {
         assert_eq!(skipped.battle.player_results(), instant.battle.player_results());
     }
 
+    /// The input is held back and the frame clock is fixed (`clock::set_shot`): the battle advances in tests.
+    fn story_start() {
+        set_input_blocked(true);
+        crate::ui::clock::set_shot(60);
+    }
+
+    /// Razdor package feature fixture: a battle against an army of two knights, with a story whose
+    /// `battle_round` moment at `round` runs `then` (its dialog is `"d"`). The view starts at its stop.
+    fn story_battle(round: u32, then: Vec<razdor::rules::triggers::Act>) -> (Game, BattleView) {
+        use razdor::rules::triggers::{DialogDef, Story, Trigger, When};
+        let mut g = Game::new(Arc::new(Content::builtin()), HeroClass::Knight);
+        let trig = Trigger { id: "moment".into(), when: When::BattleRound { army: 201, round }, cond: Vec::new(), then, once: true, chance: 100 };
+        let dialog = DialogDef { id: "d".into(), title: "t".into(), text: "x".into(), speaker: None, picture: None, choices: Vec::new() };
+        g.attach_story(Story { triggers: vec![trig], dialogs: vec![dialog], ..Default::default() });
+        let knight = razdor::rules::content::UnitId(razdor::pack::aliases::resolve(razdor::pack::refs::DtKind::Unit, "knight").expect("alias"));
+        let here = g.tile();
+        let at = g.world.map.grid.neighbours(here).find(|&n| g.world.map.passable(n) && g.world.location_at(n).is_none()).unwrap();
+        let troops = vec![
+            razdor::rules::world::Troop::new(knight, 1, razdor::rules::formation::Slot::new(razdor::rules::formation::Row::Front, 0)),
+            razdor::rules::world::Troop::new(knight, 1, razdor::rules::formation::Slot::new(razdor::rules::formation::Row::Front, 1)),
+        ];
+        let speed = razdor::rules::world::Army::speed_for(0, knight.0);
+        g.world.spawn_army(201, at, 4, 5, troops, speed);
+        g.foe = Some(Foe::Army(g.world.armies.len() - 1));
+        let battle = g.start_battle();
+        let stop = g.story_stop_round();
+        (g, BattleView::new(battle).with_story_stop(stop))
+    }
+
+    /// One frame of the battle without its drawing: the moment is raised, or the battle advances as its
+    /// frame does (`advance`, with the layout of an upright window and the fixed frame clock).
+    /// Returns the screen a called-off battle leaves for.
+    fn story_frame(view: &mut BattleView, g: &mut Game, dialogs: &mut VecDeque<Dialog>) -> Option<Screen> {
+        let mut message = None;
+        let (held, screen) = view.story_step(g, &mut message, dialogs);
+        if screen.is_some() {
+            return screen;
+        }
+        if !held {
+            let l = upright(view.battle.formation);
+            view.advance(&l);
+        }
+        view.fx = None;
+        None
+    }
+
+    const STORY_LIMIT: usize = 100_000;
+
+    /// Plays until the story's moment is raised and its dialogs are read (they are cleared at once).
+    fn read_moment(view: &mut BattleView, g: &mut Game, dialogs: &mut VecDeque<Dialog>) {
+        let mut raised = false;
+        for _ in 0..STORY_LIMIT {
+            let before = dialogs.len();
+            story_frame(view, g, dialogs);
+            raised |= dialogs.len() > before;
+            dialogs.clear();
+            if raised && !view.story_holds() {
+                return;
+            }
+        }
+        panic!("the moment is never raised and read");
+    }
+
+    #[test]
+    fn a_quick_battle_stops_at_its_round_and_the_moment_is_raised_once() {
+        story_start();
+        let (mut g, mut view) = story_battle(3, vec![razdor::rules::triggers::Act::Dialog("d".into())]);
+        let mut dialogs = VecDeque::new();
+        view.quick_battle();
+        let (mut raised, mut log_at_round, mut log_at_raise, mut round_at_raise) = (0, None, None, None);
+        for _ in 0..STORY_LIMIT {
+            if view.battle.round == 3 && log_at_round.is_none() {
+                log_at_round = Some(view.battle.log.len());
+            }
+            let before = dialogs.len();
+            story_frame(&mut view, &mut g, &mut dialogs);
+            if dialogs.len() > before && raised == 0 {
+                raised += 1;
+                log_at_raise = Some(view.battle.log.len());
+                round_at_raise = Some(view.battle.round);
+            }
+            dialogs.clear();
+            if raised > 0 && !view.story_holds() {
+                break;
+            }
+        }
+        assert_eq!(raised, 1, "the moment is raised once");
+        assert_eq!(round_at_raise, Some(3), "the battle stands at its round");
+        assert_eq!(log_at_round, log_at_raise, "no fighter acted in round 3 before the moment");
+    }
+
+    #[test]
+    fn a_battle_won_before_its_round_still_raises_the_moment() {
+        story_start();
+        let (mut g, mut view) = story_battle(50, vec![razdor::rules::triggers::Act::Dialog("d".into())]);
+        let mut dialogs = VecDeque::new();
+        view.quick_battle();
+        let mut raised = None;
+        for _ in 0..STORY_LIMIT {
+            let before = dialogs.len();
+            story_frame(&mut view, &mut g, &mut dialogs);
+            if dialogs.len() > before && raised.is_none() {
+                raised = Some((view.battle.outcome(), view.battle.round));
+            }
+            dialogs.clear();
+            if raised.is_some() && !view.story_holds() {
+                break;
+            }
+        }
+        let (outcome, round) = raised.expect("the moment is raised");
+        assert_ne!(outcome, Outcome::Ongoing, "the battle is over at the moment");
+        assert!(round < 50, "the battle ended before its round");
+    }
+
+    #[test]
+    fn a_called_off_battle_leaves_for_the_map_once_the_dialogs_are_read() {
+        story_start();
+        let (mut g, mut view) = story_battle(3, vec![razdor::rules::triggers::Act::CallOffBattle, razdor::rules::triggers::Act::Dialog("d".into())]);
+        let squad = format!("{:?}", g.squad);
+        let armies = format!("{:?}", g.world.armies);
+        let before = g.world.armies.last().expect("the foe army").ignore_until;
+        let mut dialogs = VecDeque::new();
+        view.quick_battle();
+        let mut screen = None;
+        for _ in 0..STORY_LIMIT {
+            let s = story_frame(&mut view, &mut g, &mut dialogs);
+            if let Some(s) = s {
+                assert!(dialogs.is_empty(), "the map comes once the dialogs are read");
+                screen = Some(s);
+                break;
+            }
+            if !dialogs.is_empty() {
+                assert!(screen.is_none());
+                dialogs.clear();
+            }
+        }
+        assert!(matches!(screen, Some(Screen::WorldMap)), "the world map");
+        assert_eq!(format!("{:?}", g.squad), squad, "the squad as before");
+        // The one change: as after a retreat, the army leaves the hero alone for a while.
+        let foe = g.world.armies.last_mut().expect("the foe army");
+        assert!(foe.ignore_until > before, "the peace after a call-off");
+        foe.ignore_until = before;
+        assert_eq!(format!("{:?}", g.world.armies), armies, "the army as before");
+        assert!(g.foe.is_none(), "no foe after the call-off");
+    }
+
+    #[test]
+    fn a_battle_not_called_off_goes_on_as_the_quick_battle_unless_watch_was_turned_off() {
+        story_start();
+        let (mut g, mut view) = story_battle(3, vec![razdor::rules::triggers::Act::Dialog("d".into())]);
+        let mut dialogs = VecDeque::new();
+        view.quick_battle();
+        read_moment(&mut view, &mut g, &mut dialogs);
+        for _ in 0..STORY_LIMIT {
+            story_frame(&mut view, &mut g, &mut dialogs);
+            if view.battle.outcome() != Outcome::Ongoing {
+                break;
+            }
+        }
+        assert_ne!(view.battle.outcome(), Outcome::Ongoing, "the quick battle resumes after the dialogs");
+
+        // With the watch turned off at the stop, the battle does not go on by itself.
+        let (mut g, mut view) = story_battle(3, vec![razdor::rules::triggers::Act::Dialog("d".into())]);
+        view.quick_battle();
+        for _ in 0..STORY_LIMIT {
+            story_frame(&mut view, &mut g, &mut dialogs);
+            if !dialogs.is_empty() {
+                break;
+            }
+        }
+        assert!(!dialogs.is_empty(), "the moment is raised");
+        view.toggle_watch();
+        for _ in 0..STORY_LIMIT {
+            dialogs.clear();
+            story_frame(&mut view, &mut g, &mut dialogs);
+            if !view.story_holds() {
+                break;
+            }
+        }
+        for _ in 0..1000 {
+            story_frame(&mut view, &mut g, &mut dialogs);
+        }
+        assert_eq!(view.battle.outcome(), Outcome::Ongoing, "the battle waits for the player");
+        assert!(!view.quick_story, "the quick battle does not go on");
+    }
+
+    #[test]
+    fn defer_screen_keeps_the_first_screen_except_for_a_story_end() {
+        let (_g, mut view) = story_battle(3, Vec::new());
+        view.defer_screen(Screen::WorldMap);
+        view.defer_screen(Screen::MainMenu);
+        assert!(matches!(view.story_next.as_deref(), Some(Screen::WorldMap)), "the first screen waits");
+        view.defer_screen(Screen::Victory);
+        assert!(matches!(view.story_next.as_deref(), Some(Screen::Victory)), "a story's end replaces it");
+    }
+
+    #[test]
+    fn without_a_story_there_is_no_stop_and_the_battle_ends_as_before() {
+        story_start();
+        let mut view = bandit_camp();
+        assert!(view.story_stop.is_none());
+        view.quick_battle();
+        assert_ne!(view.battle.outcome(), Outcome::Ongoing);
+    }
+
     /// «Максимум» thinks on a worker thread: asking never holds the frame, the answer is
     /// played once it comes, and the battle reaches its end.
     #[test]
