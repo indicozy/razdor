@@ -610,4 +610,67 @@ mod tests {
         assert!(g.answer_story_dialog("note", None).is_empty());
         assert_eq!(g.gold, gold);
     }
+
+    #[test]
+    fn a_story_with_only_a_look_attaches_and_gives_it() {
+        let mut g = game();
+        let mut s = Story::default();
+        s.look = Some(crate::rules::triggers::MapLook { hour: Some(18.0), ..Default::default() });
+        g.attach_story(s);
+        assert!(g.story().is_some(), "a look alone is a story");
+        assert_eq!(g.story_look(), Some(LookNow { hour: Some(18.0), snow: None }));
+    }
+
+    #[test]
+    fn story_look_is_none_without_a_look() {
+        let mut g = game();
+        g.attach_story(story(&[("lit", VarValue::Bool(false))], vec![], vec![]));
+        assert_eq!(g.story_look(), None);
+    }
+
+    #[test]
+    fn story_look_last_matching_entry_wins_per_field() {
+        use crate::rules::triggers::{LookAt, MapLook};
+        let flag = |v: bool| vec![("lit".to_string(), v)];
+        let at = |flags, hour, snow| LookAt { flags, hour, snow };
+        let mut g = game();
+        let mut s = story(&[("lit", VarValue::Bool(false))], vec![], vec![]);
+        s.look = Some(MapLook {
+            hour: Some(12.0),
+            snow: Some(0.2),
+            at: vec![
+                at(flag(true), Some(20.0), None),  // not holding
+                at(vec![], Some(6.0), None),       // holds: hour 6
+                at(flag(false), None, Some(0.9)),  // holds: snow 0.9
+                at(flag(false), Some(7.0), None),  // holds, and last for the hour: 7
+            ],
+        });
+        g.attach_story(s);
+        assert_eq!(g.story_look(), Some(LookNow { hour: Some(7.0), snow: Some(0.9) }));
+        g.triggers.vars.insert("lit".into(), VarValue::Bool(true));
+        assert_eq!(g.story_look(), Some(LookNow { hour: Some(6.0), snow: Some(0.2) }), "the base holds where no entry does");
+    }
+
+    #[test]
+    fn a_look_with_only_snow_leaves_the_hour_to_the_player() {
+        use crate::rules::triggers::MapLook;
+        let mut g = game();
+        let mut s = story(&[], vec![], vec![]);
+        s.look = Some(MapLook { snow: Some(0.5), ..Default::default() });
+        g.attach_story(s);
+        assert_eq!(g.story_look(), Some(LookNow { hour: None, snow: Some(0.5) }));
+    }
+
+    #[test]
+    fn a_picture_hidden_by_its_flag_gives_no_light() {
+        let mut g = game();
+        let pic = |path: &str, flags: Vec<(String, bool)>, light: f32| MapPicture { cell: (3, 3), path: path.into(), flags, light };
+        let mut s = story(&[("lit", VarValue::Bool(false))], vec![], vec![]);
+        s.pictures = vec![pic("lamp", vec![("lit".into(), true)], 3.0), pic("sign", vec![], 0.0)];
+        g.attach_story(s);
+        let lights = |g: &Game| g.story_pictures().map(|p| p.light).collect::<Vec<_>>();
+        assert_eq!(lights(&g), [0.0], "the lamp is hidden, so its light is not given");
+        g.triggers.vars.insert("lit".into(), VarValue::Bool(true));
+        assert_eq!(lights(&g), [3.0, 0.0], "in the package order");
+    }
 }

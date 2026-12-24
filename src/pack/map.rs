@@ -235,8 +235,8 @@ pub struct PictureSpec {
     pub light: f32,
 }
 
-/// `[look]` in map.toml: the hour the map's light is held at (0 to 24, absent: no light) and the falling snow
-/// (0 to 1, absent: none). Razdor package feature: only a look, no rule reads it.
+/// `[look]` in map.toml: the hour the map's light is held at (0 to 24) and the falling snow (0 to 1).
+/// An absent field follows the player's settings. Razdor package feature: only a look, no rule reads it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LookSpec {
@@ -428,5 +428,25 @@ mod tests {
     fn unknown_fields_are_errors() {
         let bad = "title = \"t\"\nstart_date = \"1300-01-01\"\nrelations = [[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]]\nspeed = 2\n\n[hero]\ncell = [1, 1]\nclasses = [\"knight\"]\ngold = 1\n\n[victory]\nkind = \"defeat_all\"\n";
         assert!(toml::from_str::<MapFile>(bad).is_err());
+    }
+
+    #[test]
+    fn a_look_and_a_picture_light_parse() {
+        let text = "title = \"t\"\nstart_date = \"1300-04-01\"\nrelations = [[3,3,0,-3],[3,3,0,-3],[0,0,3,-2],[-3,-3,-2,3]]\n\n[hero]\ncell = [5, 5]\nclasses = [\"knight\"]\ngold = 100\n\n[victory]\nkind = \"defeat_all\"\n\n[look]\nhour = 18\nsnow = 0.5\n\n[[look.at]]\nif_true = \"lit\"\nhour = 6\n\n[[look.at]]\nif_false = \"lit\"\nsnow = 1\n\n[[picture]]\npicture = \"art/fir.png\"\ncell = [7, 7]\nlight = 3\n";
+        let m: MapFile = toml::from_str(text).unwrap_or_else(|e| panic!("{e}"));
+        let look = m.look.expect("a look");
+        assert_eq!((look.hour, look.snow), (Some(18.0), Some(0.5)));
+        assert_eq!(look.at.len(), 2, "two entries, in order");
+        assert_eq!((look.at[0].get_ref().if_true.as_deref(), look.at[0].get_ref().hour), (Some("lit"), Some(6.0)));
+        assert_eq!((look.at[1].get_ref().if_false.as_deref(), look.at[1].get_ref().snow), (Some("lit"), Some(1.0)));
+        assert_eq!(m.picture[0].get_ref().light, 3.0);
+        assert!(toml::from_str::<MapFile>(&text.replace("snow = 0.5", "speed = 2")).is_err(), "an unknown key in [look] is an error");
+    }
+
+    #[test]
+    fn without_a_look_it_is_none() {
+        let text = "title = \"t\"\nstart_date = \"1300-04-01\"\nrelations = [[3,3,0,-3],[3,3,0,-3],[0,0,3,-2],[-3,-3,-2,3]]\n\n[hero]\ncell = [5, 5]\nclasses = [\"knight\"]\ngold = 100\n\n[victory]\nkind = \"defeat_all\"\n";
+        let m: MapFile = toml::from_str(text).unwrap_or_else(|e| panic!("{e}"));
+        assert!(m.look.is_none());
     }
 }

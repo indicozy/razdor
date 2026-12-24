@@ -925,4 +925,48 @@ mod tests {
         let p = music_pkg("music/theme.ogg", vec![("music/theme.ogg", b"RIFF....WAVE".to_vec())]);
         assert_eq!(music_codes(&p), vec!["M004".to_string()]);
     }
+
+    /// The codes of a map with a `[look]` (its lines) and a `[vars]` flag `lit` and an int `count`.
+    fn look_codes(lines: &str) -> Vec<String> {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"map.title\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", TEXTS);
+        f.insert("triggers/main.toml", "[vars]\nlit = false\ncount = 0\n");
+        f.insert("maps/m1/map.toml", map_toml(&format!("{lines}\n\n[victory]\nkind = \"defeat_all\"\n")));
+        f.insert("maps/m1/terrain.png", grass_png(50, 50));
+        music_codes(&Package::parse(f).0)
+    }
+
+    #[test]
+    fn a_look_in_range_is_clean() {
+        assert!(look_codes("[look]\nhour = 0\nsnow = 1").is_empty(), "{:?}", look_codes("[look]\nhour = 0\nsnow = 1"));
+        assert!(look_codes("[look]\nhour = 24\n\n[[look.at]]\nif_true = \"lit\"\nhour = 6.5\nsnow = 0").is_empty());
+        assert!(look_codes("[look]\nhour = 6").is_empty(), "a look may set one field");
+    }
+
+    #[test]
+    fn a_look_out_of_range_is_m007() {
+        assert_eq!(look_codes("[look]\nhour = 24.5"), ["M007"]);
+        assert_eq!(look_codes("[look]\nhour = -1"), ["M007"]);
+        assert_eq!(look_codes("[look]\nsnow = 1.5"), ["M007"]);
+        assert_eq!(look_codes("[look]\n\n[[look.at]]\nif_true = \"lit\"\nhour = 25"), ["M007"], "the same in an entry");
+        assert_eq!(look_codes("[look]\n\n[[look.at]]\nif_true = \"lit\"\nsnow = -0.1"), ["M007"]);
+    }
+
+    #[test]
+    fn a_look_flag_that_is_no_true_false_variable_is_m008() {
+        assert_eq!(look_codes("[look]\n\n[[look.at]]\nif_true = \"count\"\nhour = 6"), ["M008"], "an int is no flag");
+        assert_eq!(look_codes("[look]\n\n[[look.at]]\nif_false = \"none\"\nsnow = 1"), ["M008"], "an undeclared name");
+        assert!(look_codes("[look]\n\n[[look.at]]\nif_false = \"lit\"\nsnow = 1").is_empty());
+    }
+
+    #[test]
+    fn a_picture_light_in_cells_is_0_to_8() {
+        let ok = "picture = \"art/fir.png\"";
+        assert!(picture_codes(&format!("{ok}\nlight = 8"), grass_png(50, 50)).is_empty());
+        assert!(picture_codes(&format!("{ok}\nlight = 0"), grass_png(50, 50)).is_empty());
+        assert_eq!(picture_codes(&format!("{ok}\nlight = 9"), grass_png(50, 50)), ["M007"]);
+        assert_eq!(picture_codes(&format!("{ok}\nlight = -1"), grass_png(50, 50)), ["M007"]);
+        assert_eq!(picture_codes(&format!("{ok}\nlight = nan"), grass_png(50, 50)), ["M007"], "not a number");
+    }
 }

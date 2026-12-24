@@ -585,6 +585,28 @@ buildings (their names and garrisons), armies (named leaders become named charac
 the one victory event. A compiled scenario survives `to_payload` and `parse_payload` unchanged. The
 game's own limits apply: 32 named characters, 255 armies, 6 troop slots per list.
 
+### Look and picture light (Razdor package features)
+
+These two are read by Razdor only; other tools may ignore them. They change how the map looks and
+never change its rules.
+
+    [look]                      # optional: the map's own light and snow
+    hour = 18                   # 0 to 24: the hour the light is held at
+    snow = 0.5                  # 0 to 1: the falling snow
+    [[look.at]]                 # optional entries, in order: per field, the last one that holds wins
+    if_true = "lit"             # optional: holds while this true/false variable is true (M008)
+    # if_false = "lit"          # optional: holds while it is false
+    hour = 6                    # optional: the hour while the entry holds
+    snow = 1                    # optional: the snow while the entry holds
+
+A field left out follows the player's settings: the hour of a look wins over the player's light,
+its snow over the player's weather. An entry with no flags always holds. The values out of range
+are M007.
+
+A `[[picture]]` can give a `light` (a number of cells, 0 to 8; M007; 0 is none). While the picture
+shows, it lights a warm pool of that many cells around it at night. A picture hidden by its
+`if_true` or `if_false` gives no light.
+
 ## Campaigns: `campaign.toml`
 
 An optional file at the package's top: the graph of its maps. Without it the package plays as
