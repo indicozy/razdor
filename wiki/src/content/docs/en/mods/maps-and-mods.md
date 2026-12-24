@@ -95,6 +95,14 @@ The map then appears in the New Game list.
 
 A map can need a certain version of Razdor. If yours is older, the "Maps and Mods" window does not show the map. If you add the `.rzpack` file by hand, the game tells you which version it needs.
 
+## The New Year's map
+
+"Ночь без раздора" ("A Night Without Discord") is a short map about the last evening of the year. The map is in Russian. You can find it in the "Maps and Mods" window.
+
+In December and early January, the main menu offers it once. If you agree, the game turns on the "Holiday look" setting, downloads the map and opens it. If you decline, you can download the map later in the "Maps and Mods" window.
+
+While "Holiday look" is on, snow lies on the window frames. Small windows also have a string of lights under the title.
+
 ## Partial entries
 
 Some mods are marked as "partial." They provide their own modified game files (`DiscordTimes.exe` or `ddraw.dll`) that Razdor cannot use, or they are incomplete. Such mods can be played, but not everything the author created may work.
