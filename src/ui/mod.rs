@@ -1076,7 +1076,7 @@ impl App {
                 self.screen = if game.foe.is_some() {
                     // The leave window's «Отступить» where the game allows it (as `saves::battle`).
                     let retreat = game.can_retreat();
-                    Screen::Battle(Box::new(BattleView::new(game.start_battle()).with_retreat(retreat)))
+                    Screen::Battle(Box::new(BattleView::new(game.start_battle()).with_retreat(retreat).with_story_stop(game.story_stop_round())))
                 } else {
                     Screen::WorldMap
                 };
@@ -2533,7 +2533,12 @@ impl App {
             if matches!(self.screen, Screen::Squad { .. }) && !matches!(next, Screen::Squad { .. }) {
                 items_view::clear_pack_filter();
             }
-            self.screen = next;
+            // A battle that stands for its package's dialogs keeps its screen until they are read; the
+            // screen the answer asked for goes after them (`BattleView::story_step`).
+            match &mut self.screen {
+                Screen::Battle(v) if v.story_holds() && !self.dialogs.is_empty() => v.defer_screen(next),
+                _ => self.screen = next,
+            }
         }
         self.play_log_frame();
         self.show_content();

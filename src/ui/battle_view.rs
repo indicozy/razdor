@@ -516,6 +516,17 @@ pub struct BattleView {
     quick_played: bool,
     /// Esc opened "Варианты выхода из битвы" (and its restart question is open).
     exiting: bool,
+    /// Razdor's package feature: the battle stands still while the dialogs of a `battle_round` moment are
+    /// open (`story_step`); `story_called_off` when one of them called the battle off (the game has put it back).
+    story_held: bool,
+    story_called_off: bool,
+    /// The package's stop round as the frame last read it (`quick_battle` plays step by step to it).
+    story_stop: Option<u32>,
+    /// The quick battle stopped at a package moment: it goes on once the dialogs are read (`story_resume`).
+    quick_story: bool,
+    story_resume: bool,
+    /// The screen an answer asked for while the battle stands for its dialogs: it goes once they are read.
+    story_next: Option<Box<Screen>>,
     /// The window's red close button was clicked: the ways out open at the next frame, as
     /// with Esc (interface.md §12).
     close_clicked: bool,
@@ -739,6 +750,12 @@ impl BattleView {
             news: None,
             quick_played: false,
             exiting: false,
+            story_held: false,
+            story_called_off: false,
+            story_stop: None,
+            quick_story: false,
+            story_resume: false,
+            story_next: None,
             close_clicked: false,
             exit_asking: false,
             exit: None,
@@ -827,6 +844,8 @@ impl BattleView {
         self.battle.start_play();
         if self.watching() {
             self.watch = false;
+            // A quick battle that stopped for a package moment does not go on by itself once the player has the watch.
+            self.quick_story = false;
             if !self.control.contains(&Control::Player) {
                 self.control[Team::Player.index()] = Control::Player;
             }
@@ -930,6 +949,13 @@ impl BattleView {
         self.fx = None;
         self.news = None;
         self.rest_max();
+        // Razdor's package feature: with a package moment pending, the battle plays step by step to its
+        // round (the watched battle's way) and the quick battle goes on once the moment's dialogs are read.
+        if self.story_stop.is_some() {
+            self.quick_story = true;
+            self.watch = true;
+            return;
+        }
         if self.battle.max_ai() {
             let (mut b, globals) = (self.battle.clone(), patch_globals());
             let (tx, rx) = std::sync::mpsc::channel();
@@ -1141,9 +1167,18 @@ impl BattleView {
         }
 
         self.quick_played = false;
+        if std::mem::take(&mut self.story_resume) {
+            self.quick_battle();
+        }
         if self.quick_waits() {
             // The quick battle with «Максимум» plays out on its worker: the battle stands
             // still meanwhile, with the clock pointer and no input.
+            return (false, false);
+        }
+        // Razdor's package feature: once the stop round is reached, or the battle is over before it, the
+        // frame that ended an animation starts no action, reads no input and settles nothing; the moment
+        // is raised first (`story_step`, next frame).
+        if self.story_stop_reached() {
             return (false, false);
         }
         let ongoing = self.battle.outcome() == Outcome::Ongoing;
@@ -1209,7 +1244,7 @@ impl BattleView {
     /// it, and the watched one; while watching, its pace, the skip to the end and the way
     /// back to playing.
     fn controls(&mut self, l: &Layout, over: bool) {
-        if over || self.battle.outcome() != Outcome::Ongoing || self.quick.is_some() {
+        if over || self.battle.outcome() != Outcome::Ongoing || self.quick.is_some() || self.story_held {
             return;
         }
         let (q, gap) = (l.quick, 4.0 * l.k);
@@ -1260,7 +1295,8 @@ impl BattleView {
     /// «Отступить» is offered in the leave-battle window at any moment of the battle, when the game allows
     /// the retreat (`with_retreat`, backlog 1607).
     fn retreat_offered(&self) -> bool {
-        self.retreat
+        // A battle a package moment called off is undone already: no retreat from it.
+        self.retreat && !self.story_called_off
     }
 
     /// The replayed battle's deployment: its moves and its `Begin` play as the recording has them,
@@ -1302,10 +1338,16 @@ impl BattleView {
         let l = Layout::new(&self.battle, self.custom);
         // Input the app holds back (the cheat console) stays held for the exit window too.
         let outer = input_blocked();
-        let (over, just_opened) = self.advance(&l);
+        let (held, screen) = self.story_step(game, message, dialogs);
+        if screen.is_some() {
+            return screen;
+        }
+        let (over, just_opened) = if held { (false, false) } else { self.advance(&l) };
         // Every action is written back into the armies as it is taken (0x4c4f8c after the
-        // player's, 0x4c57bc after each of the enemy's).
-        game.battle_write_back(&self.battle);
+        // player's, 0x4c57bc after each of the enemy's). A called-off battle is the game's again.
+        if !self.story_called_off {
+            game.battle_write_back(&self.battle);
+        }
         // The frame probe's kind: a battle frame, in the view the map is drawn in.
         razdor::frame_probe::set_kind(razdor::frame_probe::Kind::Battle { tilt: world_view::tilt_view() });
         razdor::frame_probe::time(razdor::frame_probe::Stage::Backdrop, || super::display::with_window_scale(None, || world_view::battle_backdrop(game, assets, &mut self.backdrop)));
@@ -1369,6 +1411,76 @@ impl BattleView {
             }
         }
         None
+    }
+
+    /// Razdor's package feature: the package's `battle_round` moment is raised when the battle reaches
+    /// its stop round (`Game::story_stop_round`) and no animation plays, or when it is already over
+    /// before that round. Its dialogs queue; the battle stands still while they are open. A battle
+    /// one of them called off leaves for the map once they are read, with no result window. Returns
+    /// whether the battle stands still this frame, and a screen to show instead of the battle.
+    fn story_step(&mut self, game: &mut Game, message: &mut Option<String>, dialogs: &mut VecDeque<Dialog>) -> (bool, Option<Screen>) {
+        self.story_stop = game.story_stop_round();
+        if self.story_held {
+            if !dialogs.is_empty() {
+                return (true, None);
+            }
+            self.story_held = false;
+            if self.story_called_off {
+                return (true, Some(self.story_next.take().map_or(Screen::WorldMap, |s| *s)));
+            }
+            if let Some(s) = self.story_next.take() {
+                return (true, Some(*s));
+            }
+            self.story_resume = std::mem::take(&mut self.quick_story);
+            return (false, None);
+        }
+        let Some(n) = self.story_stop else { return (false, None) };
+        // The battle is not moved while its window is open, nor while an animation or a worker plays.
+        if self.exiting || self.fx.is_some() || self.quick.is_some() {
+            return (false, None);
+        }
+        if self.battle.outcome() == Outcome::Ongoing && self.battle.round < n {
+            return (false, None);
+        }
+        let (events, off) = game.story_battle_round(n);
+        self.story_held = true;
+        self.story_called_off = off;
+        let after = world_view::handle_events(game, events, message, dialogs);
+        if let Some(s) = after {
+            self.defer_screen(s);
+        }
+        (true, None)
+    }
+
+    /// Razdor's package feature: the stop round the game reads when the battle begins (`Game::story_stop_round`),
+    /// as the view would read it at its first frame.
+    pub fn with_story_stop(mut self, stop: Option<u32>) -> Self {
+        self.story_stop = stop;
+        self
+    }
+
+    /// The package's stop round is reached (`story_step` raises its moment): the round is there, or the
+    /// battle is over before it.
+    fn story_stop_reached(&self) -> bool {
+        self.story_stop.is_some_and(|n| self.battle.round >= n || self.battle.outcome() != Outcome::Ongoing)
+    }
+
+    /// Whether the battle stands for its package's dialogs (`story_step`): the app keeps it until they are read.
+    pub fn story_holds(&self) -> bool {
+        self.story_held
+    }
+
+    /// Keeps a screen an answer asked for until the battle's package dialogs are read. The first one
+    /// waits, unless the later one is a story's end (the victory or the defeat summary).
+    pub fn defer_screen(&mut self, screen: Screen) {
+        let end = match &screen {
+            Screen::Victory => true,
+            Screen::Summary(v) => matches!(v.after, super::summary::After::Victory | super::summary::After::Defeat),
+            _ => false,
+        };
+        if self.story_next.is_none() || end {
+            self.story_next = Some(Box::new(screen));
+        }
     }
 
     /// A frame of a custom battle, over the main menu's ruins: the round is counted in
