@@ -37,6 +37,9 @@ pub struct MapFile {
     pub army: Vec<Spanned<ArmySpec>>,
     #[serde(default)]
     pub point: Vec<Spanned<PointSpec>>,
+    /// The package's own pictures standing on the map (M005, M006). Razdor package feature.
+    #[serde(default)]
+    pub picture: Vec<Spanned<PictureSpec>>,
     pub victory: Spanned<Victory>,
     /// Raw facts that the format cannot hold yet (an `ext.dtm` table written by the importer).
     #[serde(default)]
@@ -206,6 +209,23 @@ pub struct PointSpec {
     #[serde(default)]
     pub ext: Option<toml::Table>,
 }
+
+/// `[[picture]]`: a PNG of the package standing on a cell, only a look (the cell's terrain and objects still decide
+/// who walks there). With `if_true` or `if_false` it shows only while that flag of the story has that value.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PictureSpec {
+    /// A PNG inside the package, at most [`MAP_PICTURE_MAX`] pixels a side; its bottom middle stands on the cell.
+    pub picture: String,
+    pub cell: [u32; 2],
+    #[serde(default)]
+    pub if_true: Option<String>,
+    #[serde(default)]
+    pub if_false: Option<String>,
+}
+
+/// The largest side of a map picture in pixels: eight cells of the map's width.
+pub const MAP_PICTURE_MAX: u32 = 256;
 
 /// How the map is won. Defeat is the original's: the hero falls (his army is lost).
 #[derive(Clone, Debug, PartialEq)]

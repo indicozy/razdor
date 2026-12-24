@@ -92,6 +92,19 @@ pub const CODES: &[Code] = &[
                   Fix: save the music as an Ogg Vorbis file.",
     },
     Code {
+        id: "M005",
+        title: "map picture is not a usable PNG",
+        explain: "The `picture` of a map's [[picture]] is not a path inside the package, is not there, is not a\n\
+                  PNG, or is wider or taller than 256 pixels.\n\
+                  Fix: put a PNG of at most 256 by 256 pixels in the package and give its path.",
+    },
+    Code {
+        id: "M006",
+        title: "map picture's flag is not declared",
+        explain: "The `if_true` or `if_false` of a map's [[picture]] is not a true/false variable of the story.\n\
+                  Fix: declare it in a [vars] table with the value true or false, or fix the name.",
+    },
+    Code {
         id: "P001",
         title: "TOML syntax error",
         explain: "A file is not valid TOML, so Razdor cannot read it. The line in the message is where\n\

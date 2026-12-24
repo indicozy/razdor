@@ -237,6 +237,16 @@ pub struct DialogDef {
     pub choices: Vec<Choice>,
 }
 
+/// A picture of the package standing on the map (`[[picture]]` in map.toml): only a look.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapPicture {
+    pub cell: Tile,
+    /// The PNG's path in the package.
+    pub path: String,
+    /// It shows only while each of these flags has its value; none: always.
+    pub flags: Vec<(String, bool)>,
+}
+
 /// A package's static story, compiled with the engine's ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Story {
@@ -257,12 +267,14 @@ pub struct Story {
     /// The ids of the triggers that name a map (`map = "…"`): their fired state belongs to that
     /// map, and a campaign keeps it with the map's state.
     pub scoped: BTreeSet<String>,
+    /// The package's own pictures on this map.
+    pub pictures: Vec<MapPicture>,
 }
 
 impl Story {
-    /// No triggers and no dialogs: attaching it changes nothing.
+    /// No triggers, dialogs or pictures: attaching it changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.triggers.is_empty() && self.dialogs.is_empty()
+        self.triggers.is_empty() && self.dialogs.is_empty() && self.pictures.is_empty()
     }
 
     /// The triggers that have a place on the map, in the package's order: where each waits (a

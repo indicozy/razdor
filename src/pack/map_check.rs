@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::compile::{self, ARMY_MODELS, BUILDING_NAMES, CLASSES, NAMED_LIMIT, OBJECT_KINDS, TROOP_SLOTS};
 use super::diag::{ImportedWarnings, Report};
 use super::load::{key_line, line_of, Package};
-use super::map::{parse_date, ArmySpec, BuildingSpec, MapEntry, ObjectSpec, TroopSpec, Victory};
+use super::map::{parse_date, MAP_PICTURE_MAX, PictureSpec, ArmySpec, BuildingSpec, MapEntry, ObjectSpec, TroopSpec, Victory};
 use super::terrain::{self, Palette, Terrain, MAP_SIZES};
 use crate::dt::dtm::Surface;
 use crate::rules::map::{is_water, surface_minutes};
@@ -124,6 +124,33 @@ fn check_music(pkg: &Package, file: &str, line: Option<u32>, path: &str, r: &mut
         None => r.error_at("M003", file, line, Some("music"), format!("music `{path}` is not in the package"), Some("add the Ogg file at that path, or fix the name".to_string())),
         Some(bytes) if !bytes.starts_with(b"OggS") => r.error_at("M004", file, line, Some("music"), format!("music `{path}` is not an Ogg file"), Some("save the music as an Ogg Vorbis file".to_string())),
         Some(_) => {}
+    }
+}
+
+/// A picture standing on the map: a PNG inside the package of at most [`MAP_PICTURE_MAX`] pixels a side (M005),
+/// its flags declared as true/false variables (M006).
+fn check_map_picture(pkg: &Package, file: &str, line: Option<u32>, p: &PictureSpec, r: &mut Report) {
+    let path = p.picture.as_str();
+    let inside = !path.is_empty() && std::path::Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let problem = match pkg.files.get(path) {
+        _ if !inside => Some(format!("picture `{path}` is not a path inside the package")),
+        None => Some(format!("picture `{path}` is not in the package")),
+        Some(bytes) => match png::Decoder::new(std::io::Cursor::new(bytes)).read_info() {
+            Err(e) => Some(format!("picture `{path}` is not a PNG ({e})")),
+            Ok(png) => {
+                let (w, h) = (png.info().width, png.info().height);
+                (w > MAP_PICTURE_MAX || h > MAP_PICTURE_MAX).then(|| format!("picture `{path}` is {w} by {h} pixels: {MAP_PICTURE_MAX} a side at most"))
+            }
+        },
+    };
+    if let Some(message) = problem {
+        r.error_at("M005", file, line, Some("picture"), message, Some(format!("add a PNG of at most {MAP_PICTURE_MAX} by {MAP_PICTURE_MAX} pixels at that path, or fix the name")));
+    }
+    for (key, flag) in [("if_true", &p.if_true), ("if_false", &p.if_false)] {
+        let Some(flag) = flag else { continue };
+        if !pkg.vars.iter().any(|v| v.value.name == *flag && v.value.kind == super::triggers::VarKind::Bool) {
+            r.error_at("M006", file, line, Some(key), format!("`{flag}` is not a true/false variable of the story"), Some("declare it in [vars], such as `lit = false`".to_string()));
+        }
     }
 }
 
@@ -402,6 +429,13 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     }
     if named > NAMED_LIMIT {
         r.error_hint(file, None, format!("{named} named leaders: a scenario holds {NAMED_LIMIT} at most"), "keep up to 32 named characters");
+    }
+
+    // Pictures.
+    for p in &m.picture {
+        let span = p.span().start;
+        bad_cell(r, "a picture", &p.get_ref().cell, span);
+        check_map_picture(pkg, file, at(span), p.get_ref(), r);
     }
 
     // Points.
@@ -783,6 +817,30 @@ mod tests {
         let mut r = Report::default();
         check_maps(p, &mut r);
         r.diagnostics.iter().filter_map(|d| d.code.clone()).filter(|c| c.starts_with("M00")).collect()
+    }
+
+    /// The codes of a map with one `[[picture]]` (its lines after the cell) and a `[vars]` flag `lit`.
+    fn picture_codes(lines: &str, png: Vec<u8>) -> Vec<String> {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"map.title\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", TEXTS);
+        f.insert("triggers/main.toml", "[vars]\nlit = false\ncount = 0\n");
+        f.insert("maps/m1/map.toml", map_toml(&format!("[[picture]]\ncell = [7, 7]\n{lines}\n\n[victory]\nkind = \"defeat_all\"\n")));
+        f.insert("maps/m1/terrain.png", grass_png(50, 50));
+        f.insert("art/fir.png", png);
+        music_codes(&Package::parse(f).0)
+    }
+
+    #[test]
+    fn a_map_picture_is_a_small_png_with_a_declared_flag() {
+        let ok = "picture = \"art/fir.png\"\nif_true = \"lit\"";
+        assert!(picture_codes(ok, grass_png(50, 50)).is_empty(), "{:?}", picture_codes(ok, grass_png(50, 50)));
+        assert_eq!(picture_codes(ok, b"GIF89a".to_vec()), ["M005"]);
+        assert_eq!(picture_codes(ok, grass_png(257, 50)), ["M005"], "too wide");
+        assert_eq!(picture_codes("picture = \"../fir.png\"", grass_png(50, 50)), ["M005"]);
+        assert_eq!(picture_codes("picture = \"art/none.png\"", grass_png(50, 50)), ["M005"]);
+        assert_eq!(picture_codes("picture = \"art/fir.png\"\nif_false = \"count\"", grass_png(50, 50)), ["M006"], "a number is no flag");
+        assert_eq!(picture_codes("picture = \"art/fir.png\"\nif_true = \"none\"", grass_png(50, 50)), ["M006"]);
     }
 
     #[test]

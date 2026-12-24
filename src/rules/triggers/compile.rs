@@ -70,10 +70,22 @@ pub fn compile(pkg: &Package, lang: &str, map: &str, resolve: &dyn Resolve, seed
     story.army_names = b.army_names.clone();
     story.army_names.extend(b.spawns.iter().map(|(name, id)| (*id, name.clone())));
     story.building_names = b.building_names.clone();
+    if let Some(m) = pkg.maps.get(map).and_then(|e| e.spec.as_ref()) {
+        story.pictures = m.picture.iter().map(|p| map_picture(p.get_ref())).collect();
+    }
     if b.errors.is_empty() {
         Ok(story)
     } else {
         Err(b.errors)
+    }
+}
+
+fn map_picture(p: &crate::pack::map::PictureSpec) -> MapPicture {
+    let flags = [(&p.if_true, true), (&p.if_false, false)];
+    MapPicture {
+        cell: (p.cell[0] as i32, p.cell[1] as i32),
+        path: p.picture.clone(),
+        flags: flags.into_iter().filter_map(|(f, v)| Some((f.clone()?, v))).collect(),
     }
 }
 

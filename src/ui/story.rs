@@ -364,7 +364,7 @@ pub fn set_package_root(root: Option<PathBuf>) {
 
 /// A package picture at `rel` (its package path, such as `pictures/x.png`), read once and kept as a
 /// texture with the nearest filter. `None` when the package has no such file or it does not decode.
-fn package_picture(rel: &str) -> Option<Texture2D> {
+pub(super) fn package_picture(rel: &str) -> Option<Texture2D> {
     let root = PACKAGE_ROOT.with(|r| r.borrow().clone())?;
     let key = (root.clone(), rel.to_string());
     if let Some(hit) = PACKAGE_PICTURES.with(|c| c.borrow().get(&key).cloned()) {

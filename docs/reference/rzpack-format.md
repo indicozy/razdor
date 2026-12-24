@@ -494,6 +494,12 @@ cell = [25, 20]
 radius = 3                          # 0 to 24
 active = true                       # lit from the start
 
+[[picture]]                         # the package's own picture standing on the map: only a look
+picture = "art/old_oak.png"         # a PNG of the package, at most 256x256 (M005); its bottom middle stands on the cell
+cell = [30, 22]                     # who can walk there is still the terrain's and the objects' matter
+if_true = "oak_awake"               # optional: shown only while this true/false variable is true (M006)
+# if_false = "oak_awake"            # optional: shown only while it is false
+
 [victory]                           # required: see the kinds below
 kind = "defeat_all"
 message = "first_light.won"         # text key of the victory window, optional

@@ -765,6 +765,19 @@ mod tests {
     }
 
     #[test]
+    fn a_map_picture_shows_while_its_flags_hold() {
+        let mut g = game();
+        let pic = |path: &str, flags: Vec<(String, bool)>| MapPicture { cell: (3, 3), path: path.into(), flags };
+        let mut s = story(&[("lit", VarValue::Bool(false))], vec![], vec![]);
+        s.pictures = vec![pic("always", vec![]), pic("dark", vec![("lit".into(), false)]), pic("bright", vec![("lit".into(), true)])];
+        g.attach_story(s);
+        let shown = |g: &Game| g.story_pictures().map(|p| p.path.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&g), ["always", "dark"]);
+        g.triggers.vars.insert("lit".into(), VarValue::Bool(true));
+        assert_eq!(shown(&g), ["always", "bright"]);
+    }
+
+    #[test]
     fn a_reveal_action_opens_the_dark_round_its_cell() {
         let mut g = game();
         g.attach_story(story(&[], vec![], vec![]));

@@ -59,6 +59,12 @@ impl Game {
         self.triggers.vars.get(name).cloned()
     }
 
+    /// The package's pictures on the map that show now (their flags hold).
+    pub fn story_pictures(&self) -> impl Iterator<Item = &MapPicture> {
+        let holds = |(name, want): &(String, bool)| self.triggers.vars.get(name) == Some(&VarValue::Bool(*want));
+        self.story().into_iter().flat_map(|s| &s.pictures).filter(move |p| p.flags.iter().all(holds))
+    }
+
     /// A dialog of the attached story, by id.
     pub fn story_dialog(&self, id: &str) -> Option<&DialogDef> {
         self.story()?.dialogs.iter().find(|d| d.id == id)

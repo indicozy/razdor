@@ -3572,6 +3572,8 @@ enum Drawable {
     Hero,
     /// Layer 2 or 3 of the spell being played ([`SpellShow`]).
     Spell(u8),
+    /// A package's own picture on the map (`Game::story_pictures`): its texture and its cell. Razdor package feature.
+    Picture(Texture2D, Tile),
 }
 
 /// A spell's layers playing over the figure they landed on, for [`draw_world`].
@@ -5930,6 +5932,12 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
     for (i, a) in game.world.armies.iter().enumerate().filter(|(_, a)| fog.explored(a.tile(map))) {
         items.push((sprite_key(cam, a.tile(map), cam.to_screen(game.army_display_pos(a)), LAYER_FIGURE), Drawable::Army(i)));
     }
+    // A package's pictures stand as buildings do: figures north of one are behind it, figures south in front.
+    for p in game.story_pictures().filter(|p| fog.explored(p.cell)) {
+        if let Some(tex) = super::story::package_picture(&p.path) {
+            items.push((sprite_key(cam, p.cell, cam.to_screen(map.center(p.cell)), LAYER_BUILDING), Drawable::Picture(tex, p.cell)));
+        }
+    }
     if let Some(ship) = game.ship.filter(|s| !s.aboard && fog.explored(s.tile)) {
         items.push((sprite_key(cam, ship.tile, cam.to_screen(map.center(ship.tile)), LAYER_FIGURE), Drawable::Ship));
     }
@@ -6055,6 +6063,14 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
                     // A figure inside a building is not drawn (`draw_army`), so the pointer does not find it either.
                     let pick = (!game.army_hidden(a)).then_some(Pick::Army(*i));
                     standing_picked(pick, None, cam, &ctx, f, f, shade_of(f), army_picture(game, a, art, cam), || draw_army(game, a, assets, art, cam));
+                }
+                Drawable::Picture(tex, cell) => {
+                    let f = cam.to_screen(map.center(*cell));
+                    let size = vec2(tex.width(), tex.height()) * (cam.scale / PX);
+                    let at = vec2(f.x - size.x / 2.0, f.y + cam.cell_size().y / 2.0 - size.y);
+                    standing(cam, &ctx, f, f, shade_of(f), Rect::new(at.x, at.y, size.x, size.y), || {
+                        super::sharp::draw(tex, at.x, at.y, faded(WHITE), DrawTextureParams { dest_size: Some(size), ..Default::default() });
+                    });
                 }
                 Drawable::Ship => {
                     if let Some(ship) = game.ship {
