@@ -70,7 +70,7 @@ pub fn offer_due(season: Option<i64>, asked: Option<i64>, ready: Ready, installe
     asked != Some(year) && ready.loaded && !ready.busy && !ready.welcome_up && ready.in_catalog && !installed()
 }
 
-/// Whether the look's switch is still owed, so the offer waits for it: the switch is pending and its worker has not
+/// Whether the look's switch is still owed, so the offer and the map's start wait for it: the switch is pending and its worker has not
 /// run this turn-on (`tried`; a failed try does not hold the offer back), or the setting (`wanted`) is not yet seen
 /// by the switch (`seen`), so the next `holiday_switch_tick` will mark it pending.
 pub fn switch_owed(pending: bool, tried: bool, seen: bool, wanted: bool) -> bool {
@@ -177,20 +177,21 @@ fn window(stage: Stage) {
         Stage::Busy => tr("Downloading the map…"),
         Stage::Failed => tr("The map could not be downloaded. It is in Maps and mods."),
     };
-    let (title_h, pad, size) = (46.0 * unit, 22.0 * unit, 16.0 * unit);
+    // `chrome::window` gives back the area under the title strip (26 px of the desktop's scale, on a phone too).
+    let (strip, top, pad, size) = (26.0 * chrome::k(), 16.0 * unit, 22.0 * unit, 16.0 * unit);
     let inner = w - 2.0 * pad;
     let lines = wrap(body, inner, size);
     let btn_h = 44.0 * unit;
     let gap = 12.0 * unit;
-    let h = title_h + lines.len() as f32 * size * 1.35 + 30.0 * unit + btn_h + pad + 16.0 * unit;
+    let h = strip + top + lines.len() as f32 * size * 1.35 + 24.0 * unit + btn_h + pad;
     let r = Rect::new((sw - w) / 2.0, ((sh - h) / 2.0).max(0.0), w, h);
     let (r, closed) = chrome::window(r, tr("New Year's map"), Skin::Marble, true);
-    let mut y = r.y + title_h;
+    let mut y = r.y + top;
     for line in &lines {
         y += size * 1.35;
         chrome::shadow_text(line, r.x + pad, y, size, chrome::CREAM);
     }
-    let by = r.y + h - pad - btn_h;
+    let by = r.bottom() - pad - btn_h;
     let act = match stage {
         Stage::Ask => {
             let bw = (inner - gap) / 2.0;
@@ -259,6 +260,13 @@ impl App {
         self.holiday_job.is_none() && self.holiday_awaiting.is_none() && self.mod_switch.is_none() && self.mod_queued.is_none()
     }
 
+    /// The look's switch still has its work to start ([`switch_owed`]): the offer does not open and, after Yes,
+    /// the map does not start, so the game is not switched to the Christmas mod under a map already open.
+    fn holiday_switch_owed(&self) -> bool {
+        let s = &self.audio.settings;
+        switch_owed(s.holiday_pending, self.holiday_tried, self.holiday_seen, holiday::wanted(s.map_holiday))
+    }
+
     fn holiday_map_act(&mut self, act: Act) {
         let Some(year) = year() else { return };
         match act {
@@ -298,7 +306,7 @@ impl App {
             }
             None => {}
         }
-        if switching() && self.holiday_idle() && !game_import::busy() {
+        if switching() && self.holiday_idle() && !self.holiday_switch_owed() && !game_import::busy() {
             // The new-game list is read again, then the map's entry is found by its package id (not by title or
             // by an index kept from before the refresh).
             self.reload_hub_maps();
@@ -325,7 +333,7 @@ impl App {
         let s = &self.audio.settings;
         let ready = Ready {
             loaded: self.assets.dt.is_some(),
-            busy: !self.holiday_idle() || game_import::busy() || switch_owed(s.holiday_pending, self.holiday_tried, self.holiday_seen, holiday::wanted(s.map_holiday)),
+            busy: !self.holiday_idle() || game_import::busy() || self.holiday_switch_owed(),
             welcome_up: holiday_windows::up(),
             in_catalog: launch::fresh().is_some_and(|(c, _)| c.entries.iter().any(|e| e.id == MAP_ID)),
         };
