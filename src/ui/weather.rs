@@ -28,7 +28,17 @@ pub fn set_pref(on: bool) {
 /// Whether the weather is drawn (the setting, or `RAZDOR_WEATHER=1`; the holiday look draws it while «Снегопад» is on).
 /// A map's `[look]` with a snow draws it too, over the settings.
 pub fn on() -> bool {
-    pass_wanted(ON.load(Ordering::Relaxed), holiday::on(), holiday::snowfall()) || look_snow_at(super::clock::now()).is_some()
+    weather_wanted() || (LOOK.get().is_some() && look_snow_at(super::clock::now()).is_some())
+}
+
+/// `on` at real time `now` (pure): the settings or the holiday, or the look's snow at `now`. Reads no clock.
+pub fn on_at(now: f64) -> bool {
+    weather_wanted() || look_snow_at(now).is_some()
+}
+
+/// The settings and the holiday alone (pure of the look).
+fn weather_wanted() -> bool {
+    pass_wanted(ON.load(Ordering::Relaxed), holiday::on(), holiday::snowfall())
 }
 
 local! {
@@ -451,7 +461,7 @@ local! {
 /// levels by the real time since the last frame (`now`, seconds). None when the weather is off or
 /// no weather is due. Forgets the shown levels when the weather is off, so it starts from none.
 pub fn frame_levels(schedule: &Schedule, t: f64, now: f64) -> Option<Levels> {
-    if !on() {
+    if !on_at(now) {
         SHOWN.set(None);
         return None;
     }
