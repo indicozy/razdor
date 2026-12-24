@@ -1066,7 +1066,8 @@ impl App {
             }
         }
         self.scenarios = scenarios_of(self.assets.dt.as_ref().map(|d| &d.install));
-        if let Some(first) = written.first() {
+        // A package copied in is not a map: the scenario list above is what it changes.
+        if let Some(first) = written.first().filter(|f| !f.to_ascii_lowercase().ends_with(".rzpack")) {
             new_game::pick_map(first.rsplit_once('.').map_or(first.as_str(), |(stem, _)| stem));
         }
     }
