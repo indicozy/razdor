@@ -874,7 +874,14 @@ entry after the mods it needs (`plan_install`), checking each file's size and SH
 `RAZDOR_HUB_DIR` (else `hub` in `platform::app_dir`, the same storage on the phones): maps to `maps/`,
 a mod's files to `mods/<id>/files/<path inside the mod>` (a mod ships only what differs from the
 base install), the record in `installed.json` (version, title, `requires`, files). `Hub::remove()` refuses a
-mod still needed and removes a mod's whole folder. Each entry carries `status` (`full`, `partial`,
+mod still needed and removes a mod's whole folder.
+
+The catalog's optional top-level `packages` array lists Razdor's package maps (`.rzpack`), in a section of their own:
+versions before 1.7.6 cannot install or play them and ignore a field they do not know. `Catalog::checked` refuses a
+package unless its kind is `map`, it has files and every file name ends with `.rzpack` (any case), and its id is not
+an entry's id already; it then moves the packages to the end of `entries`, so the lists, the lacking-mod check and the
+window see them as ordinary entries. An installed package goes to `packages/<name>` in the hub folder (`map_file_rel`;
+other maps stay in `maps/`), and the damage check and `Hub::repair_maps()` use the same place. Each entry carries `status` (`full`, `partial`,
 `broken`, `unknown`, with `status_note`) shown as the window's state line, an optional `preview` (a PNG
 no bigger than 480x270, read from its header; macroquad decodes PNG and TGA only, so no WebP), cached
 once in `<hub>/previews/<sha256>.png` and drawn at the top of the right panel (`ui/hub_view.rs`

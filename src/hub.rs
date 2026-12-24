@@ -492,6 +492,16 @@ pub fn holiday_sleigh_dir(local: &Path) -> PathBuf {
     local.join("holiday").join("sleigh")
 }
 
+/// Whether a file name is a package map's (`.rzpack`, any case).
+fn is_package_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".rzpack")
+}
+
+/// Where an installed map file lives, relative to the hub folder: a package in `packages/`, any other map in `maps/`.
+fn map_file_rel(name: &str) -> String {
+    if is_package_name(name) { format!("packages/{name}") } else { format!("maps/{name}") }
+}
+
 /// The hub's `index.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
@@ -507,6 +517,10 @@ pub struct Catalog {
     /// The holiday look's menu music, when the hub has one (see [`HolidayRef`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holiday: Option<HolidayRef>,
+    /// Razdor's package maps (`.rzpack`), in a section of their own: versions before 1.7.6 cannot install
+    /// or play them and ignore a field they do not know. Moved into `entries` by [`Catalog::checked`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<Entry>,
 }
 
 impl Catalog {
@@ -522,6 +536,17 @@ impl Catalog {
         if c.format != 1 {
             return Err(format!("index.json: format {} is not known", c.format));
         }
+        for (i, p) in c.packages.iter().enumerate() {
+            // A package is a map of its own kind: its files are `.rzpack` packages and nothing else.
+            if p.kind != Kind::Map || p.files.is_empty() || !p.files.iter().all(|f| is_package_name(&f.name)) {
+                return Err(format!("index.json: {}: a package is a map whose files all end with .rzpack", p.id));
+            }
+            if c.entries.iter().chain(&c.packages[..i]).any(|e| e.id == p.id) {
+                return Err(format!("index.json: {}: the id is named twice", p.id));
+            }
+        }
+        // From here on the packages are ordinary entries: every check below and the Hub window see them so.
+        c.entries.append(&mut c.packages);
         for e in &mut c.entries {
             // An id names a mod's folder (`mods/<id>/`) and the downloads' names: letters, digits, `-` and `_` only.
             if !safe_id(&e.id) || !e.requires.iter().all(|r| safe_id(r)) {
@@ -1056,7 +1081,7 @@ fn entry_damaged_files(local: &Path, e: &InstalledEntry) -> Vec<PathBuf> {
         .iter()
         .filter(|f| safe_name(&f.name))
         .filter_map(|f| {
-            let path = local.join(format!("maps/{}", f.name));
+            let path = local.join(map_file_rel(&f.name));
             Hub::check_file(&path, f).is_err().then_some(path)
         })
         .collect()
@@ -1682,7 +1707,7 @@ impl Hub {
                     let mut written = Vec::new();
                     for (f, g) in got {
                         let Got::Bytes(bytes) = g else { return Err(format!("{}: only a mod may be an archive", f.path)) };
-                        let rel = format!("maps/{}", f.name);
+                        let rel = map_file_rel(&f.name);
                         crate::editor::files::write_atomically(&self.local.join(&rel), &bytes).map_err(|err| format!("{rel}: {err}"))?;
                         written.push(rel);
                     }
@@ -1869,7 +1894,7 @@ impl Hub {
         let _ = std::fs::remove_dir_all(&downloads);
         for (f, g) in got? {
             let Got::Bytes(bytes) = g else { return Err(format!("{}: only a mod may be an archive", f.path)) };
-            let rel = format!("maps/{}", f.name);
+            let rel = map_file_rel(&f.name);
             crate::editor::files::write_atomically(&self.local.join(&rel), &bytes).map_err(|err| format!("{rel}: {err}"))?;
         }
         let mut installed = self.installed();
@@ -2199,7 +2224,7 @@ pub mod mock {
         for e in &mut o.entries {
             e.rating = votes.iter().find(|v| v.0 == e.id).map(|&(_, up, down)| Rating { up, down });
         }
-        let catalog = Catalog { format: 1, entries: o.entries, game: None, ad: None, holiday: None };
+        let catalog = Catalog { format: 1, entries: o.entries, game: None, ad: None, holiday: None, packages: Vec::new() };
         let json = serde_json::to_vec_pretty(&catalog).expect("json");
         crate::editor::files::write_atomically(&dir.join(INDEX), &json)
     }
@@ -3434,5 +3459,110 @@ mod tests {
         assert_eq!(holiday_music_path(Path::new("/x/hub")), Path::new("/x/hub").join("holiday").join("menu.ogg"));
         assert_eq!(holiday_sleigh_dir(Path::new("/x/hub")), Path::new("/x/hub").join("holiday").join("sleigh"));
         assert_eq!(holiday_hover_path(Path::new("/x/hub")), Path::new("/x/hub").join("holiday").join("hover.ogg"));
+    }
+
+    /// A folder hub whose catalog has the given `packages` (and `entries`): one package file, `packages/hello-story.rzpack`.
+    fn package_hub(tag: &str, entries: serde_json::Value, packages: serde_json::Value) -> (PathBuf, PathBuf, Catalog) {
+        let root = temp(&format!("{tag}-root"));
+        let local = temp(&format!("{tag}-local"));
+        std::fs::create_dir_all(root.join("packages")).unwrap();
+        std::fs::write(root.join("packages/hello-story.rzpack"), b"PACK").unwrap();
+        let sum = crate::update::sha256_hex(b"PACK");
+        let file = serde_json::json!([{"path": "packages/hello-story.rzpack", "name": "hello-story.rzpack", "size": 4, "sha256": sum}]);
+        let pack = serde_json::json!({"id": "hello-story", "kind": "map", "title": {"ru": "Рассказ"}, "author": "a", "version": "1.0", "files": file});
+        let mut packages = packages;
+        if packages.is_null() {
+            packages = serde_json::json!([pack]);
+        }
+        let json = serde_json::json!({"format": 1, "entries": entries, "packages": packages});
+        std::fs::write(root.join(INDEX), json.to_string()).unwrap();
+        let c = Catalog::parse(json.to_string().as_bytes()).unwrap();
+        (root, local, c)
+    }
+
+    #[test]
+    fn a_package_section_reads_and_its_entry_is_found_by_id_at_the_end() {
+        let (_root, _local, c) = package_hub("pkg-parse", serde_json::json!([]), serde_json::Value::Null);
+        assert!(c.packages.is_empty(), "moved into the entries");
+        let e = c.entry("hello-story").expect("found by id");
+        assert_eq!(e.kind, Kind::Map);
+        assert_eq!(c.entries.last().map(|e| e.id.as_str()), Some("hello-story"));
+        // Upper-case names are packages too.
+        let upper = format!(r#"{{"format":1,"entries":[],"packages":[{{"id":"up","kind":"map","title":{{"ru":"x"}},"author":"a","version":"1","files":[{{"path":"packages/A.RZPACK","name":"A.RZPACK","size":1,"sha256":"{}"}}]}}]}}"#, "ab".repeat(32));
+        assert!(Catalog::parse(upper.as_bytes()).unwrap().entry("up").is_some());
+    }
+
+    #[test]
+    fn bad_packages_refuse_the_whole_catalog() {
+        let sum = "ab".repeat(32);
+        let one = |kind: &str, name: &str| format!(r#"{{"id":"p","kind":"{kind}","title":{{"ru":"x"}},"author":"a","version":"1","files":[{{"path":"packages/{name}","name":"{name}","size":1,"sha256":"{sum}"}}]}}"#);
+        let refused = [
+            format!(r#"{{"format":1,"packages":[{}]}}"#, one("mod", "p.rzpack")),
+            format!(r#"{{"format":1,"packages":[{}]}}"#, one("campaign", "p.rzpack")),
+            format!(r#"{{"format":1,"packages":[{}]}}"#, one("map", "p.dtm")),
+            format!(r#"{{"format":1,"packages":[{}]}}"#, one("map", "p.rzpack.dtm")),
+            r#"{"format":1,"packages":[{"id":"p","kind":"map","title":{"ru":"x"},"author":"a","version":"1","files":[]}]}"#.to_string(),
+            format!(r#"{{"format":1,"entries":[{}],"packages":[{}]}}"#, one("map", "p.dtm"), one("map", "p.rzpack")),
+            format!(r#"{{"format":1,"packages":[{},{}]}}"#, one("map", "p.rzpack"), one("map", "p.rzpack")),
+        ];
+        for json in &refused {
+            assert!(Catalog::parse(json.as_bytes()).is_err(), "refused: {json}");
+        }
+        // The duplicate of an id in `entries` is refused by its own name, too.
+        let dup = format!(r#"{{"format":1,"entries":[{}],"packages":[{}]}}"#, one("map", "p.rzpack").replace("\"id\":\"p\"", "\"id\":\"q\""), one("map", "p.rzpack").replace("\"id\":\"p\"", "\"id\":\"q\""));
+        let err = Catalog::parse(dup.as_bytes()).unwrap_err();
+        assert!(err.contains("twice"), "{err}");
+    }
+
+    #[test]
+    fn an_older_catalog_without_packages_is_as_before_and_none_is_written() {
+        let c = Catalog::parse(br#"{"format":1,"entries":[]}"#).unwrap();
+        assert!(c.packages.is_empty());
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains("packages"), "{json}");
+    }
+
+    #[test]
+    fn install_writes_a_package_under_packages_and_remove_takes_it_away() {
+        let (root, local, c) = package_hub("pkg-install", serde_json::json!([]), serde_json::Value::Null);
+        let hub = Hub { source: Source::Dir(root.clone()), local: local.clone() };
+        hub.install(&c, "hello-story", Lang::Ru).unwrap();
+        let file = local.join("packages/hello-story.rzpack");
+        assert_eq!(std::fs::read(&file).unwrap(), b"PACK");
+        assert!(!maps_dir(&local).join("hello-story.rzpack").exists(), "not under maps/");
+        assert_eq!(hub.installed().entries["hello-story"].files, ["packages/hello-story.rzpack"]);
+        hub.remove(&c, "hello-story").unwrap();
+        assert!(!file.exists(), "uninstall removes the package file");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn a_damaged_package_is_reported_and_repair_restores_it() {
+        let (root, local, c) = package_hub("pkg-repair", serde_json::json!([]), serde_json::Value::Null);
+        let hub = Hub { source: Source::Dir(root.clone()), local: local.clone() };
+        hub.install(&c, "hello-story", Lang::Ru).unwrap();
+        let file = local.join("packages/hello-story.rzpack");
+        std::fs::write(&file, b"changed").unwrap();
+        assert_eq!(damaged_map_files(&local), vec![file.clone()]);
+        let out = hub.repair_maps();
+        assert_eq!(out.restored, ["hello-story"]);
+        assert!(out.failed.is_empty(), "{:?}", out.failed);
+        assert_eq!(std::fs::read(&file).unwrap(), b"PACK");
+        assert!(damaged_map_files(&local).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn the_cache_of_a_catalog_with_packages_reads_back_unchanged() {
+        let (root, local, c) = package_hub("pkg-cache", serde_json::json!([]), serde_json::Value::Null);
+        write_cache(&local, URL, &c).unwrap();
+        let mut absolute = c.clone();
+        rebase(&mut absolute, URL);
+        assert_eq!(read_cache(&local, URL), Some(absolute));
+        assert!(read_cache(&local, URL).unwrap().entry("hello-story").is_some());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&local);
     }
 }

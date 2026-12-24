@@ -145,6 +145,15 @@ Vorbis, not as the game's files:
 - `report.md` lists the mods with the files packed as Ogg and the bytes saved, and the total.
   The build also prints the total.
 
+## Package maps (`packages`)
+
+The catalog may carry a top-level `packages` array of Razdor's package maps (`.rzpack`), kept apart from
+`entries` because versions before 1.7.6 cannot install or play them and ignore a field they do not know.
+Each package is a `map` entry whose files all end with `.rzpack`; its id must differ from every entry's id.
+`Catalog::checked` in `src/hub.rs` refuses the catalog otherwise, then moves the packages to the end of `entries`.
+An installed package is written to `packages/<name>` in the hub folder. This tool does not write a `packages`
+section yet: `build.py` emits `index.json` with `entries` only.
+
 ## Run
 
 ```sh
