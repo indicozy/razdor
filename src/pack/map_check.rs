@@ -112,11 +112,29 @@ pub(super) fn check_maps(pkg: &Package, r: &mut Report) {
     }
 }
 
+/// A map's music: a path under `music/` inside the package (M003), present, an Ogg file (M004). A
+/// later check stops at the first problem with the file.
+fn check_music(pkg: &Package, file: &str, line: Option<u32>, path: &str, r: &mut Report) {
+    let inside = path.starts_with("music/") && std::path::Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !inside {
+        r.error_at("M003", file, line, Some("music"), format!("music `{path}` is not a path under music/"), Some("write a path such as music/theme.ogg".to_string()));
+        return;
+    }
+    match pkg.files.get(path) {
+        None => r.error_at("M003", file, line, Some("music"), format!("music `{path}` is not in the package"), Some("add the Ogg file at that path, or fix the name".to_string())),
+        Some(bytes) if !bytes.starts_with(b"OggS") => r.error_at("M004", file, line, Some("music"), format!("music `{path}` is not an Ogg file"), Some("save the music as an Ogg Vorbis file".to_string())),
+        Some(_) => {}
+    }
+}
+
 fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     let Some(m) = &entry.spec else { return };
     let file = entry.file.as_str();
     let text = pkg.files.text(file).unwrap_or("");
     let line = |key: &str| key_line(text, key);
+    if let Some(path) = &m.music {
+        check_music(pkg, file, line("music"), path, r);
+    }
     let at = |span: usize| Some(line_of(text, span));
     let units = compile::unit_ids(pkg);
     let png_path = format!("maps/{}/terrain.png", entry.id);

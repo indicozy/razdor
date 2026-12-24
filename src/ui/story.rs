@@ -577,7 +577,7 @@ mod tests {
         use razdor::rules::content::HeroClass;
         use std::sync::Arc;
         let choice = |id: &str, gold: i64| Choice { id: id.into(), text: id.into(), cond: vec![], then: vec![Act::GiveGold(gold)] };
-        let dialog = DialogDef { id: "q".into(), title: "t".into(), text: "x".into(), speaker: None, picture: None, choices: vec![choice("yes", 10), choice("no", 50)] };
+        let dialog = DialogDef { id: "q".into(), title: "t".into(), text: "x".into(), speaker: None, picture: None, scene: false, choices: vec![choice("yes", 10), choice("no", 50)] };
         let story = Story { dialogs: vec![dialog], ..Default::default() };
         let content = Arc::new(Content::builtin());
         let mut g = Game::new(content, HeroClass::Knight);

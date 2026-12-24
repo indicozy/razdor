@@ -16,7 +16,7 @@ use super::manifest::{self, Manifest, BASES, FORMAT, RULESETS};
 use super::refs::{valid_id, valid_package_id, DtKind, Ref};
 
 /// Directories a package may have at its top.
-const TOP_DIRS: [&str; 8] = ["texts", "units", "items", "maps", "dialogs", "triggers", "art", "scripts"];
+const TOP_DIRS: [&str; 9] = ["texts", "units", "items", "maps", "dialogs", "triggers", "art", "scripts", "music"];
 /// Files a package may have at its top.
 const TOP_FILES: [&str; 4] = ["package.toml", "README.md", "LICENSE", "gaps.md"];
 

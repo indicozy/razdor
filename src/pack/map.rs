@@ -25,6 +25,9 @@ pub struct MapFile {
     /// Terrain colours that differ from the default palette (`docs/reference/rzpack-format.md`).
     #[serde(default)]
     pub terrain_palette: BTreeMap<String, String>,
+    /// `music/<name>.ogg`, a path inside the package: the map's music (M003, M004).
+    #[serde(default)]
+    pub music: Option<String>,
     pub hero: HeroSpec,
     #[serde(default)]
     pub object: Vec<Spanned<ObjectSpec>>,

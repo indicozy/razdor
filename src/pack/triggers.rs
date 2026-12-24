@@ -580,6 +580,8 @@ pub struct Dialog {
     pub speaker: Option<Ref>,
     /// The package path of the picture the window shows in place of the speaker's portrait.
     pub picture: Option<String>,
+    /// A scene: the window is the picture in full (`scene = true`); it has a picture (D008).
+    pub scene: bool,
     pub choices: Vec<Choice>,
 }
 
@@ -634,6 +636,9 @@ pub struct RawDialog {
     /// `pictures/<name>.png`, a path inside the package.
     #[serde(default)]
     pub picture: Option<String>,
+    /// `true`: the window is a scene, shown as its picture in full (it needs `picture`).
+    #[serde(default)]
+    pub scene: bool,
     #[serde(default)]
     pub choice: Vec<Spanned<RawChoice>>,
 }
@@ -1197,7 +1202,7 @@ pub fn parse_dialog(raw: &RawDialog) -> Res<Dialog> {
             })
         })
         .collect::<Res<Vec<_>>>()?;
-    Ok(Dialog { id: raw.id.clone(), title: raw.title.clone(), text: raw.text.clone(), speaker, picture: raw.picture.clone(), choices })
+    Ok(Dialog { id: raw.id.clone(), title: raw.title.clone(), text: raw.text.clone(), speaker, picture: raw.picture.clone(), scene: raw.scene, choices })
 }
 
 /// The story's rules across the whole package (run by `check`): every variable a trigger
@@ -1276,6 +1281,8 @@ pub fn check(pkg: &Package, r: &mut Report) {
         }
         if let Some(p) = &d.value.picture {
             check_picture(pkg, d, p, r);
+        } else if d.value.scene {
+            coded_at(r, "D008", &d.file, d.line, &format!("dialog[{}].scene", d.value.id), format!("dialog `{}` is a scene with no picture", d.value.id), "give the scene its picture: picture = \"pictures/<name>.png\"");
         }
         let mut ids = BTreeSet::new();
         for c in &d.value.choices {

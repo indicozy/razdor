@@ -956,6 +956,7 @@ pub fn json_schema(file: SchemaFile) -> Value {
                         "text": { "type": "string", "description": "A text key." },
                         "speaker": { "type": "string", "description": "A unit: dt:<alias>, whose portrait shows." },
                         "picture": { "type": "string", "description": "A PNG in the package, at most 640 by 480, shown in place of the speaker's portrait: pictures/<name>.png." },
+                        "scene": { "type": "boolean", "description": "true: the window is a scene, shown as its picture in full; it needs a picture." },
                         "choice": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/choice" } }
                     },
                     "required": ["id", "title", "text"],

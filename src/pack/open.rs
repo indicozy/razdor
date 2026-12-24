@@ -37,6 +37,8 @@ pub struct Opened {
     pub items: Vec<ArtefactDef>,
     /// `(new unit id, picture frame)` of each package unit with a picture.
     pub pictures: Vec<(u32, usize)>,
+    /// The map's music (`music` in map.toml): a path under `music/` in the package, or none.
+    pub music: Option<String>,
     /// The package's triggers and dialogs for this map.
     pub story: Story,
 }
@@ -113,6 +115,7 @@ pub fn build(package: &Package, hash: u64, path: &Path, map: &str, compiled: Com
         units: compiled.units,
         items: compiled.items,
         pictures: compiled.pictures,
+        music: package.maps.get(map).and_then(|e| e.spec.as_ref()).and_then(|m| m.music.clone()),
         story,
     })
 }

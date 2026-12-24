@@ -61,6 +61,12 @@ pub const CODES: &[Code] = &[
                   Fix: scale the picture down to at most 640 by 480 pixels.",
     },
     Code {
+        id: "D008",
+        title: "scene dialog has no picture",
+        explain: "A dialog with `scene = true` is shown as its picture in full, so it needs a `picture`.\n\
+                  Fix: give the dialog a picture, or drop `scene`.",
+    },
+    Code {
         id: "M001",
         title: "map entry is outside the map",
         explain: "A map entry (a unit, a building or a start point) has coordinates outside the map's\n\
@@ -72,6 +78,18 @@ pub const CODES: &[Code] = &[
         title: "buildings overlap",
         explain: "Two buildings cover the same tiles, so one of them cannot be placed.\n\
                   Fix: move one of the buildings, or shrink its footprint.",
+    },
+    Code {
+        id: "M003",
+        title: "map music is not a file in the package",
+        explain: "The map's `music` is not a path under `music/` that is in the package.\n\
+                  Fix: put the Ogg file under music/ and give its path, such as music/theme.ogg.",
+    },
+    Code {
+        id: "M004",
+        title: "map music is not an Ogg file",
+        explain: "The map's `music` file does not start with the Ogg header (OggS).\n\
+                  Fix: save the music as an Ogg Vorbis file.",
     },
     Code {
         id: "P001",

@@ -473,7 +473,7 @@ impl Builder<'_> {
                 Some(Choice { id: c.id.clone(), text: c.text.clone(), cond, then })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(DialogDef { id: d.id.clone(), title: d.title.clone(), text: d.text.clone(), speaker, picture: d.picture.clone(), choices })
+        Some(DialogDef { id: d.id.clone(), title: d.title.clone(), text: d.text.clone(), speaker, picture: d.picture.clone(), scene: d.scene, choices })
     }
 }
 
