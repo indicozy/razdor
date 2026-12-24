@@ -3572,6 +3572,8 @@ enum Drawable {
     Hero,
     /// Layer 2 or 3 of the spell being played ([`SpellShow`]).
     Spell(u8),
+    /// A package's own picture on the map (`Game::story_pictures`): its texture and its cell. Razdor package feature.
+    Picture(Texture2D, Tile),
 }
 
 /// A spell's layers playing over the figure they landed on, for [`draw_world`].
@@ -5930,6 +5932,12 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
     for (i, a) in game.world.armies.iter().enumerate().filter(|(_, a)| fog.explored(a.tile(map))) {
         items.push((sprite_key(cam, a.tile(map), cam.to_screen(game.army_display_pos(a)), LAYER_FIGURE), Drawable::Army(i)));
     }
+    // A package's pictures stand as buildings do: figures north of one are behind it, figures south in front.
+    for p in game.story_pictures().filter(|p| fog.explored(p.cell)) {
+        if let Some(tex) = super::story::package_picture(&p.path) {
+            items.push((sprite_key(cam, p.cell, cam.to_screen(map.center(p.cell)), LAYER_BUILDING), Drawable::Picture(tex, p.cell)));
+        }
+    }
     if let Some(ship) = game.ship.filter(|s| !s.aboard && fog.explored(s.tile)) {
         items.push((sprite_key(cam, ship.tile, cam.to_screen(map.center(ship.tile)), LAYER_FIGURE), Drawable::Ship));
     }
@@ -6055,6 +6063,14 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
                     // A figure inside a building is not drawn (`draw_army`), so the pointer does not find it either.
                     let pick = (!game.army_hidden(a)).then_some(Pick::Army(*i));
                     standing_picked(pick, None, cam, &ctx, f, f, shade_of(f), army_picture(game, a, art, cam), || draw_army(game, a, assets, art, cam));
+                }
+                Drawable::Picture(tex, cell) => {
+                    let f = cam.to_screen(map.center(*cell));
+                    let size = vec2(tex.width(), tex.height()) * (cam.scale / PX);
+                    let at = vec2(f.x - size.x / 2.0, f.y + cam.cell_size().y / 2.0 - size.y);
+                    standing(cam, &ctx, f, f, shade_of(f), Rect::new(at.x, at.y, size.x, size.y), || {
+                        super::sharp::draw(tex, at.x, at.y, faded(WHITE), DrawTextureParams { dest_size: Some(size), ..Default::default() });
+                    });
                 }
                 Drawable::Ship => {
                     if let Some(ship) = game.ship {
@@ -6899,8 +6915,8 @@ pub(super) fn handle_events(game: &mut Game, events: Vec<Event>, message: &mut O
             // The battle waits for the messages of the same moment (a meeting's words) to be
             // read: the app starts it once no dialog is open (`App::frame`).
             Event::Encounter(_) => {}
-            // A package dialog: its window comes with S3-K of the Studio round (Razdor packages only).
-            Event::Package(_) => {}
+            // Razdor's package feature: a package story's dialog opens its window in the event window.
+            Event::Package(p) => dialogs.push_back(super::story::package_dialog(game, &p)),
             Event::Arrived(l) => {
                 if game.foe.is_some() {
                 } else if let Some(o) = game.village_offer() {
@@ -8023,7 +8039,22 @@ fn glow_texture() -> Texture2D {
 /// world (its painted shadows' factor is read there, `daylight::frame_shadow_k`) and the tint after it.
 fn frame_light_of(game: &Game) -> Option<daylight::Light> {
     let now = crate::ui::clock::now();
-    daylight::frame_light(game_hour(game), now, get_frame_time())
+    let dt = get_frame_time();
+    // The map's `[look]` holds the light's hour and the snow; without an hour the light is the settings'.
+    match game.story_look() {
+        Some(look) => {
+            weather::set_look(look.snow, now);
+            match look.hour {
+                Some(hour) => return Some(daylight::frame_light_look(hour, now, dt)),
+                None => daylight::forget_look(),
+            }
+        }
+        None => {
+            weather::clear_look();
+            daylight::forget_look();
+        }
+    }
+    daylight::frame_light(game_hour(game), now, dt)
 }
 
 /// The game clock's hour of day (0..24, fractional).
@@ -8069,6 +8100,14 @@ fn point_lights(game: &Game, art: Option<&DtArt>, cam: &Camera, glow: f32) -> Ve
         let radius = sprite * lights::BUILDING_RADIUS;
         if on_screen(at, radius) {
             out.push(lights::Light { at, radius, strength: glow, owner: lights::Owner::Building(i) });
+        }
+    }
+    // The package's pictures that show (`story_pictures`) with a `light`: a warm pool at their cell, on the explored ground.
+    for p in game.story_pictures().filter(|p| p.light > 0.0 && fog.explored(p.cell)) {
+        let (x, y) = map.center(p.cell);
+        let at = vec2(x, y);
+        if on_screen(at, p.light) {
+            out.push(lights::Light { at, radius: p.light, strength: glow, owner: lights::Owner::Picture });
         }
     }
     for a in game.world.armies.iter() {
@@ -8250,7 +8289,8 @@ fn draw_daylight(game: &Game, cam: &Camera, light: Option<daylight::Light>) {
     let level = super::map_anim::level();
     let t = light.tint;
     super::chrome::multiply(|| draw_rectangle(cam.draw.x, cam.draw.y, cam.draw.w, cam.draw.h, Color::new(t[0], t[1], t[2], 1.0)));
-    if light.glow <= 0.01 {
+    // The look's light is the tint alone at the lowest light quality.
+    if light.glow <= 0.01 || (daylight::look_active() && lights::quality() == lights::Quality::Low) {
         return;
     }
     let tex = glow_tex();
@@ -8290,6 +8330,16 @@ fn draw_daylight(game: &Game, cam: &Camera, light: Option<daylight::Light>) {
                 let flicker = 0.92 + 0.08 * (level * s + (1.0 - level) * 0.5);
                 let (rgb, alpha) = ([1.0, 0.65, 0.30], 0.45 * flicker);
                 glow_at(at, 2.0 * reach, rgb, alpha * l.strength * vis);
+            }
+            // The pictures' pools (`[[picture]]` `light`), as the buildings' lie on the ground.
+            for l in frame.lights.iter().filter(|l| matches!(l.owner, lights::Owner::Picture)) {
+                let vis = visible(l.at);
+                if vis < 0.01 {
+                    continue;
+                }
+                let Some(at) = light_screen(cam, l.at) else { continue };
+                let size = 2.0 * l.radius * cam.scale;
+                glow_at(at, size, lights::WARM, 0.7 * l.strength * vis);
             }
         });
     });

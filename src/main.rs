@@ -355,6 +355,22 @@ async fn main() {
             }
         }
     }
+    // `--pack <folder> [--map <id>] [--hero <class>]`: the package opened straight into the game
+    // (Razdor's package feature; no studio, so no return to it).
+    if let Some(result) = ui::pack_requested() {
+        match result {
+            Ok(req) => {
+                if let Err(e) = app.start_package(&req.folder, req.map.as_deref(), req.hero, "", razdor::rules::content::ExperimentalRules::default()) {
+                    eprintln!("--pack: {e}");
+                    std::process::exit(2);
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+    }
     ui::snapshot::stage(&mut app);
     let snapshot = ui::snapshot::target();
     // An off-screen scene run (`RAZDOR_SCENE`): its frames keep the cap (`frame_cap::background_cap`).

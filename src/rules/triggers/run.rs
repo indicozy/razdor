@@ -5,7 +5,7 @@ use super::compile::{compare, has_spell, matches, moment_name, place_has};
 use super::*;
 use crate::rules::ai;
 use crate::rules::events::EventWorld;
-use crate::rules::game::{Event, Game};
+use crate::rules::game::{Event, Foe, Game};
 use crate::rules::units::{SpellSlot, SPELL_SLOTS};
 use crate::rules::world::{Army, Troop};
 use std::collections::{BTreeSet, VecDeque};
@@ -33,14 +33,49 @@ impl Game {
         self.story.as_deref()
     }
 
+    /// The hours of a `wait_hours` action, handed out once: the interface starts the player's wait with
+    /// [`Game::begin_wait`] (a later action replaced an earlier one; the story's end cleared it).
+    pub fn take_story_wait(&mut self) -> Option<u32> {
+        self.triggers.wait.take()
+    }
+
     /// The package's ending, once a `victory` or `defeat` action ran.
     pub fn story_end(&self) -> Option<Ending> {
         self.triggers.ended
     }
 
+    /// Whether the story still greets army `id` (a `hero_meets_army` trigger that may run): the hero's
+    /// planner goes round such an army next to him unless it was clicked, as round one with a meeting
+    /// event of the original's waiting. Without it a friend in the way greets him again at every step.
+    /// Razdor package feature: false without a story.
+    pub(crate) fn story_greeting_waits(&self, id: ArmyId) -> bool {
+        self.story.as_ref().is_some_and(|s| {
+            s.triggers.iter().any(|t| matches!(&t.when, When::HeroMeetsArmy(a) if *a == id) && !(t.once && self.triggers.fired.contains(&t.id)))
+        })
+    }
+
     /// A package variable's current value.
     pub fn story_var(&self, name: &str) -> Option<VarValue> {
         self.triggers.vars.get(name).cloned()
+    }
+
+    /// The package's pictures on the map that show now (their flags hold).
+    pub fn story_pictures(&self) -> impl Iterator<Item = &MapPicture> {
+        let holds = |(name, want): &(String, bool)| self.triggers.vars.get(name) == Some(&VarValue::Bool(*want));
+        self.story().into_iter().flat_map(|s| &s.pictures).filter(move |p| p.flags.iter().all(holds))
+    }
+
+    /// The map's look at this moment: per field, the last `[[look.at]]` entry whose flags hold and
+    /// that sets the field wins. None without a `[look]`.
+    pub fn story_look(&self) -> Option<LookNow> {
+        let look = self.story()?.look.as_ref()?;
+        let holds = |(name, want): &(String, bool)| self.triggers.vars.get(name) == Some(&VarValue::Bool(*want));
+        let mut now = LookNow { hour: look.hour, snow: look.snow };
+        for at in look.at.iter().filter(|a| a.flags.iter().all(holds)) {
+            now.hour = at.hour.or(now.hour);
+            now.snow = at.snow.or(now.snow);
+        }
+        Some(now)
     }
 
     /// A dialog of the attached story, by id.
@@ -151,6 +186,40 @@ impl Game {
             events.push(e);
         }
         (events, fired)
+    }
+
+    /// The lowest round a not yet fired `battle_round` trigger of the current foe army waits for, past the
+    /// rounds already raised in this battle (Razdor package feature). The battle view stops there. None
+    /// without a story, outside an army battle, and when no such trigger is left.
+    pub fn story_stop_round(&self) -> Option<u32> {
+        let story = self.story.as_ref()?;
+        self.battle_undo.as_ref()?;
+        let Some(Foe::Army(i)) = self.foe else { return None };
+        let id = self.world.armies.get(i)?.id;
+        story
+            .triggers
+            .iter()
+            .filter(|t| !(t.once && self.triggers.fired.contains(&t.id)))
+            .filter_map(|t| match t.when {
+                When::BattleRound { army, round } if army == id && round > self.story_round_raised => Some(round),
+                _ => None,
+            })
+            .min()
+    }
+
+    /// Raises the `battle_round` moment of the current foe army at `round` (Razdor package feature): its
+    /// triggers run, and the events they open come back. The bool tells whether the battle was called off
+    /// by one of them (`call_off_battle`). Nothing without a story, outside an army battle.
+    pub fn story_battle_round(&mut self, round: u32) -> (Vec<Event>, bool) {
+        let Some(story) = self.story.clone() else { return (Vec::new(), false) };
+        if self.battle_undo.is_none() {
+            return (Vec::new(), false);
+        }
+        let Some(Foe::Army(i)) = self.foe else { return (Vec::new(), false) };
+        let Some(id) = self.world.armies.get(i).map(|a| a.id) else { return (Vec::new(), false) };
+        self.story_round_raised = self.story_round_raised.max(round);
+        let (events, _) = self.run_queue_counted(&story, VecDeque::from([When::BattleRound { army: id, round }]));
+        (events, self.battle_undo.is_none())
     }
 
     /// What a battle's end is compared with: the armies beaten and the buildings taken so far.
@@ -389,7 +458,7 @@ mod tests {
     }
 
     fn dialog(id: &str, choices: Vec<Choice>) -> DialogDef {
-        DialogDef { id: id.into(), title: "t".into(), text: "x".into(), speaker: None, choices }
+        DialogDef { id: id.into(), title: "t".into(), text: "x".into(), speaker: None, picture: None, scene: false, choices }
     }
 
     fn choice(id: &str, cond: Vec<Cond>, then: Vec<Act>) -> Choice {
@@ -540,5 +609,67 @@ mod tests {
         let gold = g.gold;
         assert!(g.answer_story_dialog("note", None).is_empty());
         assert_eq!(g.gold, gold);
+    }
+
+    #[test]
+    fn a_story_with_only_a_look_attaches_and_gives_it() {
+        let mut g = game();
+        let s = Story { look: Some(crate::rules::triggers::MapLook { hour: Some(18.0), ..Default::default() }), ..Default::default() };
+        g.attach_story(s);
+        assert!(g.story().is_some(), "a look alone is a story");
+        assert_eq!(g.story_look(), Some(LookNow { hour: Some(18.0), snow: None }));
+    }
+
+    #[test]
+    fn story_look_is_none_without_a_look() {
+        let mut g = game();
+        g.attach_story(story(&[("lit", VarValue::Bool(false))], vec![], vec![]));
+        assert_eq!(g.story_look(), None);
+    }
+
+    #[test]
+    fn story_look_last_matching_entry_wins_per_field() {
+        use crate::rules::triggers::{LookAt, MapLook};
+        let flag = |v: bool| vec![("lit".to_string(), v)];
+        let at = |flags, hour, snow| LookAt { flags, hour, snow };
+        let mut g = game();
+        let mut s = story(&[("lit", VarValue::Bool(false))], vec![], vec![]);
+        s.look = Some(MapLook {
+            hour: Some(12.0),
+            snow: Some(0.2),
+            at: vec![
+                at(flag(true), Some(20.0), None),  // not holding
+                at(vec![], Some(6.0), None),       // holds: hour 6
+                at(flag(false), None, Some(0.9)),  // holds: snow 0.9
+                at(flag(false), Some(7.0), None),  // holds, and last for the hour: 7
+            ],
+        });
+        g.attach_story(s);
+        assert_eq!(g.story_look(), Some(LookNow { hour: Some(7.0), snow: Some(0.9) }));
+        g.triggers.vars.insert("lit".into(), VarValue::Bool(true));
+        assert_eq!(g.story_look(), Some(LookNow { hour: Some(6.0), snow: Some(0.2) }), "the base holds where no entry does");
+    }
+
+    #[test]
+    fn a_look_with_only_snow_leaves_the_hour_to_the_player() {
+        use crate::rules::triggers::MapLook;
+        let mut g = game();
+        let mut s = story(&[], vec![], vec![]);
+        s.look = Some(MapLook { snow: Some(0.5), ..Default::default() });
+        g.attach_story(s);
+        assert_eq!(g.story_look(), Some(LookNow { hour: None, snow: Some(0.5) }));
+    }
+
+    #[test]
+    fn a_picture_hidden_by_its_flag_gives_no_light() {
+        let mut g = game();
+        let pic = |path: &str, flags: Vec<(String, bool)>, light: f32| MapPicture { cell: (3, 3), path: path.into(), flags, light };
+        let mut s = story(&[("lit", VarValue::Bool(false))], vec![], vec![]);
+        s.pictures = vec![pic("lamp", vec![("lit".into(), true)], 3.0), pic("sign", vec![], 0.0)];
+        g.attach_story(s);
+        let lights = |g: &Game| g.story_pictures().map(|p| p.light).collect::<Vec<_>>();
+        assert_eq!(lights(&g), [0.0], "the lamp is hidden, so its light is not given");
+        g.triggers.vars.insert("lit".into(), VarValue::Bool(true));
+        assert_eq!(lights(&g), [3.0, 0.0], "in the package order");
     }
 }

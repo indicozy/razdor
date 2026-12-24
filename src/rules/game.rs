@@ -479,6 +479,10 @@ pub struct Game {
     /// takes its undo again when the battle starts on load.
     #[serde(skip)]
     pub(crate) battle_undo: Option<BattleUndo>,
+    /// The highest `battle_round` moment the package raised in this battle (`story_battle_round`), 0 at the
+    /// battle's start. Not saved: a battle is not saved.
+    #[serde(skip)]
+    pub(crate) story_round_raised: u32,
     /// The offer of the village the hero stands in, made on entering (`rules::economy`).
     #[serde(default)]
     pub(crate) offer: Option<(usize, VillageOffer)>,
@@ -890,6 +894,7 @@ impl Game {
             story: None,
             chronicle: Default::default(),
             battle_undo: None,
+            story_round_raised: 0,
             offer: None,
             offer_roll: 0,
             offer_mana_due: 0,
@@ -1489,7 +1494,7 @@ impl Game {
                 continue;
             }
             let t = a.tile(map);
-            let closed = ai::stationary(a) || (map.distance(t, from) == 1 && self.script.as_deref().is_some_and(|e| e.meeting_waiting(self, a.id)));
+            let closed = ai::stationary(a) || (map.distance(t, from) == 1 && (self.script.as_deref().is_some_and(|e| e.meeting_waiting(self, a.id)) || self.story_greeting_waits(a.id)));
             if let Some(i) = map.mask_index(t).filter(|_| closed) {
                 mask[i] = 0;
             }
@@ -2924,6 +2929,8 @@ impl Game {
             _ => None,
         };
         self.battle_undo = Some(BattleUndo { squad: self.squad.clone(), armies: self.world.armies.clone(), garrison });
+        // Razdor package feature: no `battle_round` moment is raised yet in this battle.
+        self.story_round_raised = 0;
         // The cells the army stands in now, before `Battle::begin`'s start fix moves its back
         // row forward (4d2141); `settle_battle` returns the units to them when `keep_formation`.
         self.formation_before_battle = Some(self.squad.iter().map(|u| u.slot).collect());
@@ -3091,6 +3098,17 @@ impl Game {
             return false;
         }
         let (Some(foe), Some(back)) = (self.foe, self.back_to.take()) else { return false };
+        self.rewind_battle(foe, Some(back));
+        crate::diag::play(&self.clock.label(), &format!("BATTLE retreat: the hero stands at {:?}", self.tile()));
+        true
+    }
+
+    /// The rewind shared by «Отступить» (`retreat_battle`) and the package's `call_off_battle`: the squad,
+    /// the armies and a garrison fought are put back as the battle began (`battle_undo`), the battle's
+    /// foe and troops are cleared, and an army foe forgets the hero for 120 minutes. The hero steps back
+    /// to `back` as a retreat does when no army or building holds that cell now; with `back` None he
+    /// stays where he is. Razdor package feature (`call_off_battle`).
+    fn rewind_battle(&mut self, foe: Foe, back: Option<Tile>) {
         if let Some(undo) = self.battle_undo.take() {
             self.squad = undo.squad;
             self.world.armies = undo.armies;
@@ -3108,14 +3126,30 @@ impl Game {
         self.goal = None;
         self.talk_to = None;
         let here = self.tile();
-        if back != here && self.step_contact(back).is_none() {
-            self.pos = self.world.map.center(back);
-            self.move_to_cell(here, back);
-            self.stand_on_bridge(back);
-            self.look_around();
+        if let Some(back) = back {
+            if back != here && self.step_contact(back).is_none() {
+                self.pos = self.world.map.center(back);
+                self.move_to_cell(here, back);
+                self.stand_on_bridge(back);
+                self.look_around();
+            }
         }
-        crate::diag::play(&self.clock.label(), &format!("BATTLE retreat: the hero stands at {:?}", self.tile()));
-        true
+    }
+
+    /// The package's `call_off_battle` (Razdor package feature): the running battle ends with no winner.
+    /// The rewind is [`Game::rewind_battle`], with no dead, experience, loot or chronicle entry, and
+    /// it does not need `can_retreat`. The hero steps back to the cell he came from (`back_to`) when
+    /// it is set, else he stays. Does nothing outside a battle.
+    pub(crate) fn call_off_story_battle(&mut self) {
+        if self.battle_undo.is_none() {
+            return;
+        }
+        let Some(foe) = self.foe else { return };
+        let back = self.back_to.take();
+        // As after a retreat the foe army leaves the hero alone for 120 minutes (`rewind_battle`): an army
+        // that stays on the map would else attack again at once.
+        self.rewind_battle(foe, back);
+        crate::diag::play(&self.clock.label(), "BATTLE called off by the package: no winner, the armies are as they were");
     }
 
     /// Whether «Отступить» may end `battle` now: the game allows the retreat (`can_retreat`) at any moment of

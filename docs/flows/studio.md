@@ -52,6 +52,25 @@ keeps the folder in `studio_return`, so leaving the game returns to the studio.
   the opened package, a missing package gives `SaveError::PackageMissing`.
 - Gaps against the original's events: `docs/OPEN_QUESTIONS.md`.
 
+## Playing a package (spec `docs/specs/package-play-2026-12-15.md`)
+
+- Start: `razdor --pack <folder> [--map <id>] [--hero knight|archmage|ranger]` (`ui::pack_requested`,
+  `App::start_package`); Studio F5 goes through the same start (`play_package`, a Knight). The opened package
+  stays in `App::pack`, so saves carry `Pack { … }` and load back; leaving for the main menu clears it.
+- Dialogs: `Event::Package` opens the original's event window (`story::package_dialog`): 0 choices OK,
+  2 choices Yes = the first, No = the second, choice texts not shown. The answer goes to
+  `Game::answer_story_dialog` (`story::answer_package`), never to the scenario's question.
+- A dialog's `picture = "art/<name>.png"` is read from the opened package (`story::set_package_root`, nearest
+  filter), else the speaker's portrait. After a save is loaded the root is not set and the portrait shows.
+- Endings: `story_end()` opens the original's victory window (`Dialog::package_victory`, Stnd-2) or the defeat
+  window; OK leaves for the main menu (or the studio).
+- Checks D003 (more than two choices, a warning), D004–D007 (the picture's path, file, PNG, at most 640x480), D008 (`scene` without a `picture`).
+- A map's `music`: M003 (not a path under `music/`, or not in the package), M004 (not an Ogg file).
+- Route test: `pack::open::tests::play_route_from_env` (ignored) plays `RAZDOR_PACK_PLAY` along the cells of
+  `RAZDOR_PACK_ROUTE` (`x,y` or `wait N` per line), answers dialogs with the first choice, auto-fights, and
+  prints the fired triggers and the story's end.
+- Snapshot scene: `pack:<folder>[:<map>]`.
+
 ## Diagnostics
 
 `src/pack/diag.rs` gives every problem a stable code and a field path. The codes (T001, T005, ...),
@@ -74,10 +93,8 @@ On a window narrower than two 160-point leaves the workspace's tabs are shown in
 
 ## Not finished (2026-12-01)
 
-- The game has no window for a package dialog: `Event::Package` is raised but not drawn; nothing in the UI
-  calls `answer_story_dialog` or `story_end`, so an ending does not end the game.
-- A game started by Play saves with `Install.pack: None` (save and battle restart fail) and always as a Knight. Backlog,
-  with saving a play-test run as a video (the owner, 2026-12-01).
+- No hero choice screen for a package (the `--hero` flag only; Studio F5 is a Knight), no main menu entry,
+  no `travel` between maps. Saving a play-test run as a video stays in the backlog (the owner, 2026-12-01).
 - Edit paths (new trigger, template, row edit, choice add/remove, variable rename, map pick) are checked in
   screenshots only; the matching `razdor-pack` subcommands do not exist yet.
 - Backlog (docs/specs/studio-editor-2026-12-01.md): Lua and field battles, `hero_figure`/`army_figure`,

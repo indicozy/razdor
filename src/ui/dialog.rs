@@ -129,6 +129,10 @@ pub struct Dialog {
     /// Both the village's offer and its result use the same scaled picture/text layout.
     pub village_event: bool,
     pub picture: Option<Picture>,
+    /// Razdor's package scene (`scene = true`, with its picture): the picture on top at up to twice
+    /// its size, shrunk to fit the screen, the text under it full-width, then OK. No picture: the
+    /// ordinary window.
+    pub scene: bool,
     /// A caption under the picture, centred on it: the leader of the army an event was met on
     /// (`story::leader_caption`, Razdor's option). At most three lines, the picture's width.
     pub caption: Option<String>,
@@ -153,6 +157,15 @@ pub struct Dialog {
     /// enabled (Razdor's, the owner's request; the caller looks at the save folder once, when
     /// it shows the report).
     pub load_last: bool,
+    /// Razdor's package feature: the window of a package story's ending (`package_victory`); its
+    /// OK goes to the main menu (or the studio).
+    pub package_end: bool,
+    /// Razdor's package feature: the id of the package story's dialog this window shows (set for
+    /// the windows `story::package_dialog` makes). Its answer goes to `Game::answer_story_dialog`.
+    pub package: Option<String>,
+    /// The choice ids of that dialog, in the story's order: Yes is the first, No the second
+    /// (`story::package_answer`). Empty for a plain «OK» window.
+    pub package_choices: Vec<String>,
     /// The launch's «Продолжить игру?» (`session`): a question whose Yes loads the session slot
     /// (`App::check_session`); not a scenario question.
     pub resume: bool,
@@ -171,6 +184,9 @@ impl Dialog {
     pub fn new(title: impl Into<String>) -> Dialog {
         Dialog {
             resource_report: false,
+            package_end: false,
+            package: None,
+            package_choices: Vec::new(),
             title: title.into(),
             text: Vec::new(),
             marked: None,
@@ -184,6 +200,7 @@ impl Dialog {
             offer: false,
             village_event: false,
             picture: None,
+            scene: false,
             caption: None,
             joined: Vec::new(),
             left: Vec::new(),
@@ -271,6 +288,26 @@ impl Dialog {
         d.chord = true;
         d.defeat = true;
         d.load_last = load_last;
+        d
+    }
+
+    /// Razdor's package feature: the window of a package story's `victory` (the original's victory
+    /// picture `Stnd-2`, as a scenario's ending shows it). `words` are the map's title and its
+    /// `[victory]` message, when it has one: they replace the stock title, which speaks of an enemy.
+    /// Its OK goes to the main menu.
+    pub fn package_victory(words: Option<(String, String)>) -> Dialog {
+        let ini = |key: &str, ours: &'static str| {
+            super::chrome::ui_text("Event", key).filter(|_| razdor::i18n::lang() == razdor::i18n::Lang::Ru).unwrap_or_else(|| tr(ours).to_string())
+        };
+        let (title, text) = match words {
+            Some((title, text)) => (title, vec![text]),
+            None => (ini("VictoryTitle", razdor::i18n::n_("Victory over the enemy!")), Vec::new()),
+        };
+        let mut d = Dialog::new(title);
+        d.text = text;
+        d.picture = super::chrome::win_ugs("Stnd-2").map(Picture::Still);
+        d.chord = true;
+        d.package_end = true;
         d
     }
 
@@ -537,6 +574,8 @@ const EVENT_W: f32 = 634.0;
 /// this on tablets and landscape phones, where the lines would run on too long.
 const EVENT_MIN_W: f32 = 480.0;
 const EVENT_MAX_W: f32 = 860.0;
+/// The width of a scene beside its text (a phone held sideways), in original px.
+const SCENE_SIDE_W: f32 = 1100.0;
 const EVENT_BOX_TOP: f32 = 46.0;
 const EVENT_PAD: f32 = 16.0;
 const EVENT_MIN_BOX: f32 = 92.0;
@@ -644,6 +683,31 @@ fn float_beside(i: usize, line: f32, float_h: f32, o: f32) -> bool {
     i as f32 * line < (float_h + FLOAT_GAP) * o
 }
 const CAPTION_INK: Color = Color::new(1.0, 0.9, 0.66, 1.0);
+
+/// A scene's picture of `tw` × `th` original px in `max_w` × `max_h`: at most twice its size, kept in
+/// proportion, shrunk to fit. Pure.
+fn scene_picture(tw: f32, th: f32, max_w: f32, max_h: f32) -> (f32, f32) {
+    let k = 2.0_f32.min(max_w / tw).min(max_h / th).max(0.0);
+    (tw * k, th * k)
+}
+
+/// The tallest a scene's picture may be (original px) so the whole window fits the screen `sh` px
+/// tall: the bar and its 4 px, the title's and footer's growth (`grow`, device px), the rest of the
+/// window, and the text's five-line floor under the picture. Pure.
+fn scene_max_height(sh: f32, bar: f32, grow: f32, o: f32, line: f32) -> f32 {
+    (sh - bar - 4.0 - grow) / o - EVENT_REST - TEXT_FLOOR_LINES * line / o - 2.0 * EVENT_PAD - 1.0 - STACK_GAP
+}
+
+/// A phone held sideways (a scene's picture then stands beside its text).
+fn phone_sideways() -> bool {
+    super::display::dp_px().is_some() && !super::window_layout::portrait()
+}
+
+/// The tallest a scene's picture may be beside its text (a phone held sideways: the screen is short and wide), in
+/// original px: what the screen leaves under the bar less the title's and footer's growth and the rest of the window. Pure.
+fn scene_beside_height(sh: f32, bar: f32, grow: f32, o: f32) -> f32 {
+    (sh - bar - 4.0 - grow) / o - EVENT_REST
+}
 
 /// The height a stacked picture takes above the text box, in original px: the picture's own height
 /// from one px under the content's top, then [`STACK_GAP`]. 0 when the picture is not stacked (it
@@ -903,7 +967,21 @@ fn event_layout(d: &Dialog, o: f32, t: f32, w: f32, fit: bool) -> EventLayout {
     let big = big_look(d, up);
     let (pk, rs) = if big { (BIG_PICTURE, REWARD_ICON) } else { (1.0, 1.0) };
     // A picture at the side takes its width and 14 more from the text box.
+    let scene = d.scene && matches!(d.picture, Some(Picture::Image(_)));
+    // A scene's picture takes what the window leaves over the text's five-line floor (the title,
+    // the footer, the bar and the rest of the window), its width less the frame's 20 px a side.
+    let scene_grow = chrome::title_grow() + footer_grow(d, up, o);
+    // On a phone held sideways the picture stands beside the text, at most half the window wide. The window is
+    // centred, and a phone's title strip grows upward from it (`chrome::phone_title_grow`): room for it on both sides.
+    let beside = scene && phone_sideways();
+    let strip = chrome::phone_title_grow(chrome::k(), chrome::growing_title(), super::display::dp_px());
+    let (scene_max_w, scene_max_h) = if beside {
+        (w / 2.0 - 20.0, scene_beside_height(sh, chrome::bar_height(), scene_grow + 2.0 * strip, o))
+    } else {
+        (w - 40.0, scene_max_height(sh, chrome::bar_height(), scene_grow, o, line))
+    };
     let side = match &d.picture {
+        Some(Picture::Image(t)) if scene => Some(scene_picture(t.width(), t.height(), scene_max_w, scene_max_h)),
         // A unit's 92 × 92 bust (type record +0x14, 0x4a8ae8; Icons.ugs, 0x48efd0).
         Some(Picture::Unit(_)) => Some((UNIT_BUST * pk, UNIT_BUST * pk)),
         Some(Picture::Image(t)) => {
@@ -915,7 +993,7 @@ fn event_layout(d: &Dialog, o: f32, t: f32, w: f32, fit: bool) -> EventLayout {
         _ => None,
     };
     // Held upright with a picture, the picture stands above the text, which takes the full width.
-    let stacked = fit && super::window_layout::portrait() && side.is_some();
+    let stacked = (fit && super::window_layout::portrait() && side.is_some()) || (scene && !beside);
     let side_w = if stacked { 0.0 } else { side.map_or(0.0, |(pw, _)| pw + 14.0) };
     let room = (w - 38.0 - side_w - 40.0) * o;
     // The leader's caption under the picture (`Dialog::caption`): as wide as the picture, centred on
@@ -927,7 +1005,7 @@ fn event_layout(d: &Dialog, o: f32, t: f32, w: f32, fit: bool) -> EventLayout {
     let cap_h = if caption.is_empty() { 0.0 } else { (CAPTION_GAP * o + caption.len() as f32 * line) / o };
     // An upright phone's picture floats in the marked text (`float`), and the lines beside it take the
     // room less its column (`float_beside`); the others take the full room.
-    let float = if stacked && d.marked.is_some() { side.map(|(pw, ph)| (pw + FLOAT_W_GAP, 1.0 + ph + cap_h)) } else { None };
+    let float = if stacked && d.marked.is_some() && !scene { side.map(|(pw, ph)| (pw + FLOAT_W_GAP, 1.0 + ph + cap_h)) } else { None };
     let (lines, rows): (Vec<String>, Vec<MarkupRow>) = match &d.marked {
         Some(t) => match float {
             Some((fw, fh)) => (Vec::new(), markup_rows_by(t, &|i| if float_beside(i, line, fh, o) { room - fw * o } else { room }, size)),
@@ -1040,9 +1118,11 @@ fn draw_content(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Option<Clos
         let min_w = if phone { EVENT_MIN_W } else { EVENT_W };
         // The smallest window: the box at its minimum, the rows under it as they are. On a
         // phone the rewards scroll, so the smallest window holds the text's five lines only.
+        // A scene's picture takes only what the window leaves, so it is no part of the smallest one.
         let first = event_layout(d, plain, t, EVENT_W, phone);
+        let first_side = first.side.filter(|_| !(phone && d.scene));
         let frame_h = if phone {
-            event_frame_cap(first.side, first.stacked, TEXT_FLOOR_LINES * first.line / plain, 0.0, EVENT_MAX_BOX, min_w, first.cap_h).h
+            event_frame_cap(first_side, first.stacked, TEXT_FLOOR_LINES * first.line / plain, 0.0, EVENT_MAX_BOX, min_w, first.cap_h).h
         } else {
             event_frame_cap(first.side, false, 0.0, first.below / plain, EVENT_MAX_BOX, min_w, first.cap_h).h
         };
@@ -1058,7 +1138,9 @@ fn draw_content(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Option<Clos
         let width = width.max(caption_fit_width(widest_caption(d, size), o)).min(max_w);
         event_layout(d, o, t, width, phone)
     } else {
-        event_layout(d, o, t, EVENT_W, false)
+        // A scene beside its text needs the width of a phone held sideways, whatever the large windows are.
+        let w = if d.scene && phone_sideways() { SCENE_SIDE_W.min((sw - 12.0) / o) } else { EVENT_W };
+        event_layout(d, o, t, w, false)
     };
     chrome::under_message();
     let EventLayout { o, t, size, line, side, stacked, room, lines, rows, total, pic_h, res_h, items_h, lost_h, spells_h, below, f, shown, rs, caption, caption_size, float, .. } = lay;
@@ -1126,6 +1208,11 @@ fn draw_content(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Option<Clos
             Some(Picture::Image(tex)) => {
                 let (tw, th) = side.expect("picture dimensions");
                 let r = Rect::new(pic_x(tw), pic_y, tw * o, th * o);
+                if d.scene {
+                    // Linear when the scene's picture is scaled, nearest at 1:1.
+                    let at_1 = (r.w - tex.width()).abs() < 0.5 && (r.h - tex.height()).abs() < 0.5;
+                    tex.set_filter(if at_1 { FilterMode::Nearest } else { FilterMode::Linear });
+                }
                 draw_texture_ex(tex, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), ..Default::default() });
                 draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * o, MARBLE_EDGE);
             }
@@ -1576,6 +1663,50 @@ fn draw_village_event(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Optio
 
 #[cfg(test)]
 mod tests {
+    /// A package map's own victory words replace the stock ones; without them the window is as before.
+    #[test]
+    fn a_package_victory_shows_the_maps_own_words() {
+        let own = super::Dialog::package_victory(Some(("The yard".into(), "All are home.".into())));
+        assert_eq!((own.title.as_str(), own.text.as_slice(), own.package_end), ("The yard", ["All are home.".to_string()].as_slice(), true));
+        let stock = super::Dialog::package_victory(None);
+        assert!(!stock.title.is_empty() && stock.text.is_empty() && stock.package_end);
+    }
+
+    #[test]
+    fn scene_picture_keeps_proportions_and_stops_at_twice_its_size() {
+        assert_eq!(scene_picture(64.0, 48.0, 1000.0, 1000.0), (128.0, 96.0));
+        assert_eq!(scene_picture(640.0, 480.0, 600.0, 2000.0), (600.0, 450.0));
+        let (w, h) = scene_picture(640.0, 480.0, 2000.0, 240.0);
+        assert!((h - 240.0).abs() < 1e-3 && (w - 320.0).abs() < 1e-3);
+    }
+
+    /// Beside its text a scene's picture is as tall as the box, and the window still ends above the bar.
+    #[test]
+    fn a_scene_beside_its_text_fits_a_phone_held_sideways() {
+        let (sh, bar, grow, o) = (1080.0, 230.0, 90.0, 1.875);
+        let (pw, ph) = scene_picture(640.0, 480.0, 410.0, scene_beside_height(sh, bar, grow, o));
+        let f = event_frame_cap(Some((pw, ph)), false, 40.0, 0.0, EVENT_MAX_BOX, 860.0, 0.0);
+        assert!(f.h * o + grow + bar <= sh, "{}", f.h * o + grow + bar);
+        assert!(ph > 200.0 && f.box_w > pw / 2.0, "{ph} {}", f.box_w);
+    }
+
+    /// A scene window of a 640x480 picture and five lines of text fits the screens: the picture takes
+    /// what the window leaves over the text's floor, and the window's height adds up to the screen.
+    #[test]
+    fn scene_window_fits_the_screens() {
+        for (sw, sh) in [(800.0, 600.0), (1280.0, 800.0), (3840.0, 2160.0), (2400.0, 1080.0), (1080.0, 2400.0)] {
+            for o in [1.0_f32, 1.5, 2.0] {
+                let (bar, grow) = (40.0, 0.0);
+                let w = if sw < sh { 480.0 } else { EVENT_W };
+                let max_h = scene_max_height(sh, bar, grow, o, EVENT_LINE);
+                let (pw, ph) = scene_picture(640.0, 480.0, w - 40.0, max_h);
+                assert!(ph <= max_h + 1e-3 && pw <= w - 40.0 + 1e-3);
+                let window = (bar + 4.0 + grow) + (1.0 + ph + STACK_GAP) * o + TEXT_FLOOR_LINES * EVENT_LINE + (2.0 * EVENT_PAD + EVENT_REST) * o;
+                assert!(window <= sh + 1e-3, "{sw}x{sh} at {o}: {window}");
+            }
+        }
+    }
+
     use super::*;
 
     /// The original's question at 1024×768 (window 634 wide at x 195): Да centred near 345,

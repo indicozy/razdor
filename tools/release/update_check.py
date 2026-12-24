@@ -42,6 +42,7 @@ download URLs need no token. Windows, macOS and iOS are not covered (Wine has no
 no Mac here).
 """
 
+import datetime
 import argparse
 import concurrent.futures
 import ctypes
@@ -760,6 +761,18 @@ def build_mod(hub, src, base, rows):
                  f"{len(picks)} pictures of the mod source, archives/1.zip kept, made active"))
 
 
+def answer_holiday_offer(path):
+    """Marks the New Year's map offer as asked in the settings file (`Settings::holiday_map_asked`, the season's year:
+    December's, and the year before for January), so that the main menu does not show it."""
+    now = datetime.date.today()
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        settings = {"updates": "off"}
+    settings["holiday_map_asked"] = now.year - (now.month == 1)
+    path.write_text(json.dumps(settings), encoding="utf-8")
+
+
 def carry_env(display, base, log):
     """The program's environment for a carry-over run: every RAZDOR_* of this shell is dropped; HOME and
     the XDG folders point inside the scratch folder, so the owner's saves, Downloads and games are never
@@ -1028,6 +1041,9 @@ def check_carry(frm, rel_from, new_bin, new_label, new_version, base, shots, dt_
                                  rows[n_rows:], logs[n_logs:], rows)
         else:
             old_text, before = restored
+
+        # The New Year's map offer counts as answered: this check's Enter would say Yes to it and download the map.
+        answer_holiday_offer(saves / "audio.json")
 
         # 2. the new program replaces the old one in the same folders
         if new_bin is not None:

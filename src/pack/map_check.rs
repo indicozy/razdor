@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::compile::{self, ARMY_MODELS, BUILDING_NAMES, CLASSES, NAMED_LIMIT, OBJECT_KINDS, TROOP_SLOTS};
 use super::diag::{ImportedWarnings, Report};
 use super::load::{key_line, line_of, Package};
-use super::map::{parse_date, ArmySpec, BuildingSpec, MapEntry, ObjectSpec, TroopSpec, Victory};
+use super::map::{parse_date, MAP_PICTURE_LIGHT_MAX, MAP_PICTURE_MAX, PictureSpec, ArmySpec, BuildingSpec, MapEntry, ObjectSpec, TroopSpec, Victory};
 use super::terrain::{self, Palette, Terrain, MAP_SIZES};
 use crate::dt::dtm::Surface;
 use crate::rules::map::{is_water, surface_minutes};
@@ -112,11 +112,64 @@ pub(super) fn check_maps(pkg: &Package, r: &mut Report) {
     }
 }
 
+/// A map's music: a path under `music/` inside the package (M003), present, an Ogg file (M004). A
+/// later check stops at the first problem with the file.
+pub(super) fn check_music(pkg: &Package, file: &str, line: Option<u32>, path: &str, r: &mut Report) {
+    let inside = path.starts_with("music/") && std::path::Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !inside {
+        r.error_at("M003", file, line, Some("music"), format!("music `{path}` is not a path under music/"), Some("write a path such as music/theme.ogg".to_string()));
+        return;
+    }
+    match pkg.files.get(path) {
+        None => r.error_at("M003", file, line, Some("music"), format!("music `{path}` is not in the package"), Some("add the Ogg file at that path, or fix the name".to_string())),
+        Some(bytes) if !bytes.starts_with(b"OggS") => r.error_at("M004", file, line, Some("music"), format!("music `{path}` is not an Ogg file"), Some("save the music as an Ogg Vorbis file".to_string())),
+        Some(_) => {}
+    }
+}
+
+/// A picture standing on the map: a PNG inside the package of at most [`MAP_PICTURE_MAX`] pixels a side (M005),
+/// its flags declared as true/false variables (M006).
+fn check_map_picture(pkg: &Package, file: &str, line: Option<u32>, p: &PictureSpec, r: &mut Report) {
+    let path = p.picture.as_str();
+    let inside = !path.is_empty() && std::path::Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let problem = match pkg.files.get(path) {
+        _ if !inside => Some(format!("picture `{path}` is not a path inside the package")),
+        None => Some(format!("picture `{path}` is not in the package")),
+        Some(bytes) => match png::Decoder::new(std::io::Cursor::new(bytes)).read_info() {
+            Err(e) => Some(format!("picture `{path}` is not a PNG ({e})")),
+            Ok(png) => {
+                let (w, h) = (png.info().width, png.info().height);
+                (w > MAP_PICTURE_MAX || h > MAP_PICTURE_MAX).then(|| format!("picture `{path}` is {w} by {h} pixels: {MAP_PICTURE_MAX} a side at most"))
+            }
+        },
+    };
+    if let Some(message) = problem {
+        r.error_at("M005", file, line, Some("picture"), message, Some(format!("add a PNG of at most {MAP_PICTURE_MAX} by {MAP_PICTURE_MAX} pixels at that path, or fix the name")));
+    }
+    for (key, flag) in [("if_true", &p.if_true), ("if_false", &p.if_false)] {
+        let Some(flag) = flag else { continue };
+        if !pkg.vars.iter().any(|v| v.value.name == *flag && v.value.kind == super::triggers::VarKind::Bool) {
+            r.error_at("M006", file, line, Some(key), format!("`{flag}` is not a true/false variable of the story"), Some("declare it in [vars], such as `lit = false`".to_string()));
+        }
+    }
+}
+
+/// A look's hour (0 to `max` inclusive) or snow (0 to 1): a value out of range or not a number is M007.
+fn check_look_value(file: &str, line: Option<u32>, key: &str, value: Option<f32>, max: f32, r: &mut Report) {
+    let Some(v) = value else { return };
+    if !(0.0..=max).contains(&v) {
+        r.error_at("M007", file, line, Some(key), format!("{key} {v} is not between 0 and {max}"), Some(format!("write a {key} from 0 to {max}")));
+    }
+}
+
 fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     let Some(m) = &entry.spec else { return };
     let file = entry.file.as_str();
     let text = pkg.files.text(file).unwrap_or("");
     let line = |key: &str| key_line(text, key);
+    if let Some(path) = &m.music {
+        check_music(pkg, file, line("music"), path, r);
+    }
     let at = |span: usize| Some(line_of(text, span));
     let units = compile::unit_ids(pkg);
     let png_path = format!("maps/{}/terrain.png", entry.id);
@@ -257,6 +310,9 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
         if !BUILDING_NAMES.contains(&b.kind.as_str()) {
             r.error_hint(file, at(span), format!("building type `{}` is unknown", b.kind), format!("use one of: {}", BUILDING_NAMES.join(", ")));
         }
+        if let Some(picture) = b.picture.filter(|p| !compile::building_picture_exists(*p)) {
+            r.error_hint(file, at(span), format!("building `{}`: picture {} {} does not exist", b.id, picture[0], picture[1]), "a picture is [type, variant]: type 1 to 14, variant from 0 (the counts are in compile::BUILDING_PICTURES)");
+        }
         if compile::faction_code(&b.faction).is_none() {
             r.error_hint(file, at(span), format!("building `{}`: faction `{}` is unknown", b.id, b.faction), "use player, ally, neighbour or enemy");
         }
@@ -384,6 +440,32 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
     }
     if named > NAMED_LIMIT {
         r.error_hint(file, None, format!("{named} named leaders: a scenario holds {NAMED_LIMIT} at most"), "keep up to 32 named characters");
+    }
+
+    // Pictures.
+    for p in &m.picture {
+        let span = p.span().start;
+        bad_cell(r, "a picture", &p.get_ref().cell, span);
+        check_map_picture(pkg, file, at(span), p.get_ref(), r);
+        if !(0.0..=MAP_PICTURE_LIGHT_MAX).contains(&p.get_ref().light) {
+            r.error_at("M007", file, at(span), Some("light"), format!("light {} is not between 0 and {MAP_PICTURE_LIGHT_MAX} cells", p.get_ref().light), Some("write a light from 0 to 8, in cells".to_string()));
+        }
+    }
+    // The map's look (`[look]`).
+    if let Some(look) = &m.look {
+        check_look_value(file, None, "hour", look.hour, 24.0, r);
+        check_look_value(file, None, "snow", look.snow, 1.0, r);
+        for a in &look.at {
+            let (line, a) = (at(a.span().start), a.get_ref());
+            check_look_value(file, line, "hour", a.hour, 24.0, r);
+            check_look_value(file, line, "snow", a.snow, 1.0, r);
+            for (key, flag) in [("if_true", &a.if_true), ("if_false", &a.if_false)] {
+                let Some(flag) = flag else { continue };
+                if !pkg.vars.iter().any(|v| v.value.name == *flag && v.value.kind == super::triggers::VarKind::Bool) {
+                    r.error_at("M008", file, line, Some(key), format!("`{flag}` is not a true/false variable of the story"), Some("declare it in [vars], such as `lit = false`".to_string()));
+                }
+            }
+        }
     }
 
     // Points.
@@ -635,6 +717,28 @@ mod tests {
     }
 
     #[test]
+    fn a_building_picture_that_does_not_exist_is_an_error() {
+        let extra = "[[building]]\nid = \"a\"\ntype = \"village\"\nname = \"town.name\"\ncell = [18, 18]\npicture = [5, 1]\nfaction = \"neighbour\"\n\n\
+            [[building]]\nid = \"b\"\ntype = \"village\"\nname = \"town.name\"\ncell = [9, 9]\npicture = [5, 0]\nfaction = \"neighbour\"\n\n\
+            [victory]\nkind = \"defeat_all\"\n";
+        let p = pkg(&map_toml(extra), grass_png(50, 50));
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        let errs = errors(&r);
+        assert!(errs.iter().any(|m| m.contains("building `a`: picture 5 1 does not exist")), "{}", r.to_text());
+        assert!(!errs.iter().any(|m| m.contains("building `b`")), "{}", r.to_text());
+    }
+
+    #[test]
+    fn dark_mountains_is_an_object_kind() {
+        let extra = "[[object]]\nkind = \"dark_mountains\"\ncell = [6, 6]\n\n[victory]\nkind = \"defeat_all\"\n";
+        let p = pkg(&map_toml(extra), grass_png(50, 50));
+        let mut r = Report::default();
+        check_maps(&p, &mut r);
+        assert!(!errors(&r).iter().any(|m| m.contains("dark_mountains")), "{}", r.to_text());
+    }
+
+    #[test]
     fn an_imported_map_gathers_a_kind_of_fact_into_one_warning() {
         let blue = DEFAULT_PALETTE[1].1;
         let png = encode_rgb(50, 50, |x, y| if x == 11 && y != 20 && y != 30 && y != 40 { blue } else { DEFAULT_PALETTE[6].1 });
@@ -746,5 +850,123 @@ mod tests {
         let keys: Vec<String> = text_keys(&p).into_iter().map(|k| k.0).collect();
         assert!(keys.contains(&"map.title".to_string()) && keys.contains(&"town.name".to_string()) && keys.contains(&"win.message".to_string()), "{keys:?}");
     }
-}
 
+    /// A package with a map of `music` (its top-level key) and the extra files.
+    fn music_pkg(music: &str, extra: Vec<(&str, Vec<u8>)>) -> Package {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"map.title\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", TEXTS);
+        f.insert("maps/m1/map.toml", format!("music = \"{music}\"\n{}", map_toml("[victory]\nkind = \"defeat_all\"\n")));
+        f.insert("maps/m1/terrain.png", grass_png(50, 50));
+        for (path, bytes) in extra {
+            f.insert(path, bytes);
+        }
+        Package::parse(f).0
+    }
+
+    /// The codes of the music checks (M003, M004) of a package's maps.
+    fn music_codes(p: &Package) -> Vec<String> {
+        let mut r = Report::default();
+        check_maps(p, &mut r);
+        r.diagnostics.iter().filter_map(|d| d.code.clone()).filter(|c| c.starts_with("M00")).collect()
+    }
+
+    /// The codes of a map with one `[[picture]]` (its lines after the cell) and a `[vars]` flag `lit`.
+    fn picture_codes(lines: &str, png: Vec<u8>) -> Vec<String> {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"map.title\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", TEXTS);
+        f.insert("triggers/main.toml", "[vars]\nlit = false\ncount = 0\n");
+        f.insert("maps/m1/map.toml", map_toml(&format!("[[picture]]\ncell = [7, 7]\n{lines}\n\n[victory]\nkind = \"defeat_all\"\n")));
+        f.insert("maps/m1/terrain.png", grass_png(50, 50));
+        f.insert("art/fir.png", png);
+        music_codes(&Package::parse(f).0)
+    }
+
+    #[test]
+    fn a_map_picture_is_a_small_png_with_a_declared_flag() {
+        let ok = "picture = \"art/fir.png\"\nif_true = \"lit\"";
+        assert!(picture_codes(ok, grass_png(50, 50)).is_empty(), "{:?}", picture_codes(ok, grass_png(50, 50)));
+        assert_eq!(picture_codes(ok, b"GIF89a".to_vec()), ["M005"]);
+        assert_eq!(picture_codes(ok, grass_png(257, 50)), ["M005"], "too wide");
+        assert_eq!(picture_codes("picture = \"../fir.png\"", grass_png(50, 50)), ["M005"]);
+        assert_eq!(picture_codes("picture = \"art/none.png\"", grass_png(50, 50)), ["M005"]);
+        assert_eq!(picture_codes("picture = \"art/fir.png\"\nif_false = \"count\"", grass_png(50, 50)), ["M006"], "a number is no flag");
+        assert_eq!(picture_codes("picture = \"art/fir.png\"\nif_true = \"none\"", grass_png(50, 50)), ["M006"]);
+    }
+
+    #[test]
+    fn a_map_music_ogg_file_under_music_is_clean() {
+        let p = music_pkg("music/theme.ogg", vec![("music/theme.ogg", b"OggS\0\x02 vorbis".to_vec())]);
+        assert!(music_codes(&p).is_empty(), "{:?}", music_codes(&p));
+        assert_eq!(p.maps.get("m1").and_then(|e| e.spec.as_ref()).and_then(|m| m.music.as_deref()), Some("music/theme.ogg"));
+    }
+
+    #[test]
+    fn a_map_music_outside_music_is_m003() {
+        let p = music_pkg("theme.ogg", vec![("theme.ogg", b"OggS\0".to_vec())]);
+        assert_eq!(music_codes(&p), vec!["M003".to_string()]);
+    }
+
+    #[test]
+    fn a_map_music_with_dot_dot_is_m003() {
+        let p = music_pkg("music/../theme.ogg", vec![("theme.ogg", b"OggS\0".to_vec())]);
+        assert_eq!(music_codes(&p), vec!["M003".to_string()]);
+    }
+
+    #[test]
+    fn a_map_music_not_in_the_package_is_m003() {
+        let p = music_pkg("music/none.ogg", vec![]);
+        assert_eq!(music_codes(&p), vec!["M003".to_string()]);
+    }
+
+    #[test]
+    fn a_map_music_that_is_not_ogg_is_m004() {
+        let p = music_pkg("music/theme.ogg", vec![("music/theme.ogg", b"RIFF....WAVE".to_vec())]);
+        assert_eq!(music_codes(&p), vec!["M004".to_string()]);
+    }
+
+    /// The codes of a map with a `[look]` (its lines) and a `[vars]` flag `lit` and an int `count`.
+    fn look_codes(lines: &str) -> Vec<String> {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"map.title\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", TEXTS);
+        f.insert("triggers/main.toml", "[vars]\nlit = false\ncount = 0\n");
+        f.insert("maps/m1/map.toml", map_toml(&format!("{lines}\n\n[victory]\nkind = \"defeat_all\"\n")));
+        f.insert("maps/m1/terrain.png", grass_png(50, 50));
+        music_codes(&Package::parse(f).0)
+    }
+
+    #[test]
+    fn a_look_in_range_is_clean() {
+        assert!(look_codes("[look]\nhour = 0\nsnow = 1").is_empty(), "{:?}", look_codes("[look]\nhour = 0\nsnow = 1"));
+        assert!(look_codes("[look]\nhour = 24\n\n[[look.at]]\nif_true = \"lit\"\nhour = 6.5\nsnow = 0").is_empty());
+        assert!(look_codes("[look]\nhour = 6").is_empty(), "a look may set one field");
+    }
+
+    #[test]
+    fn a_look_out_of_range_is_m007() {
+        assert_eq!(look_codes("[look]\nhour = 24.5"), ["M007"]);
+        assert_eq!(look_codes("[look]\nhour = -1"), ["M007"]);
+        assert_eq!(look_codes("[look]\nsnow = 1.5"), ["M007"]);
+        assert_eq!(look_codes("[look]\n\n[[look.at]]\nif_true = \"lit\"\nhour = 25"), ["M007"], "the same in an entry");
+        assert_eq!(look_codes("[look]\n\n[[look.at]]\nif_true = \"lit\"\nsnow = -0.1"), ["M007"]);
+    }
+
+    #[test]
+    fn a_look_flag_that_is_no_true_false_variable_is_m008() {
+        assert_eq!(look_codes("[look]\n\n[[look.at]]\nif_true = \"count\"\nhour = 6"), ["M008"], "an int is no flag");
+        assert_eq!(look_codes("[look]\n\n[[look.at]]\nif_false = \"none\"\nsnow = 1"), ["M008"], "an undeclared name");
+        assert!(look_codes("[look]\n\n[[look.at]]\nif_false = \"lit\"\nsnow = 1").is_empty());
+    }
+
+    #[test]
+    fn a_picture_light_in_cells_is_0_to_8() {
+        let ok = "picture = \"art/fir.png\"";
+        assert!(picture_codes(&format!("{ok}\nlight = 8"), grass_png(50, 50)).is_empty());
+        assert!(picture_codes(&format!("{ok}\nlight = 0"), grass_png(50, 50)).is_empty());
+        assert_eq!(picture_codes(&format!("{ok}\nlight = 9"), grass_png(50, 50)), ["M007"]);
+        assert_eq!(picture_codes(&format!("{ok}\nlight = -1"), grass_png(50, 50)), ["M007"]);
+        assert_eq!(picture_codes(&format!("{ok}\nlight = nan"), grass_png(50, 50)), ["M007"], "not a number");
+    }
+}

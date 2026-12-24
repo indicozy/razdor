@@ -70,10 +70,46 @@ pub fn compile(pkg: &Package, lang: &str, map: &str, resolve: &dyn Resolve, seed
     story.army_names = b.army_names.clone();
     story.army_names.extend(b.spawns.iter().map(|(name, id)| (*id, name.clone())));
     story.building_names = b.building_names.clone();
+    if let Some(m) = pkg.maps.get(map).and_then(|e| e.spec.as_ref()) {
+        story.pictures = m.picture.iter().map(|p| map_picture(p.get_ref())).collect();
+        story.look = m.look.as_ref().map(map_look);
+    }
     if b.errors.is_empty() {
         Ok(story)
     } else {
         Err(b.errors)
+    }
+}
+
+fn map_picture(p: &crate::pack::map::PictureSpec) -> MapPicture {
+    MapPicture {
+        cell: (p.cell[0] as i32, p.cell[1] as i32),
+        path: p.picture.clone(),
+        flags: picture_flags(&p.if_true, &p.if_false),
+        light: p.light,
+    }
+}
+
+/// The flags of a picture or a `[[look.at]]` entry: each named flag with the value it must have.
+fn picture_flags(if_true: &Option<String>, if_false: &Option<String>) -> Vec<(String, bool)> {
+    let flags = [(if_true, true), (if_false, false)];
+    flags.into_iter().filter_map(|(f, v)| Some((f.clone()?, v))).collect()
+}
+
+/// The map's `[look]`, with its `[[look.at]]` entries in order.
+fn map_look(l: &crate::pack::map::LookSpec) -> MapLook {
+    MapLook {
+        hour: l.hour,
+        snow: l.snow,
+        at: l
+            .at
+            .iter()
+            .map(|a| LookAt {
+                flags: picture_flags(&a.get_ref().if_true, &a.get_ref().if_false),
+                hour: a.get_ref().hour,
+                snow: a.get_ref().snow,
+            })
+            .collect(),
     }
 }
 
@@ -342,6 +378,7 @@ impl Builder<'_> {
                 When::ArmyArrives { army: self.army(army)?, at: *at, building }
             }
             pt::Event::HeroMeetsArmy(army) => When::HeroMeetsArmy(self.army(army)?),
+            pt::Event::BattleRound { army, round } => When::BattleRound { army: self.army(army)?, round: *round },
         })
     }
 
@@ -446,6 +483,11 @@ impl Builder<'_> {
             pt::Action::Quest { id, title, text } => Act::Quest { id: id.clone(), title: title.clone(), text: text.clone() },
             pt::Action::CompleteQuest(id) => Act::CompleteQuest(id.clone()),
             pt::Action::RestoreArmy => Act::RestoreArmy,
+            pt::Action::ArrangeArmy => Act::ArrangeArmy,
+            pt::Action::Music(path) => Act::Music(path.clone()),
+            pt::Action::CallOffBattle => Act::CallOffBattle,
+            pt::Action::WaitHours(hours) => Act::WaitHours(*hours),
+            pt::Action::Reveal { at, radius } => Act::Reveal { at: *at, radius: *radius as i32 },
             pt::Action::Ending(_) => return self.cut("end_campaign"),
         })
     }
@@ -471,7 +513,7 @@ impl Builder<'_> {
                 Some(Choice { id: c.id.clone(), text: c.text.clone(), cond, then })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(DialogDef { id: d.id.clone(), title: d.title.clone(), text: d.text.clone(), speaker, choices })
+        Some(DialogDef { id: d.id.clone(), title: d.title.clone(), text: d.text.clone(), speaker, picture: d.picture.clone(), scene: d.scene, choices })
     }
 }
 
@@ -504,6 +546,7 @@ pub(super) fn moment_name(story: &Story, when: &When) -> String {
             text
         }
         When::HeroMeetsArmy(a) => format!("hero_meets_army {}", army(a)),
+        When::BattleRound { army: a, round } => format!("battle_round {} {round}", army(a)),
     }
 }
 
@@ -516,6 +559,7 @@ pub(super) fn matches(on: &When, raised: &When) -> bool {
         (When::ArmyArrives { army, at, building }, When::ArmyArrives { army: raised, at: cell, building: raised_building }) => {
             army == raised && at.is_none_or(|p| Some(p) == *cell) && building.is_none_or(|b| Some(b) == *raised_building)
         }
+        (When::BattleRound { army, round }, When::BattleRound { army: raised, round: at }) => army == raised && round == at,
         (a, b) => a == b,
     }
 }
@@ -604,12 +648,14 @@ mod tests {
             ),
             (
                 "dialogs/gate.toml",
-                "[[dialog]]\nid = \"gate\"\ntitle = \"gate.title\"\ntext = \"gate.text\"\nspeaker = \"dt:knight\"\n\n[[dialog.choice]]\nid = \"pay\"\ntext = \"gate.pay\"\nthen = [ { give_gold = -10 } ]\n",
+                "[[dialog]]\nid = \"gate\"\ntitle = \"gate.title\"\ntext = \"gate.text\"\nspeaker = \"dt:knight\"\npicture = \"pictures/gate.png\"\n\n[[dialog.choice]]\nid = \"pay\"\ntext = \"gate.pay\"\nthen = [ { give_gold = -10 } ]\n",
             ),
         ]);
+        // The picture file is left out on purpose: its only error is D005 (missing), the rest is clean.
         let report = pack_check::check(&pkg);
-        assert!(!report.has_errors(), "{}", report.to_text());
+        assert!(report.diagnostics.iter().all(|d| d.severity != crate::pack::Severity::Error || d.code.as_deref() == Some("D005")), "{}", report.to_text());
         let story = compile(&pkg, "en", "demo", &NoScenario, 9).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(story.dialogs[0].picture.as_deref(), Some("pictures/gate.png"));
         assert_eq!(story.triggers.len(), 4);
         assert_eq!(story.dialogs.len(), 1);
         assert_eq!(story.dialogs[0].speaker, Some(unit("knight")));

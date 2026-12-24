@@ -100,6 +100,9 @@ pub enum When {
     /// As a trigger: the hero meets this army (he steps onto it, or it greets him). Raised by the
     /// meeting itself, before any battle.
     HeroMeetsArmy(ArmyId),
+    /// The battle against this army reaches the start of this round (Razdor package feature). Raised by
+    /// `Game::story_battle_round`, also when the battle ends before that round.
+    BattleRound { army: ArmyId, round: u32 },
 }
 
 /// Whose units, items or spells an action or a condition looks at.
@@ -187,6 +190,18 @@ pub enum Act {
     CompleteQuest(String),
     /// The hero's squad healed to full, and its fallen members raised (`restore_army`).
     RestoreArmy,
+    /// The hero's living squad lined up as the auto-arrange puts an army (`arrange_army`).
+    ArrangeArmy,
+    /// The map's looped music changes to this package file (`music`).
+    Music(String),
+    /// The running battle ends with no winner: the armies and the squad are put back as the battle began
+    /// (`call_off_battle`). Outside a battle it does nothing.
+    CallOffBattle,
+    /// `wait_hours = n` (1 to 24): the player's wait of `n` hours starts once the screen is the world map with
+    /// no window open (`Game::take_story_wait`). A later one replaces an earlier one; the story's end clears it.
+    WaitHours(u32),
+    /// `reveal = [x, y], radius = n`: the cells within `radius` of `at` come out of the dark (`Game::reveal`).
+    Reveal { at: Tile, radius: i32 },
 }
 
 /// A trigger of a package's story, resolved.
@@ -219,11 +234,55 @@ pub struct DialogDef {
     pub text: String,
     /// The unit whose portrait the window shows.
     pub speaker: Option<UnitId>,
+    /// The package path of the picture the window shows in place of the speaker's portrait.
+    pub picture: Option<String>,
+    /// A scene: the window shows its picture in full (`scene = true`).
+    pub scene: bool,
     pub choices: Vec<Choice>,
 }
 
+/// A picture of the package standing on the map (`[[picture]]` in map.toml): only a look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapPicture {
+    pub cell: Tile,
+    /// The PNG's path in the package.
+    pub path: String,
+    /// It shows only while each of these flags has its value; none: always.
+    pub flags: Vec<(String, bool)>,
+    /// A warm pool of this many cells while it shows, at night (0: none).
+    pub light: f32,
+}
+
+/// The package's `[look]` of a map (map.toml): a look only, no rule reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MapLook {
+    /// The hour the light is held at; None: the player's light.
+    pub hour: Option<f32>,
+    /// The falling snow, 0 to 1; None: the player's weather.
+    pub snow: Option<f32>,
+    /// The `[[look.at]]` entries in order.
+    pub at: Vec<LookAt>,
+}
+
+/// One `[[look.at]]` entry: what it changes while its flags hold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LookAt {
+    /// As `MapPicture::flags`.
+    pub flags: Vec<(String, bool)>,
+    pub hour: Option<f32>,
+    pub snow: Option<f32>,
+}
+
+/// The look of a map at this moment (`Game::story_look`): the hour and the snow, each None where
+/// the player's settings apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LookNow {
+    pub hour: Option<f32>,
+    pub snow: Option<f32>,
+}
+
 /// A package's static story, compiled with the engine's ids.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Story {
     /// The declared variables: kind and default.
     pub vars: BTreeMap<String, (VarKind, VarValue)>,
@@ -242,12 +301,16 @@ pub struct Story {
     /// The ids of the triggers that name a map (`map = "…"`): their fired state belongs to that
     /// map, and a campaign keeps it with the map's state.
     pub scoped: BTreeSet<String>,
+    /// The package's own pictures on this map.
+    pub pictures: Vec<MapPicture>,
+    /// The map's own look (`[look]`), when it has one.
+    pub look: Option<MapLook>,
 }
 
 impl Story {
-    /// No triggers and no dialogs: attaching it changes nothing.
+    /// No triggers, dialogs or pictures: attaching it changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.triggers.is_empty() && self.dialogs.is_empty()
+        self.triggers.is_empty() && self.dialogs.is_empty() && self.pictures.is_empty() && self.look.is_none()
     }
 
     /// The triggers that have a place on the map, in the package's order: where each waits (a
@@ -263,6 +326,7 @@ impl Story {
                     When::BuildingCaptured(b) => ("building_captured", Spot::Building(*b), None),
                     When::BuildingLost(b) => ("building_lost", Spot::Building(*b), None),
                     When::HeroMeetsArmy(a) => ("hero_meets_army", Spot::Army(*a), Some(*a)),
+                    When::BattleRound { .. } => return None,
                     When::ArmyArrives { army, at, building } => {
                         let spot = match (at, building) {
                             (Some((x, y)), _) => Spot::Place(Place::Cell(*x, *y)),
@@ -321,6 +385,13 @@ pub struct TriggerState {
     pub spawned: BTreeSet<ArmyId>,
     /// The story's end, once a `victory` or `defeat` action ran.
     pub ended: Option<Ending>,
+    /// The package file the map's music changed to (`music`), kept in saves; `None` until a `music`
+    /// action ran. Old saves lack it and load with `None` (the struct's serde default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<String>,
+    /// The hours of a `wait_hours` action not yet handed to the interface (`take_story_wait`). Never saved.
+    #[serde(skip)]
+    pub wait: Option<u32>,
     /// Goal arrivals queued until the AI's tick is over (see [`crate::rules::ai::goals`]); never saved.
     #[serde(skip)]
     pub arrivals: Vec<crate::rules::ai::goals::Arrival>,
@@ -343,6 +414,7 @@ impl TriggerState {
             && self.dialogs.is_empty()
             && self.spawned.is_empty()
             && self.ended.is_none()
+            && self.music.is_none()
     }
 }
 
@@ -392,6 +464,22 @@ mod tests {
         let loaded = save_and_load(&g);
         assert_eq!(loaded.triggers.vars.get("gold_bonus"), Some(&VarValue::Int(7)));
         assert_eq!(loaded.triggers, g.triggers);
+    }
+
+    #[test]
+    fn the_music_survives_a_save_and_an_old_save_loads_without_it() {
+        let mut g = Game::new(demo(), HeroClass::Knight);
+        g.triggers.music = Some("music/feast.ogg".into());
+        assert!(!g.triggers.is_empty(), "a changed music is recorded state");
+        let loaded = save_and_load(&g);
+        assert_eq!(loaded.triggers.music.as_deref(), Some("music/feast.ogg"));
+        assert_eq!(loaded.triggers, g.triggers);
+        // A save from before the field has no `music` key in its trigger state: it loads with none.
+        let mut v = serde_json::to_value(&g).unwrap();
+        v["triggers"].as_object_mut().unwrap().remove("music");
+        let old: Game = serde_json::from_value(v).unwrap();
+        assert_eq!(old.triggers.music, None);
+        assert!(old.triggers.is_empty());
     }
 
     #[test]

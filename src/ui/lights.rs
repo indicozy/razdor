@@ -105,12 +105,13 @@ pub fn glow_in_fog(seen: &[f32]) -> f32 {
     seen.iter().copied().fold(1.0, f32::min)
 }
 
-/// What a light belongs to: a building (by its location index, which casts no shadow of its own) or a
-/// figure's torch.
+/// What a light belongs to: a building (by its location index, which casts no shadow of its own), a
+/// figure's torch, or the package's picture on the map (`[[picture]]` `light`, while it shows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     Building(usize),
     Torch,
+    Picture,
 }
 
 /// One point light of a frame, in world units (cells).

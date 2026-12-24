@@ -958,7 +958,7 @@ pub fn frame(no_install: bool, mods: &[(String, razdor::hub::Text)], active: Opt
     draw_backdrop(true);
     let mut pick = None;
     // The holiday windows (the season's welcome, the letter) are modals over the menu: no button under them.
-    let asking = super::holiday_windows::up();
+    let asking = super::holiday_windows::up() || super::holiday_map::up();
     let hot = if input_blocked() || asking { None } else { hot_button(crate::ui::widgets::pointer().into(), BUTTONS.len()) };
     frame_probe::time(frame_probe::Stage::MenuButtons, || {
         for (i, (p, label)) in BUTTONS.iter().enumerate() {
@@ -1013,6 +1013,7 @@ pub fn frame(no_install: bool, mods: &[(String, razdor::hub::Text)], active: Opt
     }
     if asking {
         super::holiday_windows::frame();
+        super::holiday_map::frame();
         pick = None;
     }
     SIDE_TILES.with(|t| t.set(false));

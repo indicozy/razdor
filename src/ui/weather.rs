@@ -26,8 +26,43 @@ pub fn set_pref(on: bool) {
 }
 
 /// Whether the weather is drawn (the setting, or `RAZDOR_WEATHER=1`; the holiday look draws it while «Снегопад» is on).
+/// A map's `[look]` with a snow draws it too, over the settings.
 pub fn on() -> bool {
+    weather_wanted() || (LOOK.get().is_some() && look_snow_at(super::clock::now()).is_some())
+}
+
+/// `on` at real time `now` (pure): the settings or the holiday, or the look's snow at `now`. Reads no clock.
+pub fn on_at(now: f64) -> bool {
+    weather_wanted() || look_snow_at(now).is_some()
+}
+
+/// The settings and the holiday alone (pure of the look).
+fn weather_wanted() -> bool {
     pass_wanted(ON.load(Ordering::Relaxed), holiday::on(), holiday::snowfall())
+}
+
+local! {
+    /// The map's look (`set_look`): its snow (None: the look has none) and the real time it was set.
+    static LOOK: Cell<Option<(Option<f32>, f64)>> = const { Cell::new(None) };
+}
+
+/// Seconds without a look's frame after which the look counts as left.
+const LOOK_GAP: f64 = 1.0;
+
+/// Takes the map's `[look]` in (every frame it has one): its falling snow, None when it has none.
+pub fn set_look(snow: Option<f32>, now: f64) {
+    LOOK.set(Some((snow, now)));
+}
+
+/// Drops the map's look (the map has none, or it was left or another loaded).
+pub fn clear_look() {
+    LOOK.set(None);
+}
+
+/// The look's snow held at real time `now`: Some when the look was set a moment ago and has a snow.
+pub fn look_snow_at(now: f64) -> Option<f32> {
+    let (snow, at) = LOOK.get()?;
+    (now - at <= LOOK_GAP).then_some(snow).flatten()
 }
 
 /// Whether the weather pass is drawn (pure): the setting «Погода», or the holiday look for its snow. With «Снегопад»
@@ -426,22 +461,29 @@ local! {
 /// levels by the real time since the last frame (`now`, seconds). None when the weather is off or
 /// no weather is due. Forgets the shown levels when the weather is off, so it starts from none.
 pub fn frame_levels(schedule: &Schedule, t: f64, now: f64) -> Option<Levels> {
-    if !on() {
+    if !on_at(now) {
         SHOWN.set(None);
         return None;
     }
-    let target = Levels::at(schedule, t);
-    let target = if holiday::on() { holiday_levels(target) } else { target };
-    let target = without_snowfall(target, holiday::snowfall());
+    // The look's snow is held at its level over the settings: no other weather, and «Снегопад» does not take it out.
+    let target = match look_snow_at(now) {
+        Some(snow) => Levels { snow, ..Levels::default() },
+        None => {
+            let target = Levels::at(schedule, t);
+            let target = if holiday::on() { holiday_levels(target) } else { target };
+            without_snowfall(target, holiday::snowfall())
+        }
+    };
     let (shown, at) = SHOWN.get().unwrap_or((target, now));
     let shown = shown.eased_toward(target, (now - at).clamp(0.0, 1.0) as f32);
     SHOWN.set(Some((shown, now)));
     shown.any().then_some(shown)
 }
 
-/// Forgets the shown levels (a game loaded or started: the weather of the new map starts fresh).
+/// Forgets the shown levels and the look (a game loaded or started: the weather of the new map starts fresh).
 pub fn forget() {
     SHOWN.set(None);
+    LOOK.set(None);
 }
 
 /// `RAZDOR_WEATHER_DAY=<n>` (read once): the day that stands for every day, for the snapshots.
@@ -974,6 +1016,7 @@ mod tests {
 
     #[test]
     fn the_switch_is_off_until_it_is_set() {
+        let _switch = lock_switch();
         set_pref(false);
         assert!(!on());
         set_pref(true);
@@ -1123,6 +1166,7 @@ mod tests {
 
     #[test]
     fn a_frame_without_weather_draws_nothing() {
+        let _switch = lock_switch();
         set_pref(true);
         forget();
         // A fixed day with no weather at all: the frame draws nothing.
@@ -1273,6 +1317,7 @@ mod tests {
 
     #[test]
     fn the_look_turns_the_weather_on_and_snows_every_day() {
+        let _switch = lock_switch();
         holiday::set_pref(true, false);
         holiday::set_mod_running_for_tests(true);
         assert!(on());
@@ -1283,5 +1328,84 @@ mod tests {
         }
         holiday::set_pref(false, false);
         holiday::set_mod_running_for_tests(false);
+    }
+
+    /// The weather switch is process-wide: the tests that set or read it hold this lock.
+    static SWITCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Drops the look, the shown levels and the switches back to off (the globals are per thread, the switch is not).
+    /// Takes the lock: keep the guard for the test.
+    fn lock_switch() -> std::sync::MutexGuard<'static, ()> {
+        SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn reset_look() {
+        clear_look();
+        forget();
+        set_pref(false);
+        holiday::set_snowfall(true);
+    }
+
+    #[test]
+    fn the_look_snow_is_the_only_weather_with_the_switches_off() {
+        let _switch = lock_switch();
+        reset_look();
+        let now = 10.0;
+        for snowfall in [false, true] {
+            holiday::set_snowfall(snowfall);
+            forget();
+            set_look(Some(0.7), now);
+            let levels = frame_levels(&schedule(1), 0.5, now).expect("the look's snow shows");
+            assert_eq!(levels, Levels { snow: 0.7, ..Levels::default() }, "snowfall {snowfall}");
+        }
+        reset_look();
+    }
+
+    #[test]
+    fn a_look_without_snow_follows_the_settings() {
+        let _switch = lock_switch();
+        reset_look();
+        let now = 10.0;
+        set_look(None, now);
+        assert!(frame_levels(&schedule(1), 0.5, now).is_none(), "weather off: nothing");
+        set_pref(true);
+        let expected = Levels::at(&schedule(1), 0.5);
+        assert_eq!(frame_levels(&schedule(1), 0.5, now), expected.any().then_some(expected));
+        reset_look();
+    }
+
+    #[test]
+    fn the_look_snow_lasts_while_the_look_is_drawn() {
+        let _switch = lock_switch();
+        reset_look();
+        set_look(Some(0.4), 10.0);
+        assert_eq!(look_snow_at(10.0), Some(0.4));
+        assert_eq!(look_snow_at(10.0 + LOOK_GAP), Some(0.4), "a gap of LOOK_GAP still counts");
+        assert_eq!(look_snow_at(10.0 + LOOK_GAP + 0.01), None, "after the gap");
+        set_look(Some(0.4), 10.0);
+        clear_look();
+        assert_eq!(look_snow_at(10.0), None, "cleared");
+        set_look(Some(0.4), 10.0);
+        forget();
+        assert_eq!(look_snow_at(10.0), None, "forgotten");
+        set_look(None, 10.0);
+        assert_eq!(look_snow_at(10.0), None, "a look with no snow");
+        reset_look();
+    }
+
+    #[test]
+    fn the_look_leaves_the_weather_prefs_alone() {
+        let _switch = lock_switch();
+        reset_look();
+        let now = 10.0;
+        set_look(Some(0.5), now);
+        frame_levels(&schedule(1), 0.5, now);
+        assert!(!ON.load(Ordering::Relaxed), "the switch stays off");
+        assert!(holiday::snowfall(), "snowfall stays on");
+        clear_look();
+        forget();
+        assert!(!ON.load(Ordering::Relaxed), "the switch stays off after the look");
+        assert!(holiday::snowfall(), "snowfall stays on after the look");
+        reset_look();
     }
 }

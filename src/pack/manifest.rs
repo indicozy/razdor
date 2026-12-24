@@ -8,6 +8,10 @@ pub const FORMAT: u32 = 1;
 /// Base packages a package may name.
 pub const BASES: [&str; 2] = ["community-update", "evolution"];
 
+/// The licences a package may have: MIT, or `Razdor-only` when it holds art or music whose owners
+/// allow it for Razdor alone.
+pub const LICENSES: [&str; 2] = ["MIT", "Razdor-only"];
+
 /// The rulesets a package may name.
 pub const RULESETS: [&str; 1] = ["dt"];
 
@@ -30,6 +34,10 @@ pub struct Manifest {
     pub requires: Vec<String>,
     #[serde(default = "default_rules")]
     pub rules: String,
+    /// The oldest Razdor the package needs (`1` to `3` dotted numbers). A newer mark is refused by
+    /// [`super::open::open`] before the rest of the package is read.
+    #[serde(default)]
+    pub min_razdor: Option<String>,
     /// The source `.DTm` file the package was imported from (the importer writes it).
     #[serde(default)]
     pub imported_from: Option<String>,

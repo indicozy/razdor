@@ -16,7 +16,7 @@ Anything not listed here is not read yet. The code is `src/pack/`; the tool is `
   them reads without them).
 - Text files are UTF-8; configuration is TOML.
 - Top level: the files `package.toml`, `README.md`, `LICENSE`, and the folders `texts/`,
-  `units/`, `items/`, `maps/`, `dialogs/`, `triggers/`, `art/`, `scripts/`, `tests/`. Any other top-level
+  `units/`, `items/`, `maps/`, `dialogs/`, `triggers/`, `art/`, `music/`, `scripts/`, `tests/`. Any other top-level
   entry is a warning and is not read. Read in format 1: `texts/`, `units/`, `items/`, `maps/`,
   `triggers/` and `dialogs/` (the last two in the section below).
 - Game files are an error anywhere in a package: any file whose extension is `ini`, `dtm`,
@@ -40,22 +40,25 @@ Anything not listed here is not read yet. The code is `src/pack/`; the tool is `
 ## How a save finds its package
 
 A save of a package game names the package by its id, version, content hash, map and the path it was
-read from (`ScenarioRef::Pack`). The path is a hint. A load opens a package only from:
+read from (`ScenarioRef::Pack`). The path is text only: a save may come from another player, on a
+network share too, so a load never opens, stats or canonicalises the path a save names. A load looks
+only in these trusted folders, in this order:
 
-- the list `packages.json` in Razdor's data folder (`platform::app_dir()`, `pack::trust`): every
-  package the player opened with `razdor --pack` (or `RAZDOR_PACK`), with its canonical path, id,
-  version and hash, the newest first, at most 512 entries;
+- the folder the save's path equals as text, if it is one of the trusted folders below (tried first);
+- the packages this run opened: the package on screen, every package opened from the package list,
+  `--pack` or the studio (`start_package`), and the studio's last package (`settings.studio_package`);
 - the Hub's `packages/` folder (`<hub>/packages/`): its folders and `.rzpack` files. The Hub installs a
-  catalog package there (`<id>-<version>.rzpack`) or imports a file the player picks, and records it in the
-  trusted list too. A newer version is added beside the older ones: no installed version's file is removed
-  by an install or an import, so a save of an older version still finds its file. The same id and version
-  with other bytes is refused (raise the version instead).
+  catalog package there (`<id>-<version>.rzpack`) or imports a file the player picks. A newer version is
+  added beside the older ones: no installed version's file is removed by an install or an import, so a
+  save of an older version still finds its file. The same id and version with other bytes is refused
+  (raise the version instead).
 
 A candidate is opened and must match the save's id, version, hash and map (`Opened::same_package`;
-the path is not compared). The save's path is opened only when it canonicalises to a listed path of
-that same package. When no candidate matches, the load says that the package is missing and asks
-the player to open it first (`razdor --pack <path>`). A save made before the list existed needs one
-`razdor --pack` run of its package before it loads.
+the path is not compared). A save's own path that is not a trusted folder is never a candidate, so a
+valid copy of the package outside those folders does not load. When no candidate matches, the load says
+that the package is missing and asks the player to open it first (`razdor --pack <path>`), and the
+current game stays. Restart and the battle restart use only the package already open, never a path
+from a save.
 
 ## `package.toml`
 
@@ -65,11 +68,12 @@ Unknown fields are errors.
 |---|---|---|
 | `id` | yes | `[a-z0-9-]+` |
 | `version` | yes | `x.y.z`, numbers only |
+| `min_razdor` | no | 1 to 3 dotted numbers (`1.7.6`): the oldest Razdor that plays it; a newer mark is refused on open and on import, before the other fields are read |
 | `format` | yes | `1` |
 | `title` | yes | a text key |
 | `description` | no | a text key |
 | `author` | yes | text |
-| `license` | yes | `"MIT"` (any other value is an error) |
+| `license` | yes | `"MIT"`, or `"Razdor-only"`: it holds art or music whose owners allow it for Razdor alone, so it may not be reused elsewhere (any other value is an error) |
 | `base` | no | `"community-update"` (default) or `"evolution"`; another value is a warning |
 | `requires` | no | array of `"<package-id>@<version-req>"`, default `[]` |
 | `rules` | no | `"dt"` (default); any other value is an error: only the DT ruleset exists yet |
@@ -222,6 +226,8 @@ id = "ford"
 title = "ford.title"         # text keys (texts/<lang>.toml)
 text = "ford.text"
 speaker = "dt:swordsman"     # optional: its portrait
+# picture = "art/ford.png"     # optional, instead of the portrait: a PNG of the package, at most 640x480 (D004-D007)
+# scene = true                 # optional, needs `picture` (D008): the picture is shown large, the text under it (beside it on a phone held sideways)
 
 [[dialog.choice]]            # 0 to 5 choices; none means one «Далее» button
 id = "pay"
@@ -241,6 +247,7 @@ then = [ { give_gold = -20 } ]                      # optional actions
 | `hero_enters` | `at` | the hero steps onto a cell, or into an area |
 | `hero_enters_building` | `building` | the hero enters a building |
 | `army_defeated` | `army` | the player beats an army (battle end) |
+| `battle_round` | `army`, `round` (1 or more) | the battle against that army reaches the start of that round (its first round is 1). It fires once. If the battle would end earlier (either side beaten), it fires before the battle is settled, so a story can call it off (`call_off_battle`) and a quick win or loss cannot skip it. Raised in a battle only; the battle view stops there |
 | `army_arrives` | `army`, and `at` (a cell) or `building` (a building id), either or neither | an army with an `army_goal` reaches its cell (`go_to`, each `patrol` cell) or walks into its building (`go_to_building`); raised at the end of the AI's tick, at the arrival's minute |
 | `hero_meets_army` | `army` | the hero steps onto that army, or it greets him: its triggers run before any battle (below) |
 | `building_captured` | `building` | the hero takes a building (walking in, or its garrison beaten) |
@@ -255,7 +262,9 @@ greets him. If a trigger for that army fires (its `if` holds and its `chance` pa
 the army forgets him for now, and its dialog (if any) opens. A trigger that fires with no dialog (only its
 actions) counts too. If none fires, the battle is as before. To fight after the greeting, a choice takes
 `start_battle = "<army>", rules = "dt"`. A `once` trigger greets the first meeting only: the later meetings
-fight, so a greeting that should last is `once = false`. The package's armies are the trigger's map's (or a
+fight, so a greeting that should last is `once = false`. While such a trigger can still run, the hero's path
+goes round the army, unless the player clicks the army itself (the original's rule for an army with a meeting
+event), so a friend in the way does not stop him at every step. The package's armies are the trigger's map's (or a
 spawned one), checked by `razdor-pack check`.
 
 ### Conditions (`if`): all must hold, checked in order
@@ -284,6 +293,8 @@ spawned one), checked by `razdor-pack check`.
 | `give_gold` | | the hero's gold (negative takes; never below 0) |
 | `give_item` | `to` (`pack` default, `player`, an army id: its loot, `named:<id>`: a free worn slot, else the pack), or `garrison` (a building id: its troops, else its pack) | an item |
 | `give_unit` | `named` (optional character id) | a unit joins the hero's army (a full army drops its weakest unit, as DT) |
+| `arrange_army` | `= "player"` | the hero's living squad is lined up as the game's auto-arrange puts an army: warriors in front, shooters and mages behind (the same cells a map load gives the squad). A fallen unit keeps its place, moved to a free cell only where a living unit now stands |
+| `music` | `= "music/<name>.ogg"` (a path in the package) | the map's looped music changes to this Ogg file from here on, and stays so in saves (a loaded save keeps the music its game last changed to). The path is checked as the map's music (M003, M004) |
 | `give_xp` | `to` (`player` default, an army id, `named:<id>`), or `garrison` (a building id) | experience |
 | `spawn_army` | `at = [x, y]`, `faction`, `model` (0 to 12, default 5), `troops` (list of units) | a new AI army on the map, steered like a scenario army (its goal comes from `army_goal`), with its id (its name); an id in use spawns nothing |
 | `remove_army` | | the army leaves the map (it can come back by an event, as DT's) |
@@ -307,6 +318,9 @@ spawned one), checked by `razdor-pack check`.
 | `quest` | `= "<quest-id>"`, `title = "<text key>"`, `text = "<text key>"` | an active diary entry («Активные»): added, or its texts updated when the id is already active (its date stays, no duplicate); the texts are shown in the game's language (`story_text`) |
 | `complete_quest` | `= "<quest-id>"` | that quest's entry moves to «Выполненные», dated now; a quest not active (or unknown) does nothing |
 | `restore_army` | `= "player"` | the hero's squad is healed to full and its fallen members stand up again, for nothing (a night's rest at the hub's healers, the town's raise without its price; a carried army has no dead at a hand-over, so at a chapter's start the heal is what it does there) |
+| `call_off_battle` | `= true` | the running battle ends with no winner: the squad, the armies and a fought garrison are put back as the battle began (as «Отступить» does), with no dead, experience, loot or chronicle entry; the army forgets the hero for 120 minutes. It does not need the retreat to be allowed. Actions after it act on the restored armies. Outside a battle it does nothing |
+| `wait_hours` | hours, 1 to 24 | the player's own wait of that many hours starts once the map shows with no window open, so that armies with a goal move by themselves. A window or an event ends it as any wait, and the player may stop it. A later one replaces an earlier one that has not begun; none begins after the story's end |
+| `reveal` | cell `[x, y]`; `radius`, 1 to 24 | the cells within that radius come out of the dark, as after an event of the original that shows a place: once the open windows are closed, the camera flies there and the place opens. Several are shown one after another |
 | `start_battle` | the army is the value, `rules = "dt"` or `"lua:<script>"` | the army meets the hero now, in that battle (a field battle for a script; «Field battles») |
 
 Units and items are `dt:<alias>` or the package's own ids; spells are `dt:spell/<alias>`. A
@@ -363,7 +377,11 @@ Warnings about what the rules do not say (the story still plays): a `hero_meets_
 `once = false` to greet every meeting; a variable that a `game_start` trigger sets from a condition
 and only later triggers read (it keeps its value from the start); a greeting army that stands on or
 next to a building, when no action of its greetings (the triggers and the dialogs they open) moves it
-(`army_goal`, `remove_army`, `start_battle` or `teleport_army` of that army): it may block the way.
+(`army_goal`, `remove_army`, `start_battle` or `teleport_army` of that army): it may block the way; and an
+action that changes the armies, the squad or a garrison (`spawn_army`, `teleport_army`, `set_faction`,
+`set_relation`, `add_units`, `cast_on_army`, `remove_spells`, `give_unit`, `give_xp`, `remove_unit`, `restore_army`, `arrange_army`,
+`remove_army`, `army_goal`, `army_speed`, `army_figure`, `start_battle`) before a `call_off_battle` in the same list
+(`T006`): the call-off puts those back, so the action is undone.
 
 **The diary.** A `quest` and a `complete_quest` are the package's journal entries (`rules::journal`,
 `Entry::story`). Every dialog that is shown is also recorded in «Сообщения», with its title and text,
@@ -391,9 +409,9 @@ from 200 up, in order of first mention. The story's `army_names` and `building_n
 the trace.
 
 **Saves.** A package game saves like the others: its save names the package (`ScenarioRef::Pack`:
-id, version, content hash, the path it was read from, and the map's id). The hash is FNV-1a over
-the package's files (`pack::open::package_hash`). A load reads the package from that path again
-(`ui/pack_play.rs` `ensure_pack`), checks the hash and the map, attaches the story and keeps the
+id, version, content hash, the path it was read from as text, and the map's id). The hash is FNV-1a over
+the package's files (`pack::open::package_hash`). A load finds the package among the trusted folders
+(«How a save finds its package»; `ui/mod.rs` `saved_package`), checks the hash and the map, attaches the story and keeps the
 saved state (variables, fired triggers, the dread's generator, spawned armies). A package that is
 gone or changed refuses the load with «the package {id} {version} … is missing or has changed: open
 it again from its file», and nothing panics. A save of a map of the install is unchanged, and an
@@ -421,6 +439,7 @@ title = "first_light.title"          # text key: the map's name in the list
 description = "first_light.description"   # text key, optional
 start_date = "1300-04-01"           # YYYY-MM-DD on the game's clock (30-day months, 12-month years)
 relations = [[3, 3, 0, -3], [3, 3, 0, -3], [0, 0, 3, -3], [-3, -3, -3, 3]]   # player, ally, neighbour, enemy; −3..3
+music = "music/theme.ogg"          # optional: an Ogg file under music/, at most 10 minutes, looped on this map (M003, M004)
 
 [terrain_palette]                   # optional: the colours that differ from the default palette
 grass_plain = "#60a040"
@@ -432,7 +451,7 @@ gold = 300
 mana = 20
 troops = [{ unit = "dawn_knight", level = 1, count = 3 }]   # up to six slots
 
-[[object]]                          # hills, mountains, stones, trees, dead_trees, thicket
+[[object]]                          # hills, mountains, dark_mountains, stones, trees, dead_trees, thicket
 kind = "trees"
 cell = [33, 28]
 
@@ -443,6 +462,7 @@ name = "town.dawnwatch.name"        # text keys
 description = "town.dawnwatch.description"   # optional
 cell = [10, 24]                     # the bottom-right cell of the footprint
 size = [9, 9]                       # optional: width and height in cells, 1 to 9 (Footprints below)
+picture = [1, 2]                   # optional: the picture as [type, variant] (see Building pictures), a look only: the kind keeps its rules
 faction = "player"                  # player, ally, neighbour, enemy
 income = 40                         # gold a day: an owned castle or fort pays its stock at each noon (towns pay nothing)
 gold_max = 160                      # optional: the most the stock holds; four days' income when left out
@@ -477,6 +497,12 @@ id = "gate"                         # optional: a campaign's travel enters the m
 cell = [25, 20]
 radius = 3                          # 0 to 24
 active = true                       # lit from the start
+
+[[picture]]                         # the package's own picture standing on the map: only a look
+picture = "art/old_oak.png"         # a PNG of the package, at most 256x256 (M005); its bottom middle stands on the cell
+cell = [30, 22]                     # who can walk there is still the terrain's and the objects' matter
+if_true = "oak_awake"               # optional: shown only while this true/false variable is true (M006)
+# if_false = "oak_awake"            # optional: shown only while it is false
 
 [victory]                           # required: see the kinds below
 kind = "defeat_all"
@@ -550,8 +576,9 @@ from 200 in `items/` order (`src/pack/compile.rs`). The base game's units end at
 **Building types:** palace, town, village, castle, fort, tavern, market, church, smithy, shipyard,
 altar, dungeon_entrance, ruins, stone_bridge, wooden_bridge, obelisk. Each has a default footprint
 (see Footprints); `size` in a `[[building]]` overrides it.
-**Object kinds:** hills (class 1, sprite 10), mountains (5, 10), stones (8, 10), trees (9, 0),
-dead_trees (10, 108), thicket (11, 0, impassable); `sprite` overrides the sprite. An object whose
+**Building pictures:** `picture` = `[type, variant]`, the variants counted from 0. Types 1 to 14 have 4, 8, 6, 9, 1, 3, 6, 7, 6, 5, 1, 9, 10, 10 variants; a pair that does not exist is a check error.
+**Object kinds:** hills (class 1, sprite 10), mountains (5, 10), dark_mountains (6, 10, impassable),
+stones (8, 10), trees (9, 0), dead_trees (10, 108), thicket (11, 0, impassable); `sprite` overrides the sprite. An object whose
 class no object kind carries is kept **raw**: no `kind`, a `cell`, a `sprite` (the raw class has no
 default), and `[object.ext.dtm]` with exactly one key, `class` (0 to 255) — the original's class byte.
 
@@ -560,6 +587,28 @@ default), and `[object.ext.dtm]` with exactly one key, `class` (0 to 255) — th
 buildings (their names and garrisons), armies (named leaders become named characters), points, and
 the one victory event. A compiled scenario survives `to_payload` and `parse_payload` unchanged. The
 game's own limits apply: 32 named characters, 255 armies, 6 troop slots per list.
+
+### Look and picture light (Razdor package features)
+
+These two are read by Razdor only; other tools may ignore them. They change how the map looks and
+never change its rules.
+
+    [look]                      # optional: the map's own light and snow
+    hour = 18                   # 0 to 24: the hour the light is held at
+    snow = 0.5                  # 0 to 1: the falling snow
+    [[look.at]]                 # optional entries, in order: per field, the last one that holds wins
+    if_true = "lit"             # optional: holds while this true/false variable is true (M008)
+    # if_false = "lit"          # optional: holds while it is false
+    hour = 6                    # optional: the hour while the entry holds
+    snow = 1                    # optional: the snow while the entry holds
+
+A field left out follows the player's settings: the hour of a look wins over the player's light,
+its snow over the player's weather. An entry with no flags always holds. The values out of range
+are M007.
+
+A `[[picture]]` can give a `light` (a number of cells, 0 to 8; M007; 0 is none). While the picture
+shows, it lights a warm pool of that many cells around it at night. A picture hidden by its
+`if_true` or `if_false` gives no light.
 
 ## Campaigns: `campaign.toml`
 
@@ -767,7 +816,7 @@ days`), and the run's threads leave two cores free. `run_test` in the studio end
   new game on the package's map, after the install's map list. The package is checked and compiled
   on the install; the game opens on the hero window, and the package's story starts with it. A
   package game saves: its save names the package (see «Running a story» and «How a save finds its
-  package»), and a load finds it again among the packages the player opened.
+  package»), and a load finds it again among the trusted folders (never by opening the saved path).
 
 Off-screen: `RAZDOR_PACK=<path> RAZDOR_SCENE=map:<map-id>` renders the package's map (the
 `offscreen-snapshot` skill).

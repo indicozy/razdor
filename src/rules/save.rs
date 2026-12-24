@@ -89,8 +89,8 @@ pub enum ScenarioRef {
     /// A map of the install: its file name without the extension and a hash of its bytes.
     Map { file: String, hash: u64 },
     /// A map of a content package (`razdor --pack`, `pack::open`): the package's id and version,
-    /// its content hash, the path it was read from (a hint: a load finds the package among the
-    /// packages the player opened, by the hash, see `pack::trust`) and the map's id. The story is
+    /// its content hash, the path it was read from (text only: a load never opens it; it finds the
+    /// package among the trusted folders by the hash, see `ui/mod.rs` `package_candidates`) and the map's id. The story is
     /// attached again from the package.
     Pack { id: String, version: String, hash: u64, path: String, map: String },
 }
@@ -1411,15 +1411,17 @@ pub fn restore(meta: &SaveMeta, mut game: Game, demo: Arc<Content>, install: Opt
             let install = install.ok_or(SaveError::NoInstall)?;
             let opened = install.pack.filter(|p| p.same_package(&meta.scenario)).ok_or_else(|| SaveError::PackageMissing(format!("{id} {version}")))?;
             let scenario = &opened.scenario;
-            let lacking = map_refs::unknown(scenario, &install.content);
+            // The package's own units and items are not the install's: the game is played with both.
+            let content = Arc::new(install.content.with_package(opened.units.clone(), opened.items.clone()));
+            let lacking = map_refs::unknown(scenario, &content);
             if !lacking.is_empty() {
                 return Err(SaveError::Lacking { name: meta.name.clone(), unknown: lacking, played_mod: meta.played_mod.clone() });
             }
-            let world = World::from_scenario(scenario, &install.content);
+            let world = World::from_scenario(scenario, &content);
             let (w, h) = (scenario.header.width as i32, scenario.header.height as i32);
             let plants = rng::plant_layer(w, h, scenario.objects.iter().map(|o| (o.x as i32, o.y as i32, o.class, o.sprite)));
             story = Some(opened.story.clone());
-            (install.content.clone(), world, Some(EventEngine::new(scenario)), plants, scenario.armies.len())
+            (content, world, Some(EventEngine::new(scenario)), plants, scenario.armies.len())
         }
     };
     // Razdor's crash guard (not the original's): the save's own state names units or items the
@@ -2833,8 +2835,10 @@ pub(crate) mod tests {
 
         let meta = meta_of(&g, SaveKind::Manual, "mid story").unwrap();
         assert_eq!(meta.scenario, opened.origin(), "the save names the package and its map");
+        let (title, words) = opened.victory_words().expect("the map has a victory message");
+        assert!(!title.is_empty() && !title.contains("#VICTORY") && !words.is_empty(), "{title}: {words}");
         let bytes = encode(&meta, &g).unwrap();
-        let install = Install { dir: Path::new("."), content: content.clone(), pack: Some(&opened) };
+        let install = Install { dir: Path::new("."), content: demo.clone(), pack: Some(&opened) };
         let (m, back) = decode(&bytes).unwrap();
         let mut loaded = restore(&m, back, demo.clone(), Some(&install)).unwrap();
         assert!(loaded.story().is_some(), "the story is attached again");
@@ -2843,6 +2847,37 @@ pub(crate) mod tests {
         let ended = loaded.story_events(When::ArmyDefeated(200));
         assert!(ended.is_empty());
         assert_eq!(loaded.story_end(), Some(Ending::Victory), "the loaded story goes on");
+    }
+
+    /// Razdor's package feature: a package story saved mid-way and loaded with its package reaches
+    /// its `victory`; the loaded game keeps the ending, and a save made after it keeps it too.
+    #[test]
+    fn a_package_story_saved_mid_way_reaches_its_victory_after_the_load() {
+        use crate::pack::open::test_support::{opened, story_package};
+        use crate::rules::triggers::{Ending, When};
+        let opened = opened(&story_package());
+        let demo = demo();
+        let content = Arc::new(demo.with_package(opened.units.clone(), opened.items.clone()));
+        let mut g = Game::from_scenario(content.clone(), &opened.scenario, HeroClass::Knight);
+        opened.start(&mut g);
+        g.drain_events();
+        g.answer_story_dialog("intro", Some("take"));
+        let mut out = Vec::new();
+        g.pass_time(14.0 * 24.0 * 60.0, &mut out);
+        assert_eq!(g.story_end(), None, "no ending before the army is beaten");
+        let meta = meta_of(&g, SaveKind::Manual, "mid story").unwrap();
+        let bytes = encode(&meta, &g).unwrap();
+        let install = Install { dir: Path::new("."), content: demo.clone(), pack: Some(&opened) };
+        let (m, back) = decode(&bytes).unwrap();
+        let mut loaded = restore(&m, back, demo.clone(), Some(&install)).unwrap();
+        assert_eq!(loaded.story_end(), None, "the loaded game is still on its story");
+        loaded.story_events(When::ArmyDefeated(200));
+        assert_eq!(loaded.story_end(), Some(Ending::Victory), "the host is beaten: victory");
+        let meta = meta_of(&loaded, SaveKind::Manual, "the end").unwrap();
+        let bytes = encode(&meta, &loaded).unwrap();
+        let (m, back) = decode(&bytes).unwrap();
+        let again = restore(&m, back, demo, Some(&install)).unwrap();
+        assert_eq!(again.story_end(), Some(Ending::Victory), "a save after the ending keeps it");
     }
 
     /// A package game whose package is not open (or changed) does not load: the error names the

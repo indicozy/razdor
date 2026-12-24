@@ -39,7 +39,7 @@ pub fn frame() {
 }
 
 /// The window's size and unit: a phone's dp (the screen's fraction capped at 440 dp), else the desktop's scale.
-fn sizes() -> (f32, f32, f32, f32) {
+pub(super) fn sizes() -> (f32, f32, f32, f32) {
     let phone = super::display::dp_px();
     let unit = phone.unwrap_or_else(chrome::k);
     let (sw, sh) = (screen_width(), screen_height());
@@ -50,19 +50,20 @@ fn sizes() -> (f32, f32, f32, f32) {
 fn greeting_window() {
     let (w, sw, sh, unit) = sizes();
     let body = tr("Happy holidays! We've dressed up the world of Razdor: snow, garlands, Santa hats and a sleigh in the sky. The Christmas mod is already on. You can turn it off any time in Maps and mods and in the settings. Warmth to you and glorious victories!");
-    let (title_h, pad, size) = (46.0 * unit, 22.0 * unit, 16.0 * unit);
+    // `chrome::window` gives back the area under the title strip (26 px of the desktop's scale, on a phone too).
+    let (strip, top, pad, size) = (26.0 * chrome::k(), 16.0 * unit, 22.0 * unit, 16.0 * unit);
     let inner = w - 2.0 * pad;
     let lines = wrap(body, inner, size);
     let btn_h = 44.0 * unit;
-    let h = title_h + lines.len() as f32 * size * 1.35 + 30.0 * unit + btn_h + pad + 16.0 * unit;
+    let h = strip + top + lines.len() as f32 * size * 1.35 + 24.0 * unit + btn_h + pad;
     let r = Rect::new((sw - w) / 2.0, ((sh - h) / 2.0).max(0.0), w, h);
     let (r, closed) = chrome::window(r, tr("Holiday look"), Skin::Marble, true);
-    let mut y = r.y + title_h;
+    let mut y = r.y + top;
     for line in &lines {
         y += size * 1.35;
         chrome::shadow_text(line, r.x + pad, y, size, chrome::CREAM);
     }
-    let by = r.y + h - pad - btn_h;
+    let by = r.bottom() - pad - btn_h;
     if button_sounding(r.x + pad, by, inner, btn_h, tr("OK"), true, Cue::MenuPress) || key(KeyCode::Escape) || key(KeyCode::Enter) || closed {
         cue(Cue::MenuPress);
         GREETING.set(false);

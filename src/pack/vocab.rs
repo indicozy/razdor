@@ -334,6 +334,15 @@ pub const VOCAB: &[Entry] = &[
         about: "The hero steps onto that army or it greets him: its triggers run before any battle, and one that fires means no battle.",
         example: r#"{ event = "hero_meets_army", army = "patrol" }"#,
     },
+    Entry {
+        section: Section::Event,
+        name: "battle_round",
+        value: None,
+        keys: &[req("army", Ty::Id("army")), req("round", Ty::Int)],
+        aliases: &[],
+        about: "The battle against that army reaches the start of that round, or ends before it: the moment is raised then, before the battle is settled.",
+        example: r#"{ event = "battle_round", army = "patrol", round = 3 }"#,
+    },
     // Conditions (`if`).
     Entry {
         section: Section::Condition,
@@ -712,6 +721,51 @@ pub const VOCAB: &[Entry] = &[
         about: "The hero's squad is healed to full and its fallen stand up again, for nothing.",
         example: r#"{ restore_army = "player" }"#,
     },
+    Entry {
+        section: Section::Action,
+        name: "arrange_army",
+        value: Some(Ty::Choice(&["player"])),
+        keys: &[],
+        aliases: &["line_up_army", "set_formation", "arrange_squad"],
+        about: "The hero's living squad is lined up as the game's auto-arrange puts an army: warriors in front, shooters and mages behind. The fallen keep their places.",
+        example: r#"{ arrange_army = "player" }"#,
+    },
+    Entry {
+        section: Section::Action,
+        name: "music",
+        value: Some(Ty::Text),
+        keys: &[],
+        aliases: &["play_music", "set_music", "change_music"],
+        about: "The map's looped music changes to this package file from here on, and stays so in saves.",
+        example: r#"{ music = "music/feast.ogg" }"#,
+    },
+    Entry {
+        section: Section::Action,
+        name: "call_off_battle",
+        value: Some(Ty::Bool),
+        keys: &[],
+        aliases: &["cancel_battle", "end_battle_no_winner"],
+        about: "The running battle ends with no winner: the squad and the armies are put back as the battle began, with no dead, experience or loot. Outside a battle it does nothing.",
+        example: r#"{ call_off_battle = true }"#,
+    },
+    Entry {
+        section: Section::Action,
+        name: "wait_hours",
+        value: Some(Ty::Int),
+        keys: &[],
+        aliases: &[],
+        about: "The player's wait of 1 to 24 hours starts once the world map shows with no window open: map time runs, so armies move. A later one replaces an earlier one; the story's end clears it.",
+        example: r#"{ wait_hours = 2 }"#,
+    },
+    Entry {
+        section: Section::Action,
+        name: "reveal",
+        value: Some(Ty::Cell),
+        keys: &[req("radius", Ty::Range(1, 24))],
+        aliases: &[],
+        about: "The cells within that radius of the cell come out of the dark.",
+        example: r#"{ reveal = [10, 5], radius = 10 }"#,
+    },
 ];
 
 /// The entries of one section, in the table's order.
@@ -937,6 +991,8 @@ pub fn json_schema(file: SchemaFile) -> Value {
                         "title": { "type": "string", "description": "A text key." },
                         "text": { "type": "string", "description": "A text key." },
                         "speaker": { "type": "string", "description": "A unit: dt:<alias>, whose portrait shows." },
+                        "picture": { "type": "string", "description": "A PNG in the package, at most 640 by 480, shown in place of the speaker's portrait: pictures/<name>.png." },
+                        "scene": { "type": "boolean", "description": "true: the window is a scene, shown as its picture in full; it needs a picture." },
                         "choice": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/choice" } }
                     },
                     "required": ["id", "title", "text"],

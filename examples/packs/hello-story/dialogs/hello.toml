@@ -1,0 +1,16 @@
+# The package's one dialog: a question with two choices, beside a picture of the package (`art/test.png`).
+# Its texts are the text keys of texts/<lang>.toml (`hello_q.*`). The window shows the question only; Yes is
+# the first choice, No the second.
+[[dialog]]
+id = "hello_q"
+title = "hello_q.title"
+text = "hello_q.text"
+picture = "art/test.png"
+
+[[dialog.choice]]
+id = "yes"
+text = "hello_q.yes"
+
+[[dialog.choice]]
+id = "no"
+text = "hello_q.no"

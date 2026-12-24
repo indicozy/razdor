@@ -361,6 +361,44 @@ pub fn shadow_mode() -> ShadowMode {
     ENV_SHADOWS.with(|e| *e).unwrap_or(PREFS.get().shadows)
 }
 
+/// Seconds without a look's frame after which the look counts as left (the map was left or another loaded).
+const LOOK_GAP: f64 = 1.0;
+
+local! {
+    /// The look's shown hour, eased toward its target (None until the look's first frame).
+    static LOOK_SHOWN: Cell<Option<f32>> = Cell::new(None);
+    /// The real time of the last frame that had the look (`-inf` when none).
+    static LOOK_AT: Cell<f64> = Cell::new(f64::NEG_INFINITY);
+}
+
+/// A map's `[look]` holds its own hour: the look's light is drawn while the map is shown and the look
+/// has an hour, whatever «Освещение» and «Ровная яркость» say.
+/// The light of a map with a `[look]` hour (`hour`, the look's, `real_secs` the wall clock, `dt` the frame's
+/// length): eased from the last look's hour like the game clock, and not held to «Ровная яркость». The
+/// settings are not changed. `RAZDOR_LIGHT_HOUR` still wins. A look not drawn for `LOOK_GAP` starts again.
+pub fn frame_light_look(hour: f32, real_secs: f64, dt: f32) -> Light {
+    if real_secs - LOOK_AT.get() > LOOK_GAP {
+        LOOK_SHOWN.set(None);
+    }
+    LOOK_AT.set(real_secs);
+    let target = ENV_HOUR.with(|h| *h).unwrap_or(hour).rem_euclid(24.0);
+    let shown = LOOK_SHOWN.get().map_or(target, |h| ease_hour(h, target, dt));
+    LOOK_SHOWN.set(Some(shown));
+    LAST_HOUR.set(Some(shown));
+    light_at(shown)
+}
+
+/// Whether the map's look holds the light this frame (`frame_light_look` ran a moment ago).
+pub fn look_active() -> bool {
+    crate::ui::clock::now() - LOOK_AT.get() <= LOOK_GAP
+}
+
+/// Drops the look's light: the next frame starts from the settings (and a look starts at its value at once).
+pub fn forget_look() {
+    LOOK_SHOWN.set(None);
+    LOOK_AT.set(f64::NEG_INFINITY);
+}
+
 /// The light of this frame, or None when it is off (the frame is then drawn as before).
 /// `game_hour` is the game's hour of day, `real_secs` the wall clock, `dt` the frame's length.
 pub fn frame_light(game_hour: f32, real_secs: f64, dt: f32) -> Option<Light> {
@@ -832,5 +870,89 @@ mod tests {
         }
         set_steady(false);
         set_prefs(LightMode::Off, 24, 18, ShadowMode::Painted, crate::ui::lights::Quality::High);
+    }
+
+    /// Drops the look and the light prefs back to off (the globals are per thread).
+    fn reset_look() {
+        forget_look();
+        set_prefs(LightMode::Off, 24, 18, ShadowMode::Painted, crate::ui::lights::Quality::High);
+    }
+
+    #[test]
+    fn the_look_starts_at_its_hour_at_once() {
+        reset_look();
+        // the look is drawn although the prefs say off
+        assert_eq!(frame_light_look(10.0, 0.0, 0.016), light_at(10.0));
+        assert_eq!(shown_hour(), Some(10.0));
+        reset_look();
+    }
+
+    #[test]
+    fn the_look_eases_to_a_new_hour_over_frames() {
+        reset_look();
+        frame_light_look(10.0, 0.0, 0.016);
+        frame_light_look(14.0, 0.05, 0.05);
+        let first = shown_hour().expect("the look is shown");
+        assert!(first > 10.0 && first < 14.0, "eased to {first}");
+        let mut t = 0.05;
+        for _ in 0..200 {
+            t += 0.05;
+            frame_light_look(14.0, t, 0.05);
+        }
+        assert_eq!(shown_hour(), Some(14.0), "settled on the new hour");
+        reset_look();
+    }
+
+    #[test]
+    fn the_look_starts_again_after_a_gap() {
+        reset_look();
+        frame_light_look(10.0, 0.0, 0.016);
+        // exactly LOOK_GAP later the look still counts: it eases on
+        frame_light_look(14.0, LOOK_GAP, 0.05);
+        assert!(shown_hour().expect("shown") < 14.0, "no gap yet");
+        // a gap over LOOK_GAP: the new hour at once
+        assert_eq!(frame_light_look(18.0, 2.0 * LOOK_GAP + 0.5, 0.05), light_at(18.0));
+        assert_eq!(shown_hour(), Some(18.0));
+        reset_look();
+    }
+
+    #[test]
+    fn forget_look_starts_the_look_fresh() {
+        reset_look();
+        frame_light_look(10.0, 0.0, 0.016);
+        frame_light_look(14.0, 0.05, 0.05);
+        forget_look();
+        frame_light_look(18.0, 0.1, 0.05);
+        assert_eq!(shown_hour(), Some(18.0));
+        reset_look();
+    }
+
+    #[test]
+    fn the_look_leaves_the_light_prefs_alone() {
+        reset_look();
+        for mode in [LightMode::Off, LightMode::Fixed] {
+            set_prefs(mode, 24, 1, ShadowMode::Sun, crate::ui::lights::Quality::High);
+            set_steady(true);
+            let before = PREFS.get();
+            let steady_before = steady();
+            frame_light_look(12.0, 0.0, 0.016);
+            frame_light_look(6.0, 0.05, 0.05);
+            forget_look();
+            assert_eq!(PREFS.get(), before, "{mode:?}: prefs");
+            assert_eq!(steady(), steady_before, "{mode:?}: steady");
+        }
+        set_steady(false);
+        reset_look();
+    }
+
+    #[test]
+    fn after_forget_look_the_light_is_what_the_prefs_say() {
+        reset_look();
+        frame_light_look(10.0, 0.0, 0.016);
+        forget_look();
+        assert!(frame_light(12.0, 0.0, 0.016).is_none(), "prefs off: no light");
+        set_prefs(LightMode::Fixed, 24, 1, ShadowMode::Painted, crate::ui::lights::Quality::High);
+        assert_eq!(frame_light(12.0, 0.0, 0.016), Some(light_at(1.0)));
+        reset_look();
     }
 }

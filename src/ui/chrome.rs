@@ -2311,6 +2311,10 @@ fn window_styled(r: Rect, title: &str, skin: Skin, closable: bool, ornate: bool,
     // The frame round the window and the line under its title (0x48d3f8): the line stays where the
     // desktop's is, under the strip's 26 px (or its text-size growth).
     window_frames_grown(r, opx(), tb - (26.0 * k).round());
+    // The holiday look's snow and lights on a marble window; the callers draw their content over them.
+    if skin == Skin::Marble && super::holiday::on() {
+        super::holiday_frame::draw(r, r.y + tb);
+    }
     // Each caller draws the frames for its own content and footer.
     (Rect::new(r.x + 2.0 * k, r.y + tb + 1.0, r.w - 4.0 * k, r.h - tb - 3.0 * k), closed)
 }

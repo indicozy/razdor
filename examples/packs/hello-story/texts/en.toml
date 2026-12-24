@@ -30,3 +30,9 @@ name = "Forest bandits"
 
 [leader.raider_chief]
 name = "Vorn the Red"
+
+[hello_q]
+title = "A question at dawn"
+text = "The ford is quiet. Will you cross it before the raiders wake?"
+yes = "Cross the ford"
+no = "Wait for the sun"

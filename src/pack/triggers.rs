@@ -18,7 +18,7 @@ use super::load::{Located, Package};
 use super::refs::{valid_id, DtKind, Ref};
 
 /// The events a trigger can wait for (`when`).
-pub const EVENTS: [&str; 14] = [
+pub const EVENTS: [&str; 15] = [
     "game_start",
     "day_start",
     "week_start",
@@ -33,11 +33,12 @@ pub const EVENTS: [&str; 14] = [
     "var_changed",
     "army_arrives",
     "hero_meets_army",
+    "battle_round",
 ];
 /// The conditions (`if`). Each is a table with one of these keys (its kind).
 pub const CONDITIONS: [&str; 10] = ["var", "random", "hero_at", "army_at", "has_named_unit", "has_item", "gold", "army_alive", "building_owner", "has_spell"];
 /// The actions (`then`), each a table with one of these keys.
-pub const ACTIONS: [&str; 31] = [
+pub const ACTIONS: [&str; 36] = [
     "set",
     "add",
     "random_var",
@@ -69,13 +70,18 @@ pub const ACTIONS: [&str; 31] = [
     "quest",
     "complete_quest",
     "restore_army",
+    "arrange_army",
+    "music",
+    "call_off_battle",
+    "wait_hours",
+    "reveal",
 ];
 /// The keys that are arguments, not kinds. A kind key is one of the lists above; a key here
 /// never is. Each argument of the vocabulary (`vocab::VOCAB`) is here (a test checks it).
-pub const ARGUMENTS: [&str; 37] = [
+pub const ARGUMENTS: [&str; 39] = [
     "value", "op", "at", "faction", "to", "of", "in", "unit", "named", "class", "spell", "all", "building", "army", "item", "min", "max", "minutes",
     "permanent", "towards", "troops", "model", "choice", "event", "garrison", "percent", "go_to", "go_to_building", "follow", "patrol", "attack", "clear", "next",
-    "var", "title", "text", "rules",
+    "var", "title", "text", "rules", "round", "radius",
 ];
 
 /// A problem with one table: what is wrong, and what to do about it.
@@ -361,6 +367,9 @@ pub enum Event {
     /// that fires (its `if` holds) means no battle, and the army forgets him for now (the original's meeting
     /// events, `Game::meet_as`). No trigger fires: the battle is as before (a hostile army, or a step onto any).
     HeroMeetsArmy(String),
+    /// The battle against an army reaches the start of a round (`round`, 1 or more): the moment is raised
+    /// once the battle reaches it, or when the battle ends before it (Razdor package feature).
+    BattleRound { army: String, round: u32 },
 }
 
 /// A cell or an area of the map: `[x, y]` or `[x, y, w, h]`.
@@ -486,6 +495,22 @@ pub enum Action {
     /// for nothing (a night's rest at the hub's healers; the raise of a town's service without its price; a
     /// carried army has no dead at a hand-over, so at a chapter's start the heal is what it does there).
     RestoreArmy,
+    /// `arrange_army = "player"`: the hero's living squad is lined up as the original's auto-arrange puts an army
+    /// (warriors in front, shooters and mages behind); the fallen keep their cells, moved off a living unit's cell.
+    ArrangeArmy,
+    /// `music = "music/<name>.ogg"`: the map's looped music changes to this package file from here on,
+    /// kept in saves (Razdor's own package feature). The path is checked as the map's music (M003, M004).
+    Music(String),
+    /// `call_off_battle = true`: the running battle ends with no winner, and the armies are put back as they
+    /// were when it began (outside a battle it does nothing). Actions on an army before it in the same list
+    /// are undone by it: `razdor-pack check` warns.
+    CallOffBattle,
+    /// `wait_hours = n` (1 to 24): the player's wait of n hours, started once the world map shows with no window
+    /// open. Map time runs in it, so armies move. Razdor package feature.
+    WaitHours(u32),
+    /// `reveal = [x, y], radius = n` (1 to 24): the cells within `n` of that one come out of the dark, as after an
+    /// event of the original that shows a place. Razdor package feature.
+    Reveal { at: (i32, i32), radius: u32 },
 }
 
 /// A map figure: a unit's (its kind's picture, `dt:<alias>`) or an army model's (`model = "bandits"`).
@@ -569,6 +594,10 @@ pub struct Dialog {
     pub title: String,
     pub text: String,
     pub speaker: Option<Ref>,
+    /// The package path of the picture the window shows in place of the speaker's portrait.
+    pub picture: Option<String>,
+    /// A scene: the window is the picture in full (`scene = true`); it has a picture (D008).
+    pub scene: bool,
     pub choices: Vec<Choice>,
 }
 
@@ -620,6 +649,12 @@ pub struct RawDialog {
     pub text: String,
     #[serde(default)]
     pub speaker: Option<String>,
+    /// `pictures/<name>.png`, a path inside the package.
+    #[serde(default)]
+    pub picture: Option<String>,
+    /// `true`: the window is a scene, shown as its picture in full (it needs `picture`).
+    #[serde(default)]
+    pub scene: bool,
     #[serde(default)]
     pub choice: Vec<Spanned<RawChoice>>,
 }
@@ -637,6 +672,12 @@ pub struct RawChoice {
 
 /// The most choices a dialog window shows (its buttons stack under the text).
 pub const MAX_CHOICES: usize = 5;
+
+/// The most choices the game's dialog window shows (the list window that shows more does not exist yet).
+pub const WINDOW_CHOICES: usize = 2;
+
+/// The largest picture a dialog may show, in pixels (the DT event picture's size).
+pub const PICTURE_MAX: (u32, u32) = (640, 480);
 
 /// Reads a `when` table.
 pub fn parse_event(t: &Table) -> Res<Event> {
@@ -704,6 +745,15 @@ pub fn parse_event(t: &Table) -> Res<Event> {
         "hero_meets_army" => {
             rest(&["army"])?;
             Ok(Event::HeroMeetsArmy(name_of(need(t, "hero_meets_army", "army")?, "army")?))
+        }
+        "battle_round" => {
+            rest(&["army", "round"])?;
+            let army = name_of(need(t, "battle_round", "army")?, "army")?;
+            let round = int_of(need(t, "battle_round", "round")?, "`round`")?;
+            if round < 1 || round > i64::from(u32::MAX) {
+                return bad("`round` is 1 or more", "e.g. `round = 3` (the third round of the battle)");
+            }
+            Ok(Event::BattleRound { army, round: round as u32 })
         }
         other => coded(bad(format!("unknown event `{other}`"), super::vocab::nearest(other, &EVENTS).map_or_else(|| format!("events are: {}", EVENTS.join(", ")), |n| format!("did you mean `{n}`?"))), "T001"),
     }
@@ -1023,6 +1073,10 @@ pub fn parse_action(t: &Table) -> Res<Action> {
             check_args(t, kind, &[])?;
             Ok(Action::Ending(name_of(v, "dialog")?))
         }
+        "music" => {
+            check_args(t, kind, &[])?;
+            Ok(Action::Music(str_of(v, "`music`")?.to_string()))
+        }
         "quest" => {
             check_args(t, kind, &["title", "text"])?;
             Ok(Action::Quest {
@@ -1035,11 +1089,44 @@ pub fn parse_action(t: &Table) -> Res<Action> {
             check_args(t, kind, &[])?;
             Ok(Action::CompleteQuest(name_of(v, "quest")?))
         }
+        "call_off_battle" => {
+            check_args(t, kind, &[])?;
+            match v.as_bool() {
+                Some(true) => Ok(Action::CallOffBattle),
+                _ => bad("`call_off_battle` is written `call_off_battle = true`", "it ends the running battle with no winner"),
+            }
+        }
+        "reveal" => {
+            check_args(t, kind, &["radius"])?;
+            let radius = int_of(need(t, kind, "radius")?, "`radius`")?;
+            if !(1..=24).contains(&radius) {
+                return bad("`radius` is 1 to 24 cells", "e.g. `radius = 10`");
+            }
+            match place_of(v)? {
+                Place::Cell(x, y) => Ok(Action::Reveal { at: (x, y), radius: radius as u32 }),
+                Place::Area(..) => bad("`reveal` is one cell and a radius", "e.g. `reveal = [10, 5], radius = 10`"),
+            }
+        }
+        "wait_hours" => {
+            check_args(t, kind, &[])?;
+            let hours = int_of(v, "`wait_hours`")?;
+            if !(1..=24).contains(&hours) {
+                return bad("`wait_hours` is 1 to 24 hours", "e.g. `wait_hours = 2`");
+            }
+            Ok(Action::WaitHours(hours as u32))
+        }
         "restore_army" => {
             check_args(t, kind, &[])?;
             match holder_of(v, "`restore_army`")? {
                 Holder::Player => Ok(Action::RestoreArmy),
                 _ => bad("`restore_army` takes the hero's army only", "use `restore_army = \"player\"`"),
+            }
+        }
+        "arrange_army" => {
+            check_args(t, kind, &[])?;
+            match holder_of(v, "`arrange_army`")? {
+                Holder::Player => Ok(Action::ArrangeArmy),
+                _ => bad("`arrange_army` takes the hero's army only", "use `arrange_army = \"player\"`"),
             }
         }
         _ => unreachable!("kind_of returns an action"),
@@ -1161,7 +1248,7 @@ pub fn parse_dialog(raw: &RawDialog) -> Res<Dialog> {
             })
         })
         .collect::<Res<Vec<_>>>()?;
-    Ok(Dialog { id: raw.id.clone(), title: raw.title.clone(), text: raw.text.clone(), speaker, choices })
+    Ok(Dialog { id: raw.id.clone(), title: raw.title.clone(), text: raw.text.clone(), speaker, picture: raw.picture.clone(), scene: raw.scene, choices })
 }
 
 /// The story's rules across the whole package (run by `check`): every variable a trigger
@@ -1235,6 +1322,14 @@ pub fn check(pkg: &Package, r: &mut Report) {
         if d.value.choices.len() > MAX_CHOICES {
             coded_at(r, "D002", &d.file, d.line, &format!("dialog[{}]", d.value.id), format!("dialog `{}` has {} choices", d.value.id, d.value.choices.len()), format!("a window shows at most {MAX_CHOICES}: split the dialog"));
         }
+        if d.value.choices.len() > WINDOW_CHOICES {
+            r.warning_at("D003", &d.file, Some(d.line), Some(&format!("dialog[{}]", d.value.id)), format!("dialog `{}` has {} choices", d.value.id, d.value.choices.len()), Some(format!("the game's window shows at most {WINDOW_CHOICES} choices: keep two, or split the dialog")));
+        }
+        if let Some(p) = &d.value.picture {
+            check_picture(pkg, d, p, r);
+        } else if d.value.scene {
+            coded_at(r, "D008", &d.file, d.line, &format!("dialog[{}].scene", d.value.id), format!("dialog `{}` is a scene with no picture", d.value.id), "give the scene its picture: picture = \"pictures/<name>.png\"");
+        }
         let mut ids = BTreeSet::new();
         for c in &d.value.choices {
             if !ids.insert(c.id.as_str()) {
@@ -1265,6 +1360,12 @@ pub fn check(pkg: &Package, r: &mut Report) {
             }
         }
     }
+    // A `music` action's file obeys the map's music rules (M003, M004), reported at the trigger.
+    for (file, line, a) in &acts {
+        if let Action::Music(path) = a {
+            super::map_check::check_music(pkg, file, Some(*line), path, r);
+        }
+    }
     for d in &pkg.dialogs {
         if !opened.contains(&d.value.id) {
             r.warning_hint(
@@ -1282,6 +1383,7 @@ pub fn check(pkg: &Package, r: &mut Report) {
 /// a `game_start` trigger sets from a condition and that only later triggers read (`frozen_at_start`).
 fn lint(pkg: &Package, r: &mut Report) {
     for t in &pkg.triggers {
+        call_off_order(&t.file, t.line, &t.value.then, r);
         if let (Event::HeroMeetsArmy(army), true) = (&t.value.when, t.value.once) {
             r.warning_hint(
                 &t.file,
@@ -1291,7 +1393,51 @@ fn lint(pkg: &Package, r: &mut Report) {
             );
         }
     }
+    for d in &pkg.dialogs {
+        for c in &d.value.choices {
+            call_off_order(&d.file, d.line, &c.then, r);
+        }
+    }
     frozen_at_start(pkg, r);
+}
+
+/// An action on an army before `call_off_battle` in the same list (T006, a warning): the rewind puts the
+/// armies back as the battle began, so that action is undone. An action after it is kept.
+fn call_off_order(file: &str, line: u32, then: &[Action], r: &mut Report) {
+    let Some(at) = then.iter().position(|a| matches!(a, Action::CallOffBattle)) else { return };
+    // The rewind restores the armies, the squad and a fought garrison: every action that changes them is undone.
+    let on_army = then[..at].iter().any(|a| {
+        matches!(
+            a,
+            Action::ArmyGoal { .. }
+                | Action::ArmySpeed { .. }
+                | Action::ArmyFigure { .. }
+                | Action::RemoveArmy(_)
+                | Action::StartBattle { .. }
+                | Action::SpawnArmy { .. }
+                | Action::TeleportArmy { .. }
+                | Action::SetFaction { .. }
+                | Action::SetRelation { .. }
+                | Action::AddUnits { .. }
+                | Action::Cast { .. }
+                | Action::RemoveSpells(_)
+                | Action::GiveUnit { .. }
+                | Action::GiveXp { .. }
+                | Action::RemoveUnit { .. }
+                | Action::RestoreArmy
+                | Action::ArrangeArmy
+        )
+    });
+    if on_army {
+        r.warning_at(
+            "T006",
+            file,
+            Some(line),
+            Some("then"),
+            "an army action stands before `call_off_battle` in the same list: the call-off puts the armies back, so it is undone",
+            Some("move `call_off_battle` above the army action, or give the army action after it".into()),
+        );
+    }
 }
 
 /// A variable a `game_start` trigger sets, from a condition of that trigger, that only triggers which do
@@ -1520,7 +1666,7 @@ impl Scope<'_, '_> {
         match &t.when {
             Event::HeroEnters(p) => self.place(file, line, "hero_enters", p),
             Event::HeroEntersBuilding(b) | Event::BuildingCaptured(b) | Event::BuildingLost(b) => self.building(file, line, b),
-            Event::ArmyDefeated(a) | Event::HeroMeetsArmy(a) => self.army(file, line, a),
+            Event::ArmyDefeated(a) | Event::HeroMeetsArmy(a) | Event::BattleRound { army: a, .. } => self.army(file, line, a),
             Event::ArmyArrives { army, at, building } => {
                 self.army(file, line, army);
                 if let Some((x, y)) = at {
@@ -1562,6 +1708,7 @@ impl Scope<'_, '_> {
             Action::SpawnArmy { at, .. } => self.cell(file, line, "spawn_army", at.0, at.1),
             Action::RemoveArmy(army) | Action::StartBattle { army, .. } => self.army(file, line, army),
             Action::TeleportHero(t) => self.cell(file, line, "teleport_hero", t.0, t.1),
+            Action::Reveal { at, .. } => self.cell(file, line, "reveal", at.0, at.1),
             Action::TeleportArmy { army, to } => {
                 self.army(file, line, army);
                 match to {
@@ -1602,6 +1749,30 @@ fn unsupported(r: &mut Report, file: &str, line: u32, field: &str, name: &str) {
 }
 
 /// A diagnostic with its stable code and the field path it is about.
+/// A dialog's picture: a path inside the package (D004), present (D005), a PNG (D006), at most
+/// [`PICTURE_MAX`] (D007). A later check stops at the first problem with the file.
+fn check_picture(pkg: &Package, d: &Located<Dialog>, path: &str, r: &mut Report) {
+    let field = format!("dialog[{}].picture", d.value.id);
+    let inside = !path.is_empty() && std::path::Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !inside {
+        coded_at(r, "D004", &d.file, d.line, &field, format!("picture `{path}` is not a path inside the package"), "write a relative path under the package, such as pictures/gate.png");
+        return;
+    }
+    let Some(bytes) = pkg.files.get(path) else {
+        coded_at(r, "D005", &d.file, d.line, &field, format!("picture `{path}` is not in the package"), "add the PNG file at that path, or fix the name");
+        return;
+    };
+    let size = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().map(|reader| {
+        let info = reader.info();
+        (info.width, info.height)
+    });
+    match size {
+        Err(e) => coded_at(r, "D006", &d.file, d.line, &field, format!("picture `{path}` is not a PNG ({e})"), "save the picture as a PNG file"),
+        Ok((w, h)) if w > PICTURE_MAX.0 || h > PICTURE_MAX.1 => coded_at(r, "D007", &d.file, d.line, &field, format!("picture `{path}` is {w} by {h} pixels"), format!("a dialog picture is at most {} by {} pixels", PICTURE_MAX.0, PICTURE_MAX.1)),
+        Ok(_) => {}
+    }
+}
+
 fn coded_at(r: &mut Report, code: &'static str, file: &str, line: u32, field: &str, message: impl Into<String>, hint: impl Into<String>) {
     r.error_at(code, file, Some(line), Some(field), message, Some(hint.into()));
 }
@@ -2253,6 +2424,53 @@ mod check_tests {
         let d = r.diagnostics.iter().find(|d| d.severity == Severity::Error && d.message.contains("wehn")).unwrap_or_else(|| panic!("{}", r.to_text()));
         assert_eq!(d.hint.as_deref(), Some("did you mean `when`?"), "{d:?}");
     }
+
+    fn t006_count(then: Vec<Action>) -> usize {
+        let mut r = Report::default();
+        call_off_order("story.toml", 1, &then, &mut r);
+        r.diagnostics.iter().filter(|d| d.code.as_deref() == Some("T006")).count()
+    }
+
+    #[test]
+    fn every_action_that_changes_the_armies_before_the_call_off_is_t006() {
+        let r = || Ref::parse("dt:swordsman").unwrap();
+        let army = || Entity::Army("rebels".into());
+        let before = vec![
+            Action::SpawnArmy { army: "rebels".into(), at: (5, 6), faction: 4, model: 5, troops: vec![r()] },
+            Action::TeleportArmy { army: "rebels".into(), to: Dest::Building("castle".into()) },
+            Action::SetFaction { of: army(), faction: 4 },
+            Action::SetRelation { of: army(), towards: 1, value: 0 },
+            Action::AddUnits { of: army(), troops: vec![r()] },
+            Action::Cast { spell: r(), holder: Holder::Player, until: Until::Permanent },
+            Action::RemoveSpells(Holder::Player),
+            Action::GiveUnit { unit: r(), named: None },
+            Action::GiveXp { amount: 5, to: Holder::Player },
+            Action::RemoveUnit { named: "bo".into(), holder: Holder::Player },
+            Action::RestoreArmy,
+            Action::ArrangeArmy,
+            Action::RemoveArmy("rebels".into()),
+            Action::StartBattle { army: "rebels".into(), rules: "dt".into() },
+            Action::ArmySpeed { army: "rebels".into(), percent: 50 },
+        ];
+        for a in before {
+            let shown = format!("{a:?}");
+            assert_eq!(t006_count(vec![a, Action::CallOffBattle]), 1, "{shown} before the call-off");
+        }
+    }
+
+    #[test]
+    fn the_right_order_and_other_actions_are_no_t006() {
+        assert_eq!(t006_count(vec![Action::CallOffBattle, Action::RemoveArmy("rebels".into())]), 0, "after it is kept");
+        assert_eq!(t006_count(vec![Action::GiveGold(5), Action::CallOffBattle]), 0, "no army is changed");
+        assert_eq!(t006_count(vec![Action::CallOffBattle]), 0);
+    }
+
+    #[test]
+    fn battle_round_needs_a_round_of_one_or_more_and_a_known_army() {
+        let round0 = report(&format!("{VARS}[[trigger]]\nid = \"r\"\nwhen = {{ event = \"battle_round\", army = \"rebels\", round = 0 }}\nthen = [ {{ dialog = \"gate\" }} ]\n"), GATE);
+        assert!(messages(&round0, Severity::Error).iter().any(|m| m.contains("`round` is 1 or more")), "{}", round0.to_text());
+    }
+
 }
 
 #[cfg(test)]
@@ -2278,6 +2496,32 @@ mod map_refs_tests {
         Package::parse(f).0
     }
 
+    /// The errors of a story whose one trigger plays `music` at its game start, with `extra` package files.
+    fn music_errors(music: &str, extra: Vec<(&str, Vec<u8>)>) -> String {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"t.x\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", "[t]\nx = \"x\"\n");
+        f.insert("maps/m/map.toml", MAP);
+        f.insert("maps/m/terrain.png", encode_rgb(50, 50, |_, _| DEFAULT_PALETTE[6].1));
+        f.insert("triggers/main.toml", format!("[vars]\nn = 0\n\n[[trigger]]\nid = \"a\"\nwhen = {{ event = \"game_start\" }}\nthen = [ {{ music = \"{music}\" }} ]\n"));
+        for (path, bytes) in extra {
+            f.insert(path, bytes);
+        }
+        let r = check(&Package::parse(f).0);
+        r.diagnostics.iter().filter(|d| d.severity == crate::pack::Severity::Error).map(|d| format!("{}:{}: {}", d.file, d.line.unwrap_or(0), d.message)).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn a_music_action_checks_its_file_as_the_map_music_does() {
+        let ogg = || b"OggS\0\x02 vorbis".to_vec();
+        assert_eq!(music_errors("music/feast.ogg", vec![("music/feast.ogg", ogg())]), "", "an Ogg file in the package");
+        let missing = music_errors("music/feast.ogg", vec![]);
+        assert!(missing.contains("triggers/main.toml:4: music `music/feast.ogg` is not in the package"), "{missing}");
+        let not_ogg = music_errors("music/feast.ogg", vec![("music/feast.ogg", b"RIFF".to_vec())]);
+        assert!(not_ogg.contains("triggers/main.toml:4: music `music/feast.ogg` is not an Ogg file"), "{not_ogg}");
+        assert!(music_errors("feast.ogg", vec![]).contains("is not a path under music/"), "the path is under music/");
+    }
+
     /// The report's errors as text (the checker's lines).
     fn errors(story: &str, dialogs: &str) -> String {
         let r = check(&package(story, dialogs));
@@ -2289,6 +2533,14 @@ mod map_refs_tests {
         let story = "[[trigger]]\nid = \"a\"\nwhen = { event = \"hero_enters\", at = [10, 10, 5, 5] }\nif = [ { army_at = \"e\", at = [30, 30] } ]\nthen = [ { spawn_army = \"host\", at = [20, 20], faction = \"enemy\", troops = [\"dt:knight\"] }, { dialog = \"d\" } ]\n\n[[trigger]]\nid = \"b\"\nwhen = { event = \"army_defeated\", army = \"host\" }\nthen = [ { victory = true } ]\n";
         let dialogs = "[[dialog]]\nid = \"d\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"c\"\ntext = \"t.x\"\nthen = [ { teleport_army = \"e\", to = \"t\" } ]\n";
         assert_eq!(errors(story, dialogs), "", "a story whose names are on the map");
+    }
+
+    #[test]
+    fn a_battle_round_names_an_army_the_map_has() {
+        let unknown = errors("[[trigger]]\nid = \"r\"\nwhen = { event = \"battle_round\", army = \"nobody\", round = 2 }\nthen = [ { give_gold = 1 } ]\n", "");
+        assert!(unknown.contains("no army `nobody` in map `m`"), "{unknown}");
+        let fine = errors("[[trigger]]\nid = \"r\"\nwhen = { event = \"battle_round\", army = \"e\", round = 2 }\nthen = [ { give_gold = 1 } ]\n", "");
+        assert_eq!(fine, "", "a round of the map's army `e` is fine");
     }
 
     #[test]
@@ -2392,6 +2644,10 @@ mod map_refs_tests {
         assert_eq!(parse_action(&diary_table("complete_quest = \"ford\"")), Ok(Action::CompleteQuest("ford".into())));
         assert_eq!(parse_action(&diary_table("restore_army = \"player\"")), Ok(Action::RestoreArmy));
         assert!(parse_action(&diary_table("restore_army = \"pack\"")).is_err(), "only the hero's army is restored");
+        assert_eq!(parse_action(&diary_table("arrange_army = \"player\"")), Ok(Action::ArrangeArmy));
+        assert!(parse_action(&diary_table("arrange_army = \"pack\"")).is_err(), "only the hero's army is arranged");
+        assert_eq!(parse_action(&diary_table("music = \"music/feast.ogg\"")), Ok(Action::Music("music/feast.ogg".into())));
+        assert!(parse_action(&diary_table("music = 3")).is_err(), "the music is a path in quotes");
     }
 
     #[test]
@@ -2472,5 +2728,96 @@ mod map_refs_tests {
         let story = "[[trigger]]\nid = \"a\"\nwhen = { event = \"hero_meets_army\", army = \"e\" }\nonce = false\nthen = [ { dialog = \"d\" } ]\n";
         let dialogs = "[[dialog]]\nid = \"d\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"c\"\ntext = \"t.x\"\nthen = [ { dialog = \"e2\" } ]\n\n[[dialog]]\nid = \"e2\"\ntitle = \"t.x\"\ntext = \"t.x\"\n\n[[dialog.choice]]\nid = \"go\"\ntext = \"t.x\"\nthen = [ { remove_army = \"e\" } ]\n";
         assert!(greeter_warnings(&package_with_army_at("19, 19", story, dialogs)).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use crate::pack::check::check;
+    use crate::pack::files::Files;
+    use crate::pack::load::Package;
+
+    /// A PNG of `w` by `h` pixels, made here (never a game's picture).
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&vec![0u8; (w * h) as usize]).unwrap();
+        }
+        out
+    }
+
+    /// A package with one dialog `gate` (its `picture` line, its choices) and the extra files.
+    fn package(picture: &str, choices: usize, extra: &[(&str, Vec<u8>)]) -> Package {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"t.x\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", "[gate]\ntitle = \"The gate\"\ntext = \"Who goes there?\"\nc = \"Pay\"\n");
+        let mut dialog = format!("[[dialog]]\nid = \"gate\"\ntitle = \"gate.title\"\ntext = \"gate.text\"\n{picture}\n");
+        for i in 0..choices {
+            dialog.push_str(&format!("\n[[dialog.choice]]\nid = \"c{i}\"\ntext = \"gate.c\"\n"));
+        }
+        f.insert("dialogs/gate.toml", dialog.into_bytes());
+        for (path, bytes) in extra {
+            f.insert(path, bytes.clone());
+        }
+        Package::parse(f).0
+    }
+
+    /// The codes of the errors `check` reports for the dialog's picture and choices.
+    fn codes(pkg: &Package) -> Vec<String> {
+        check(pkg).diagnostics.iter().filter(|d| d.severity == crate::pack::Severity::Error).filter_map(|d| d.code.clone()).collect()
+    }
+
+    #[test]
+    fn a_valid_picture_passes() {
+        let pkg = package("picture = \"pictures/gate.png\"", 2, &[("pictures/gate.png", png_bytes(640, 480))]);
+        assert!(!codes(&pkg).iter().any(|c| c.starts_with("D00")), "{:?}", codes(&pkg));
+        assert_eq!(pkg.dialogs[0].value.picture.as_deref(), Some("pictures/gate.png"));
+    }
+
+    #[test]
+    fn a_missing_picture_is_d005() {
+        assert_eq!(codes(&package("picture = \"pictures/gate.png\"", 1, &[])).iter().filter(|c| *c == "D005").count(), 1);
+    }
+
+    #[test]
+    fn a_picture_outside_the_package_is_d004() {
+        for path in ["../gate.png", "/abs/gate.png", "pictures/../../x.png", ""] {
+            let pkg = package(&format!("picture = \"{path}\""), 1, &[]);
+            assert!(codes(&pkg).contains(&"D004".to_string()), "{path}: {:?}", codes(&pkg));
+        }
+    }
+
+    #[test]
+    fn a_picture_that_is_not_png_is_d006() {
+        let pkg = package("picture = \"pictures/gate.png\"", 1, &[("pictures/gate.png", b"GIF89a not a png".to_vec())]);
+        assert!(codes(&pkg).contains(&"D006".to_string()), "{:?}", codes(&pkg));
+    }
+
+    #[test]
+    fn a_picture_larger_than_640_by_480_is_d007() {
+        for (w, h) in [(641, 480), (640, 481), (1024, 768)] {
+            let pkg = package("picture = \"pictures/gate.png\"", 1, &[("pictures/gate.png", png_bytes(w, h))]);
+            assert!(codes(&pkg).contains(&"D007".to_string()), "{w}x{h}: {:?}", codes(&pkg));
+        }
+    }
+
+    #[test]
+    fn a_scene_with_a_picture_is_clean_and_a_scene_without_one_is_d008() {
+        let with = package("picture = \"pictures/gate.png\"\nscene = true", 1, &[("pictures/gate.png", png_bytes(640, 480))]);
+        assert!(!codes(&with).iter().any(|c| c.starts_with("D00")), "{:?}", codes(&with));
+        assert!(with.dialogs[0].value.scene);
+        let without = package("scene = true", 1, &[]);
+        assert_eq!(codes(&without).iter().filter(|c| *c == "D008").count(), 1, "{:?}", codes(&without));
+    }
+
+    #[test]
+    fn three_choices_are_d003() {
+        let pkg = package("", 3, &[]);
+        let warned = |pkg: &Package| check(pkg).diagnostics.iter().any(|d| d.severity == crate::pack::Severity::Warning && d.code.as_deref() == Some("D003"));
+        assert!(warned(&pkg), "{:?}", codes(&pkg));
+        assert!(!warned(&package("", 2, &[])));
     }
 }

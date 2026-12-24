@@ -3,20 +3,24 @@
 //!
 //! Every text comes from the loaded scenario at runtime (with `#HERONAME` filled in).
 
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 
 use macroquad::prelude::*;
 
 use razdor::i18n::{n_, tr};
+use razdor::local;
 use razdor::rules::content::{ItemId, UnitId};
 use razdor::trf;
 use razdor::rules::events::{ArmyId, EventId, EventOutcome, PICTURE_DEFEAT, PICTURE_LEADER, PICTURE_VICTORY};
-use razdor::rules::game::Game;
+use razdor::rules::game::{Event, Game};
+use razdor::rules::triggers::PendingDialog;
 use razdor::rules::journal::Tab;
 
 use super::items_view::DiaryTab;
 
-use super::dialog::{Dialog, Picture, Resource};
+use super::dialog::{Close, Dialog, Picture, Resource};
 
 pub const QUEST_ADDED: &str = n_("Quest added to the journal");
 pub const QUEST_COMPLETED: &str = n_("Quest completed");
@@ -346,6 +350,85 @@ pub(super) fn journal_lines(rows: &[razdor::rules::journal::Row]) -> Vec<Line> {
     lines
 }
 
+local! {
+    /// Razdor's package feature: the folder or `.rzpack` the game on screen was opened from (the App
+    /// sets it with `start_package`); the package dialogs' pictures are read from it.
+    static PACKAGE_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// The package pictures read so far, by (package, path in it); a picture that failed is kept as `None`.
+    static PACKAGE_PICTURES: RefCell<BTreeMap<(PathBuf, String), Option<Texture2D>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Razdor's package feature: sets the package the game on screen was opened from (`None`: no package).
+pub fn set_package_root(root: Option<PathBuf>) {
+    PACKAGE_ROOT.with(|r| *r.borrow_mut() = root);
+}
+
+/// A package picture at `rel` (its package path, such as `pictures/x.png`), read once and kept as a
+/// texture with the nearest filter. `None` when the package has no such file or it does not decode.
+pub(super) fn package_picture(rel: &str) -> Option<Texture2D> {
+    let root = PACKAGE_ROOT.with(|r| r.borrow().clone())?;
+    let key = (root.clone(), rel.to_string());
+    if let Some(hit) = PACKAGE_PICTURES.with(|c| c.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let tex = razdor::pack::files::Files::load(&root)
+        .ok()
+        .and_then(|files| files.get(rel).map(<[u8]>::to_vec))
+        .and_then(|bytes| Image::from_file_with_format(&bytes, None).ok())
+        .map(|img| {
+            let t = Texture2D::from_image(&img);
+            t.set_filter(FilterMode::Nearest);
+            t
+        });
+    PACKAGE_PICTURES.with(|c| c.borrow_mut().insert(key, tex.clone()));
+    tex
+}
+
+/// A package text as the window's plain text: the hero's name filled in, the markup marks
+/// (`*` `|` `@` `^`) dropped, `#\` and line ends as CR LF (the window reads them so).
+fn plain(game: &Game, text: &str) -> String {
+    let text = text.replace("#HERONAME", &game.hero_name()).replace("#\\", "\n").replace("\r\n", "\n");
+    text.chars().filter(|c| !matches!(c, '*' | '|' | '@' | '^')).collect::<String>().replace('\n', "\r\n")
+}
+
+/// Razdor's package feature: the window of a package story's dialog `p` (opened by a trigger's
+/// `dialog` action). Its text is the question. Two or more choices make a Yes/No question (Yes is
+/// the first, No the second); fewer give the plain «OK» window.
+pub fn package_dialog(game: &Game, p: &PendingDialog) -> Dialog {
+    let def = game.story_dialog(&p.id);
+    let mut d = Dialog::new(def.map_or_else(|| p.id.clone(), |x| game.story_text(&x.title)));
+    d.marked = Some(plain(game, &def.map_or_else(String::new, |x| game.story_text(&x.text))));
+    // The package's own picture first, else the speaker's portrait, else none.
+    d.picture = def
+        .and_then(|x| x.picture.as_deref().and_then(package_picture))
+        .map(Picture::Image)
+        .or_else(|| def.and_then(|x| x.speaker).filter(|u| game.content.try_unit(*u).is_some()).map(Picture::Unit));
+    // A scene needs its picture: without one the window is the ordinary one.
+    d.scene = def.is_some_and(|x| x.scene) && matches!(d.picture, Some(Picture::Image(_)));
+    d.question = p.choices.len() >= 2;
+    d.package = Some(p.id.clone());
+    d.package_choices = p.choices.clone();
+    d
+}
+
+/// The choice a closed package window answers with: no choices (the plain window) answers `None`;
+/// one choice answers with its OK; two choices answer Yes with the first and No with the second.
+pub fn package_answer(choices: &[String], close: Close) -> Option<String> {
+    match (choices.len(), close) {
+        (0, _) => None,
+        (1, _) => choices.first().cloned(),
+        (_, Close::Yes) => choices.first().cloned(),
+        (_, Close::No) => choices.get(1).cloned(),
+        _ => None,
+    }
+}
+
+/// Razdor's package feature: a closed package window answers its story dialog `id`. Returns what
+/// followed (the events go to `world_view::handle_events`).
+pub fn answer_package(game: &mut Game, id: &str, choices: &[String], close: Close) -> Vec<Event> {
+    game.answer_story_dialog(id, package_answer(choices, close).as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,6 +569,32 @@ mod tests {
         // From the top: heading 1 and gap .5 make 1.5; the day would make 2.5, past 2.0.
         assert_eq!(visible_from(&visual, 0, 2.0), 2);
         assert_eq!(visible_from(&visual, 7, 3.0), 4);
+    }
+
+    /// A package's two-choice dialog: its Yes and No reach the story with the right choice id.
+    #[test]
+    fn package_yes_and_no_answer_the_story_with_their_choice_ids() {
+        use razdor::rules::content::Content;
+        use razdor::rules::game::Game;
+        use razdor::rules::triggers::{Act, Choice, DialogDef, Story};
+        use razdor::rules::content::HeroClass;
+        use std::sync::Arc;
+        let choice = |id: &str, gold: i64| Choice { id: id.into(), text: id.into(), cond: vec![], then: vec![Act::GiveGold(gold)] };
+        let dialog = DialogDef { id: "q".into(), title: "t".into(), text: "x".into(), speaker: None, picture: None, scene: false, choices: vec![choice("yes", 10), choice("no", 50)] };
+        let story = Story { dialogs: vec![dialog], ..Default::default() };
+        let content = Arc::new(Content::builtin());
+        let mut g = Game::new(content, HeroClass::Knight);
+        g.attach_story(story);
+        let pending = PendingDialog { id: "q".into(), choices: vec!["yes".into(), "no".into()] };
+        let d = package_dialog(&g, &pending);
+        assert!(d.question && d.package.as_deref() == Some("q"));
+        assert_eq!(d.package_choices, vec!["yes".to_string(), "no".to_string()]);
+        let gold = g.gold;
+        answer_package(&mut g, "q", &d.package_choices, Close::No);
+        assert_eq!(g.gold, gold + 50, "No answers the second choice");
+        answer_package(&mut g, "q", &d.package_choices, Close::Yes);
+        assert_eq!(g.gold, gold + 60, "Yes answers the first choice");
+        assert_eq!(package_answer(&d.package_choices, Close::Ok), None);
     }
 }
 

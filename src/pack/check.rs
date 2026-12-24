@@ -12,11 +12,11 @@ use super::map_check;
 use super::content::{ItemSpec, UnitSpec};
 use super::diag::Report;
 use super::load::{is_game_file, key_line, Located, Package};
-use super::manifest::{self, Manifest, BASES, FORMAT, RULESETS};
+use super::manifest::{self, Manifest, BASES, FORMAT, LICENSES, RULESETS};
 use super::refs::{valid_id, valid_package_id, DtKind, Ref};
 
 /// Directories a package may have at its top.
-const TOP_DIRS: [&str; 8] = ["texts", "units", "items", "maps", "dialogs", "triggers", "art", "scripts"];
+const TOP_DIRS: [&str; 9] = ["texts", "units", "items", "maps", "dialogs", "triggers", "art", "scripts", "music"];
 /// Files a package may have at its top.
 const TOP_FILES: [&str; 4] = ["package.toml", "README.md", "LICENSE", "gaps.md"];
 
@@ -308,8 +308,8 @@ fn check_manifest(pkg: &Package, r: &mut Report) {
     if m.format != FORMAT {
         r.error_hint(FILE, line("format"), format!("format is {}; this Razdor reads format {FORMAT}", m.format), format!("set format = {FORMAT}"));
     }
-    if m.license != "MIT" {
-        r.error_hint(FILE, line("license"), format!("license is \"{}\"; packages are MIT-licensed", m.license), "set license = \"MIT\"");
+    if !LICENSES.contains(&m.license.as_str()) {
+        r.error_hint(FILE, line("license"), format!("license is \"{}\"; packages are MIT-licensed or Razdor-only", m.license), "set license = \"MIT\", or \"Razdor-only\" when it holds art or music allowed for Razdor alone");
     }
     if !manifest::valid_version(&m.version) {
         r.error_hint(FILE, line("version"), format!("version \"{}\" is not x.y.z", m.version), "use three numbers, e.g. \"0.1.0\"");
@@ -328,11 +328,22 @@ fn check_manifest(pkg: &Package, r: &mut Report) {
             "check the name of the base package",
         );
     }
+    if let Some(v) = &m.min_razdor {
+        if !valid_min_razdor(v) {
+            r.error_hint(FILE, line("min_razdor"), format!("min_razdor \"{v}\" is not a Razdor version"), "use one to three numbers, e.g. \"1.7.6\"");
+        }
+    }
     for req in &m.requires {
         if let Err(e) = manifest::parse_requirement(req) {
             r.error_hint(FILE, line("requires"), format!("requires: {e}"), "write each entry as id@version, e.g. \"elves-pack@^1.0\"");
         }
     }
+}
+
+/// `min_razdor` is one to three dotted numbers (`1`, `1.7`, `1.7.6`).
+fn valid_min_razdor(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    (1..=3).contains(&parts.len()) && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Rule 2: at least one language.
@@ -712,6 +723,14 @@ mod tests {
         assert_eq!(errs.len(), 1, "{}", r.to_text());
         assert!(errs[0].contains("an item can only be based on an item"), "{errs:?}");
         assert!(r.diagnostics[0].hint.is_some());
+    }
+
+    #[test]
+    fn a_razdor_only_package_checks_clean() {
+        let manifest = MANIFEST.replace("MIT", "Razdor-only");
+        let r = check_pairs(&with(&[("package.toml", &manifest)]));
+        assert!(!r.has_errors(), "{}", r.to_text());
+        assert!(!r.to_text().contains("license"), "{}", r.to_text());
     }
 
     #[test]

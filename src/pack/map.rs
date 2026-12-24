@@ -25,6 +25,9 @@ pub struct MapFile {
     /// Terrain colours that differ from the default palette (`docs/reference/rzpack-format.md`).
     #[serde(default)]
     pub terrain_palette: BTreeMap<String, String>,
+    /// `music/<name>.ogg`, a path inside the package: the map's music (M003, M004).
+    #[serde(default)]
+    pub music: Option<String>,
     pub hero: HeroSpec,
     #[serde(default)]
     pub object: Vec<Spanned<ObjectSpec>>,
@@ -34,6 +37,13 @@ pub struct MapFile {
     pub army: Vec<Spanned<ArmySpec>>,
     #[serde(default)]
     pub point: Vec<Spanned<PointSpec>>,
+    /// The package's own pictures standing on the map (M005, M006). Razdor package feature.
+    #[serde(default)]
+    pub picture: Vec<Spanned<PictureSpec>>,
+    /// `[look]`: the map's own hour and snowfall, which win over the player's light and weather settings
+    /// (M007, M008). Razdor package feature, style only.
+    #[serde(default)]
+    pub look: Option<LookSpec>,
     pub victory: Spanned<Victory>,
     /// Raw facts that the format cannot hold yet (an `ext.dtm` table written by the importer).
     #[serde(default)]
@@ -76,7 +86,7 @@ fn first_level() -> u8 {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectSpec {
-    /// `hills`, `mountains`, `stones`, `trees`, `dead_trees` or `thicket`. Left out when the
+    /// `hills`, `mountains`, `dark_mountains`, `stones`, `trees`, `dead_trees` or `thicket`. Left out when the
     /// object is raw (`ext.dtm`): then only the raw class is known.
     #[serde(default)]
     pub kind: Option<String>,
@@ -114,6 +124,10 @@ pub struct BuildingSpec {
     /// size of the type in the original maps (`compile::default_footprint`).
     #[serde(default)]
     pub size: Option<[u32; 2]>,
+    /// The picture to draw, `[picture type, variant]` (`compile::BUILDING_PICTURES` lists the pairs):
+    /// a look only. The building's kind keeps its rules. Left out: the picture of the kind.
+    #[serde(default)]
+    pub picture: Option<[u8; 2]>,
     /// `player`, `ally`, `neighbour` or `enemy`.
     pub faction: String,
     /// Gold a day (the building's income). A castle or a fort pays its stock at each noon, and the
@@ -203,6 +217,57 @@ pub struct PointSpec {
     #[serde(default)]
     pub ext: Option<toml::Table>,
 }
+
+/// `[[picture]]`: a PNG of the package standing on a cell, only a look (the cell's terrain and objects still decide
+/// who walks there). With `if_true` or `if_false` it shows only while that flag of the story has that value.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PictureSpec {
+    /// A PNG inside the package, at most [`MAP_PICTURE_MAX`] pixels a side; its bottom middle stands on the cell.
+    pub picture: String,
+    pub cell: [u32; 2],
+    #[serde(default)]
+    pub if_true: Option<String>,
+    #[serde(default)]
+    pub if_false: Option<String>,
+    /// A warm pool of this many cells (0 to 8) while the picture is shown, at night; 0 (the default): none.
+    #[serde(default)]
+    pub light: f32,
+}
+
+/// `[look]` in map.toml: the hour the map's light is held at (0 to 24) and the falling snow (0 to 1).
+/// An absent field follows the player's settings. Razdor package feature: only a look, no rule reads it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookSpec {
+    #[serde(default)]
+    pub hour: Option<f32>,
+    #[serde(default)]
+    pub snow: Option<f32>,
+    /// `[[look.at]]`: an hour and/or a snow that apply while its flags hold; the last that holds wins.
+    #[serde(default)]
+    pub at: Vec<Spanned<LookAt>>,
+}
+
+/// One `[[look.at]]` entry: `if_true` and `if_false` as on `[[picture]]`, and what it changes.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookAt {
+    #[serde(default)]
+    pub if_true: Option<String>,
+    #[serde(default)]
+    pub if_false: Option<String>,
+    #[serde(default)]
+    pub hour: Option<f32>,
+    #[serde(default)]
+    pub snow: Option<f32>,
+}
+
+/// The largest side of a map picture in pixels: eight cells of the map's width.
+pub const MAP_PICTURE_MAX: u32 = 256;
+
+/// The largest `light` of a map picture, in cells.
+pub const MAP_PICTURE_LIGHT_MAX: f32 = 8.0;
 
 /// How the map is won. Defeat is the original's: the hero falls (his army is lost).
 #[derive(Clone, Debug, PartialEq)]
@@ -363,5 +428,25 @@ mod tests {
     fn unknown_fields_are_errors() {
         let bad = "title = \"t\"\nstart_date = \"1300-01-01\"\nrelations = [[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]]\nspeed = 2\n\n[hero]\ncell = [1, 1]\nclasses = [\"knight\"]\ngold = 1\n\n[victory]\nkind = \"defeat_all\"\n";
         assert!(toml::from_str::<MapFile>(bad).is_err());
+    }
+
+    #[test]
+    fn a_look_and_a_picture_light_parse() {
+        let text = "title = \"t\"\nstart_date = \"1300-04-01\"\nrelations = [[3,3,0,-3],[3,3,0,-3],[0,0,3,-2],[-3,-3,-2,3]]\n\n[hero]\ncell = [5, 5]\nclasses = [\"knight\"]\ngold = 100\n\n[victory]\nkind = \"defeat_all\"\n\n[look]\nhour = 18\nsnow = 0.5\n\n[[look.at]]\nif_true = \"lit\"\nhour = 6\n\n[[look.at]]\nif_false = \"lit\"\nsnow = 1\n\n[[picture]]\npicture = \"art/fir.png\"\ncell = [7, 7]\nlight = 3\n";
+        let m: MapFile = toml::from_str(text).unwrap_or_else(|e| panic!("{e}"));
+        let look = m.look.expect("a look");
+        assert_eq!((look.hour, look.snow), (Some(18.0), Some(0.5)));
+        assert_eq!(look.at.len(), 2, "two entries, in order");
+        assert_eq!((look.at[0].get_ref().if_true.as_deref(), look.at[0].get_ref().hour), (Some("lit"), Some(6.0)));
+        assert_eq!((look.at[1].get_ref().if_false.as_deref(), look.at[1].get_ref().snow), (Some("lit"), Some(1.0)));
+        assert_eq!(m.picture[0].get_ref().light, 3.0);
+        assert!(toml::from_str::<MapFile>(&text.replace("snow = 0.5", "speed = 2")).is_err(), "an unknown key in [look] is an error");
+    }
+
+    #[test]
+    fn without_a_look_it_is_none() {
+        let text = "title = \"t\"\nstart_date = \"1300-04-01\"\nrelations = [[3,3,0,-3],[3,3,0,-3],[0,0,3,-2],[-3,-3,-2,3]]\n\n[hero]\ncell = [5, 5]\nclasses = [\"knight\"]\ngold = 100\n\n[victory]\nkind = \"defeat_all\"\n";
+        let m: MapFile = toml::from_str(text).unwrap_or_else(|e| panic!("{e}"));
+        assert!(m.look.is_none());
     }
 }
