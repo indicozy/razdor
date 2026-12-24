@@ -292,12 +292,19 @@ impl Dialog {
     }
 
     /// Razdor's package feature: the window of a package story's `victory` (the original's victory
-    /// picture `Stnd-2`, as a scenario's ending shows it). Its OK goes to the main menu.
-    pub fn package_victory() -> Dialog {
+    /// picture `Stnd-2`, as a scenario's ending shows it). `words` are the map's title and its
+    /// `[victory]` message, when it has one: they replace the stock title, which speaks of an enemy.
+    /// Its OK goes to the main menu.
+    pub fn package_victory(words: Option<(String, String)>) -> Dialog {
         let ini = |key: &str, ours: &'static str| {
             super::chrome::ui_text("Event", key).filter(|_| razdor::i18n::lang() == razdor::i18n::Lang::Ru).unwrap_or_else(|| tr(ours).to_string())
         };
-        let mut d = Dialog::new(ini("VictoryTitle", razdor::i18n::n_("Victory over the enemy!")));
+        let (title, text) = match words {
+            Some((title, text)) => (title, vec![text]),
+            None => (ini("VictoryTitle", razdor::i18n::n_("Victory over the enemy!")), Vec::new()),
+        };
+        let mut d = Dialog::new(title);
+        d.text = text;
         d.picture = super::chrome::win_ugs("Stnd-2").map(Picture::Still);
         d.chord = true;
         d.package_end = true;
@@ -1656,6 +1663,15 @@ fn draw_village_event(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Optio
 
 #[cfg(test)]
 mod tests {
+    /// A package map's own victory words replace the stock ones; without them the window is as before.
+    #[test]
+    fn a_package_victory_shows_the_maps_own_words() {
+        let own = super::Dialog::package_victory(Some(("The yard".into(), "All are home.".into())));
+        assert_eq!((own.title.as_str(), own.text.as_slice(), own.package_end), ("The yard", ["All are home.".to_string()].as_slice(), true));
+        let stock = super::Dialog::package_victory(None);
+        assert!(!stock.title.is_empty() && stock.text.is_empty() && stock.package_end);
+    }
+
     #[test]
     fn scene_picture_keeps_proportions_and_stops_at_twice_its_size() {
         assert_eq!(scene_picture(64.0, 48.0, 1000.0, 1000.0), (128.0, 96.0));

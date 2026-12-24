@@ -2835,6 +2835,8 @@ pub(crate) mod tests {
 
         let meta = meta_of(&g, SaveKind::Manual, "mid story").unwrap();
         assert_eq!(meta.scenario, opened.origin(), "the save names the package and its map");
+        let (title, words) = opened.victory_words().expect("the map has a victory message");
+        assert!(!title.is_empty() && !title.contains("#VICTORY") && !words.is_empty(), "{title}: {words}");
         let bytes = encode(&meta, &g).unwrap();
         let install = Install { dir: Path::new("."), content: demo.clone(), pack: Some(&opened) };
         let (m, back) = decode(&bytes).unwrap();

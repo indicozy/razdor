@@ -46,6 +46,20 @@ pub struct Opened {
     pub story: Story,
 }
 
+impl Opened {
+    /// The map's title and its `[victory]` message, for the window of the story's `victory`; none
+    /// when the map has no message.
+    pub fn victory_words(&self) -> Option<(String, String)> {
+        let slot = usize::from(self.scenario.header.victory_event).checked_sub(1)?;
+        let event = self.scenario.events.get(slot)?;
+        if event.message.trim().is_empty() {
+            return None;
+        }
+        let title = event.title.strip_suffix("#VICTORY").unwrap_or(&event.title);
+        Some((title.to_string(), event.message.clone()))
+    }
+}
+
 /// The language the package's texts are read in: Russian when the game is, else English.
 pub fn lang() -> &'static str {
     if matches!(crate::i18n::lang(), crate::i18n::Lang::Ru) {

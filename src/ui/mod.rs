@@ -2678,7 +2678,7 @@ impl App {
             // window once the others are read; its OK leaves the game (P3). Only a package has an ending.
             if let (true, Some(end)) = (self.pack.is_some(), self.game.as_ref().and_then(Game::story_end)) {
                 let d = match end {
-                    razdor::rules::triggers::Ending::Victory => dialog::Dialog::package_victory(),
+                    razdor::rules::triggers::Ending::Victory => dialog::Dialog::package_victory(self.pack.as_ref().and_then(|p| p.victory_words())),
                     razdor::rules::triggers::Ending::Defeat => dialog::Dialog::defeat(last_save_path().is_some()),
                 };
                 self.dialogs.push_back(d);
