@@ -883,6 +883,8 @@ impl App {
         razdor::diag::play(&game.clock.label(), &play_game_line(&game, "package play"));
         self.game = Some(game);
         story::set_package_root(Some(opened.path.clone()));
+        // Razdor's package feature: the package's music plays on the map, its windows and in battles.
+        self.audio.set_package_music(package_music(&opened));
         self.pack = Some(opened);
         self.screen = Screen::WorldMap;
         Ok(())
@@ -1081,6 +1083,8 @@ impl App {
                     Screen::WorldMap
                 };
                 analytics::save_loaded(self, path, &game);
+                // Razdor's package feature: a save made in a package plays that package's music.
+                self.audio.set_package_music(self.pack.as_ref().and_then(package_music));
                 self.game = Some(game);
             }
             // A save made with another mod is told with its own words (the save names its ids).
@@ -2452,6 +2456,7 @@ impl App {
         if matches!(next, Some(Screen::MainMenu | Screen::ScenarioSelect)) {
             self.pack = None;
             story::set_package_root(None);
+            self.audio.set_package_music(None);
         }
         #[cfg(feature = "studio")]
         if self.studio_return.is_some() && matches!(next, Some(Screen::MainMenu | Screen::ScenarioSelect)) {
@@ -2680,4 +2685,23 @@ pub fn pack_requested() -> Option<Result<PackRequest, String>> {
         Some(folder) => Ok(PackRequest { folder: PathBuf::from(folder), map: value("--map"), hero }),
         None => Err("--pack: name a package folder".into()),
     })
+}
+
+/// Razdor's package feature: the package's music (`music` in map.toml), read through the package's
+/// own files (its folder or its `.rzpack`) by its path in the package. A file that cannot be read
+/// is logged and no music is set.
+fn package_music(opened: &razdor::pack::open::Opened) -> Option<audio::PackageMusic> {
+    let rel = opened.music.as_deref()?;
+    let files = match razdor::pack::files::Files::load(&opened.path) {
+        Ok(files) => files,
+        Err(e) => {
+            razdor::diag!("package music {rel}: {e}");
+            return None;
+        }
+    };
+    let Some(bytes) = files.get(rel) else {
+        razdor::diag!("package music {rel}: not in the package");
+        return None;
+    };
+    Some(audio::PackageMusic { name: rel.to_string(), bytes: Arc::new(bytes.to_vec()) })
 }
