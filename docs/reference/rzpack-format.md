@@ -68,6 +68,7 @@ Unknown fields are errors.
 |---|---|---|
 | `id` | yes | `[a-z0-9-]+` |
 | `version` | yes | `x.y.z`, numbers only |
+| `min_razdor` | no | 1 to 3 dotted numbers (`1.7.6`): the oldest Razdor that plays it; a newer mark is refused on open and on import, before the other fields are read |
 | `format` | yes | `1` |
 | `title` | yes | a text key |
 | `description` | no | a text key |

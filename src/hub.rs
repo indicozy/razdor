@@ -357,6 +357,10 @@ pub struct Entry {
     /// client ignores the field and lists it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_from: Option<String>,
+    /// The oldest Razdor the entry needs (`x.y.z`). A build older than the mark drops the entry in
+    /// [`Catalog::checked`]. Absent: any build. An older client ignores the field and lists the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_version: Option<String>,
     pub files: Vec<FileRef>,
 }
 
@@ -523,6 +527,18 @@ pub struct Catalog {
     pub packages: Vec<Entry>,
 }
 
+/// Drops the entries that need a Razdor newer than `ours` (their `min_version`); a mark that does not
+/// read as a version is kept. Each drop is logged. Takes the version so the tests can pass one.
+fn drop_newer_than(c: &mut Catalog, ours: &str) {
+    c.entries.retain(|e| match e.min_version.as_deref() {
+        Some(min) if crate::cloud::merge::newer_version(min, ours) => {
+            crate::diag!("index.json: {}: needs Razdor {min} or newer, this is {ours}: dropped", e.id);
+            false
+        }
+        _ => true,
+    });
+}
+
 impl Catalog {
     /// Reads a catalog. Refused whole when any string that becomes part of a path is not safe:
     /// an id, a file name, a path, a SHA-256. The SHA-256s are stored lower-cased.
@@ -547,6 +563,7 @@ impl Catalog {
         }
         // From here on the packages are ordinary entries: every check below and the Hub window see them so.
         c.entries.append(&mut c.packages);
+        drop_newer_than(&mut c, env!("CARGO_PKG_VERSION"));
         for e in &mut c.entries {
             // An id names a mod's folder (`mods/<id>/`) and the downloads' names: letters, digits, `-` and `_` only.
             if !safe_id(&e.id) || !e.requires.iter().all(|r| safe_id(r)) {
@@ -2064,6 +2081,7 @@ pub mod mock {
                 preview: None,
                 picture: None,
                 visible_from: None,
+                min_version: None,
                 base: String::new(),
                 rating: None,
                 files,
@@ -2100,6 +2118,7 @@ pub mod mock {
                 preview: None,
                 picture: None,
                 visible_from: None,
+                min_version: None,
                 base: "Community Update 1.2".into(),
                 rating: None,
                 files: vec![f],
@@ -3490,6 +3509,44 @@ mod tests {
         // Upper-case names are packages too.
         let upper = format!(r#"{{"format":1,"entries":[],"packages":[{{"id":"up","kind":"map","title":{{"ru":"x"}},"author":"a","version":"1","files":[{{"path":"packages/A.RZPACK","name":"A.RZPACK","size":1,"sha256":"{}"}}]}}]}}"#, "ab".repeat(32));
         assert!(Catalog::parse(upper.as_bytes()).unwrap().entry("up").is_some());
+    }
+
+    #[test]
+    fn a_newer_mark_drops_the_entry_and_an_older_equal_or_unreadable_one_is_kept() {
+        let entry = |id: &str, mark: Option<&str>| -> Entry {
+            let mark = mark.map(|m| format!(r#""min_version":"{m}","#)).unwrap_or_default();
+            serde_json::from_str(&format!(r#"{{"id":"{id}","kind":"map","title":{{"ru":"x"}},"author":"a","version":"1",{mark}"files":[]}}"#)).unwrap()
+        };
+        let mut c = Catalog { format: 1, entries: vec![entry("newer", Some("1.7.7")), entry("equal", Some("1.7.6")), entry("older", Some("1.7")), entry("big", Some("1.10.0")), entry("junk", Some("x.y")), entry("none", None)], ..Catalog::default() };
+        drop_newer_than(&mut c, "1.7.6");
+        let ids: Vec<&str> = c.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["equal", "older", "junk", "none"]);
+    }
+
+    #[test]
+    fn the_mark_drops_maps_and_packages_of_a_catalog_read_by_this_build() {
+        let sum = "ab".repeat(32);
+        let mark = |id: &str, kind: &str, name: &str, mark: Option<&str>| {
+            let mark = mark.map(|m| format!(r#""min_version":"{m}","#)).unwrap_or_default();
+            format!(r#"{{"id":"{id}","kind":"{kind}","title":{{"ru":"x"}},"author":"a","version":"1",{mark}"files":[{{"path":"x/{name}","name":"{name}","size":1,"sha256":"{sum}"}}]}}"#)
+        };
+        let ours = env!("CARGO_PKG_VERSION");
+        let json = format!(
+            r#"{{"format":1,"entries":[{},{},{},{}],"packages":[{},{}]}}"#,
+            mark("map-new", "map", "a.dtm", Some("999.0.0")),
+            mark("map-same", "map", "b.dtm", Some(ours)),
+            mark("map-old", "map", "c.dtm", Some("0.0.1")),
+            mark("map-none", "map", "d.dtm", None),
+            mark("pack-new", "map", "e.rzpack", Some("999.0.0")),
+            mark("pack-junk", "map", "f.rzpack", Some("soon")),
+        );
+        let c = Catalog::parse(json.as_bytes()).unwrap();
+        let ids: Vec<&str> = c.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["map-same", "map-old", "map-none", "pack-junk"]);
+        assert!(c.entry("map-new").is_none() && c.entry("pack-new").is_none());
+        // A mark is not written back: the catalog without it reads as before.
+        let json = serde_json::to_string(&Catalog::parse(br#"{"format":1,"entries":[]}"#).unwrap()).unwrap();
+        assert!(!json.contains("min_version"), "{json}");
     }
 
     #[test]

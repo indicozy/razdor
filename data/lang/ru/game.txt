@@ -693,6 +693,7 @@ Keep the old = Не заменять
 Maps added: {n} = Добавлено карт: {n}
 Nothing was added: the maps are already in the game. = Ничего не добавлено: такие карты уже есть в игре.
 Cannot copy the map: {e}. = Не удалось скопировать карту: {e}.
+This map needs Razdor {version} or newer: update the game. = Этой карте нужен Раздор {version} или новее: обновите игру.
 «{file}» uses units or items that are not in your game ({ids}): it needs a mod. It cannot be started. = «{file}» использует воинов или предметы, которых нет в вашей игре ({ids}): ей нужен мод. Начать её нельзя.
 The map «{title}» uses units or items that are not in your game ({ids}). It needs a mod, so it cannot be started. = Карта «{title}» использует воинов или предметы, которых нет в вашей игре ({ids}). Ей нужен мод, поэтому её нельзя начать.
 The save «{name}» uses units or items that are not in your game ({ids}). It was made with another mod: choose that mod and load it again. = Сохранение «{name}» использует воинов или предметы, которых нет в вашей игре ({ids}). Оно сделано с другим модом: выберите этот мод и загрузите снова.

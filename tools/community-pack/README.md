@@ -153,6 +153,7 @@ Each package is a `map` entry whose files all end with `.rzpack`; its id must di
 `Catalog::checked` in `src/hub.rs` refuses the catalog otherwise, then moves the packages to the end of `entries`.
 An installed package is written to `packages/<name>` in the hub folder. This tool does not write a `packages`
 section yet: `build.py` emits `index.json` with `entries` only.
+An entry's optional `min_version` (`x.y.z`) hides it from a Razdor older than the mark: `drop_newer_than` in `src/hub.rs` drops it when the catalog is read, and `installed.json` is not touched.
 
 ## Run
 

@@ -17,6 +17,7 @@ use crate::dt::install::DtInstall;
 use crate::rules::game::Game;
 use crate::rules::save::{fnv1a, ScenarioRef};
 use crate::rules::triggers::{self, Story};
+use crate::trf;
 
 /// A package's map, opened: what a game of it needs.
 #[derive(Clone, Debug)]
@@ -109,8 +110,23 @@ impl Opened {
 
 /// Reads the package at `path` and opens its first map (`map` names another) on `install`. The
 /// errors are for a person: the package does not read or check, or the map does not compile.
+/// The message for a package that needs a Razdor newer than this build, or None. Reads only `min_razdor`
+/// from package.toml, leniently: the table's other fields may be ones this build does not know, so the
+/// package is refused here before it is parsed (and before an unknown field would fail the parse).
+pub fn too_new(files: &Files) -> Option<String> {
+    let table: toml::Table = toml::from_str(files.text("package.toml")?).ok()?;
+    let min = table.get("min_razdor")?.as_str()?;
+    if !crate::cloud::merge::newer_version(min, env!("CARGO_PKG_VERSION")) {
+        return None;
+    }
+    Some(trf!("This map needs Razdor {version} or newer: update the game.", version = min))
+}
+
 pub fn open(path: &Path, map: Option<&str>, lang: &str, install: &DtInstall) -> Result<Opened, String> {
     let files = Files::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(text) = too_new(&files) {
+        return Err(text);
+    }
     let hash = package_hash(&files);
     let (package, _) = Package::parse(files);
     let report = check(&package);
@@ -519,6 +535,32 @@ mod tests {
             }
         }
         low
+    }
+
+    /// A copy of the example package with `package.toml` edited by `edit`.
+    fn example_with(edit: impl Fn(&str) -> String) -> Files {
+        let mut files = Files::from_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packs/hello-story")).unwrap();
+        let text = edit(files.text("package.toml").unwrap());
+        files.insert("package.toml", text);
+        files
+    }
+
+    #[test]
+    fn a_package_that_needs_a_newer_razdor_is_refused_before_its_other_fields_are_read() {
+        // An unknown field would fail the whole parse: the version text comes first.
+        let newer = example_with(|t| format!("future_field = 1\nmin_razdor = \"999.0.0\"\n{t}"));
+        assert_eq!(too_new(&newer).as_deref(), Some("This map needs Razdor 999.0.0 or newer: update the game."));
+    }
+
+    #[test]
+    fn a_package_that_needs_this_razdor_or_an_older_one_is_not_refused() {
+        let ours = env!("CARGO_PKG_VERSION");
+        assert_eq!(too_new(&example_with(|t| format!("min_razdor = \"{ours}\"\n{t}"))), None);
+        assert_eq!(too_new(&example_with(|t| format!("min_razdor = \"0.0.1\"\n{t}"))), None);
+        // A mark that is not a version, and a package.toml that does not parse, are not this check's business.
+        assert_eq!(too_new(&example_with(|t| format!("min_razdor = \"soon\"\n{t}"))), None);
+        assert_eq!(too_new(&example_with(|_| "not = [toml".to_string())), None);
+        assert_eq!(too_new(&example_with(|t| t.to_string())), None);
     }
 
     /// Plays the first battle of a package that stops for its story, for every class the map

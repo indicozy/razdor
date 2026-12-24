@@ -876,6 +876,7 @@ a mod's files to `mods/<id>/files/<path inside the mod>` (a mod ships only what 
 base install), the record in `installed.json` (version, title, `requires`, files). `Hub::remove()` refuses a
 mod still needed and removes a mod's whole folder.
 
+An entry's optional `min_version` (`x.y.z`) drops it from the catalog in a Razdor older than the mark (`drop_newer_than`, logged); a package's `min_razdor` is refused on open and on import with "This map needs Razdor … or newer" (`pack::open::too_new`).
 The catalog's optional top-level `packages` array lists Razdor's package maps (`.rzpack`), in a section of their own:
 versions before 1.7.6 cannot install or play them and ignore a field they do not know. `Catalog::checked` refuses a
 package unless its kind is `map`, it has files and every file name ends with `.rzpack` (any case), and its id is not

@@ -328,11 +328,22 @@ fn check_manifest(pkg: &Package, r: &mut Report) {
             "check the name of the base package",
         );
     }
+    if let Some(v) = &m.min_razdor {
+        if !valid_min_razdor(v) {
+            r.error_hint(FILE, line("min_razdor"), format!("min_razdor \"{v}\" is not a Razdor version"), "use one to three numbers, e.g. \"1.7.6\"");
+        }
+    }
     for req in &m.requires {
         if let Err(e) = manifest::parse_requirement(req) {
             r.error_hint(FILE, line("requires"), format!("requires: {e}"), "write each entry as id@version, e.g. \"elves-pack@^1.0\"");
         }
     }
+}
+
+/// `min_razdor` is one to three dotted numbers (`1`, `1.7`, `1.7.6`).
+fn valid_min_razdor(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    (1..=3).contains(&parts.len()) && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Rule 2: at least one language.
