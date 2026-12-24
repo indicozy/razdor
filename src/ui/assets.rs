@@ -111,11 +111,11 @@ pub fn team_color(team: Team) -> Color {
 
 impl Assets {
     /// The original unit whose pictures stand for `kind`: a demo unit's stand-in, original
-    /// content its own `GlobalIndex`.
+    /// content its own `GlobalIndex`, a package's unit its base's.
     fn dt_id(&self, kind: UnitId) -> Option<u32> {
         match self.content.unit(kind).extra.get("Key") {
             Some(key) => dt_stand_in(key),
-            None => Some(kind.0),
+            None => Some(razdor::pack::compile::picture_id(&self.content.unit(kind).extra, kind.0)),
         }
     }
 
@@ -182,7 +182,7 @@ impl Assets {
         if self.content.item(item).extra.contains_key("Key") {
             return None;
         }
-        self.dt.as_ref()?.item_icon(item.0)
+        self.dt.as_ref()?.item_icon(razdor::pack::compile::picture_id(&self.content.item(item).extra, item.0))
     }
 
     /// The start's assets, with the install already read (`ui::prep_line::read_install`).

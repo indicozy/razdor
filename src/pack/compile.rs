@@ -282,6 +282,15 @@ pub fn package_defs(pkg: &Package, base: &Base, lang: &str) -> PackageDefs {
 }
 
 /// The texts of a package in one language, with the other languages as the fallback.
+/// The key of a package unit's or item's `extra` with the `GlobalIndex` of the base game's one it draws the pictures
+/// of: its own id (from 200) has none in the install. Read with [`picture_id`].
+const PICTURE_OF: &str = "PictureOf";
+
+/// The base game's id whose pictures the unit or item `id` with these `extra` keys draws: its own, but for a package's.
+pub fn picture_id(extra: &BTreeMap<String, String>, id: u32) -> u32 {
+    extra.get(PICTURE_OF).and_then(|v| v.parse().ok()).unwrap_or(id)
+}
+
 struct Texts<'a> {
     pkg: &'a Package,
     lang: &'a str,
@@ -306,7 +315,8 @@ fn unit_def(pkg: &Package, ids: &BTreeMap<&str, u32>, base: &Base, texts: &Texts
     let (mut def, root) = match &s.base {
         Ref::Dt { kind: DtKind::Unit, alias } => {
             let gi = aliases::resolve(DtKind::Unit, alias).ok_or_else(|| format!("unknown base `dt:{alias}`"))?;
-            let def = base.units.iter().find(|d| d.id == gi).cloned().ok_or_else(|| format!("the install has no unit {gi} (`dt:{alias}`)"))?;
+            let mut def = base.units.iter().find(|d| d.id == gi).cloned().ok_or_else(|| format!("the install has no unit {gi} (`dt:{alias}`)"))?;
+            def.extra.insert(PICTURE_OF.into(), gi.to_string());
             (def, gi)
         }
         Ref::Local { id: local } => unit_def(pkg, ids, base, texts, local, depth + 1)?,
@@ -352,7 +362,9 @@ fn item_def(pkg: &Package, ids: &BTreeMap<&str, u32>, base: &Base, texts: &Texts
     let mut def = match &s.base {
         Ref::Dt { kind: DtKind::Item, alias } => {
             let gi = aliases::resolve(DtKind::Item, alias).ok_or_else(|| format!("unknown base `dt:item/{alias}`"))?;
-            base.items.iter().find(|d| d.id == gi).cloned().ok_or_else(|| format!("the install has no item {gi} (`dt:item/{alias}`)"))?
+            let mut def = base.items.iter().find(|d| d.id == gi).cloned().ok_or_else(|| format!("the install has no item {gi} (`dt:item/{alias}`)"))?;
+            def.extra.insert(PICTURE_OF.into(), gi.to_string());
+            def
         }
         Ref::Local { id: local } => item_def(pkg, ids, base, texts, local, depth + 1)?,
         other => return Err(format!("base `{other}` is not an item")),
@@ -1311,6 +1323,9 @@ mod tests {
         assert_eq!(c.pictures, vec![(200, 10), (201, 10)], "both draw the knight's picture (frame of unit 1)");
         assert_eq!(c.items.len(), 1);
         assert_eq!(c.items[0].id, 200);
+        assert!(c.units.iter().all(|u| picture_id(&u.extra, u.id) == 1), "both draw unit 1's portrait");
+        assert!(picture_id(&c.items[0].extra, 200) < 200, "the item draws its base's icon");
+        assert_eq!(picture_id(&BTreeMap::new(), 7), 7, "a unit of the game draws its own");
         assert_eq!(c.items[0].cost, 500, "the item's cost overrides its base");
         assert_eq!(c.scenario.header.heroes[0].troops[0].unit, 200, "a troop slot holds the package's id");
     }
