@@ -454,6 +454,9 @@ pub struct App {
     /// story is attached to saves (`save::Install::pack`), so a package save loads with it. Cleared
     /// when the game is left for the main menu. None without a package.
     pack: Option<razdor::pack::open::Opened>,
+    /// The folders of the packages this run opened (`start_package`: the list, `--pack`, the studio),
+    /// newest last, at most [`OPENED_PACKAGES_KEPT`]. A save's package is looked for among them.
+    opened_packages: Vec<std::path::PathBuf>,
     /// The F1 key list is open over the screen.
     help: bool,
     /// The key list was opened this frame by a button (`ExitChoice::Keys`): the press that
@@ -572,8 +575,34 @@ fn install_entries(install: Option<&razdor::dt::install::DtInstall>) -> Vec<Scen
         .collect()
 }
 
-/// The package a save of `origin` was made with, among `folders` in order (the folder the save
-/// names, then the packages folder). Only the same package counts: id, version, hash and map.
+/// How many opened packages' folders the run keeps for the saves that name them.
+const OPENED_PACKAGES_KEPT: usize = 64;
+
+/// The folders a save's package is looked for in, in order, from the trusted folders only (the
+/// packages folder, the packages this run opened, the studio's). The path the save names is never a
+/// candidate and is never opened, statted or canonicalised: it is compared as text with the trusted
+/// folders, so an equal one is tried first. A save may come from another player (a network path).
+fn package_candidates(saved: &str, trusted: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let equal = trusted.iter().filter(|p| p.display().to_string() == saved);
+    let others = trusted.iter().filter(|p| p.display().to_string() != saved);
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    for p in equal.chain(others) {
+        if !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// The package a save of `origin` was made with, among the trusted folders (see [`package_candidates`]).
+/// Only the same package counts: id, version, hash and map.
+fn package_of_saved_path(install: &razdor::dt::install::DtInstall, origin: &save::ScenarioRef, trusted: &[std::path::PathBuf]) -> Option<razdor::pack::open::Opened> {
+    let save::ScenarioRef::Pack { path, .. } = origin else { return None };
+    package_of_save(install, origin, &package_candidates(path, trusted))
+}
+
+/// The package a save of `origin` was made with, among `folders` in order. Only the same package
+/// counts: id, version, hash and map.
 fn package_of_save(install: &razdor::dt::install::DtInstall, origin: &save::ScenarioRef, folders: &[std::path::PathBuf]) -> Option<razdor::pack::open::Opened> {
     let save::ScenarioRef::Pack { map, .. } = origin else { return None };
     folders.iter().find_map(|p| razdor::pack::open::open(p, Some(map), razdor::pack::open::lang(), install).ok().filter(|o| o.same_package(origin)))
@@ -627,6 +656,7 @@ impl App {
             #[cfg(feature = "studio")]
             studio_return: None,
             pack: None,
+            opened_packages: Vec::new(),
             help: false,
             help_fresh: false,
             custom: None,
@@ -941,6 +971,12 @@ impl App {
         razdor::diag::play(&game.clock.label(), &play_game_line(&game, "package play"));
         self.game = Some(game);
         story::set_package_root(Some(opened.path.clone()));
+        if !self.opened_packages.contains(&opened.path) {
+            self.opened_packages.push(opened.path.clone());
+            if self.opened_packages.len() > OPENED_PACKAGES_KEPT {
+                self.opened_packages.remove(0);
+            }
+        }
         self.pack = Some(opened);
         self.screen = Screen::WorldMap;
         Ok(())
@@ -1107,18 +1143,21 @@ impl App {
         }
     }
 
-    /// The package a save of `origin` was made with: the folder it names, else one in the packages
-    /// folder. Only the same package counts (id, version, hash and map), see [`Opened::same_package`].
+    /// The package a save of `origin` was made with, from the trusted folders only: the packages
+    /// folder, the packages this run opened, the one on screen and the studio's. The path the save
+    /// names is never opened (see [`package_candidates`]). Only the same package counts (id, version,
+    /// hash and map), see [`Opened::same_package`].
     fn saved_package(&self, origin: &save::ScenarioRef) -> Option<razdor::pack::open::Opened> {
-        let save::ScenarioRef::Pack { path, .. } = origin else { return None };
         let install = &self.assets.dt.as_ref()?.install;
-        let mut folders = vec![std::path::PathBuf::from(path)];
+        let mut trusted: Vec<std::path::PathBuf> = self.opened_packages.clone();
+        trusted.extend(self.pack.as_ref().map(|p| p.path.clone()));
+        trusted.extend(self.audio.settings.studio_package.as_ref().map(std::path::PathBuf::from));
         if let Some(local) = razdor::hub::local_dir() {
             if let Ok(dir) = std::fs::read_dir(razdor::hub::packages_dir(&local)) {
-                folders.extend(dir.flatten().map(|e| e.path()));
+                trusted.extend(dir.flatten().map(|e| e.path()));
             }
         }
-        package_of_save(install, origin, &folders)
+        package_of_saved_path(install, origin, &trusted)
     }
 
     fn load(&mut self, path: &std::path::Path) {
@@ -2842,8 +2881,8 @@ mod package_listing_tests {
 mod package_save_tests {
     use super::*;
 
-    /// A save's package is found by its origin (id, version, hash and map), in the folder it names or
-    /// the packages folder; a missing or a changed package is not the save's.
+    /// A save's package is found by its origin (id, version, hash and map), among the trusted folders
+    /// (here the packages folder); a missing or a changed package is not the save's.
     #[test]
     fn a_save_finds_its_package_by_the_same_id_version_hash_and_map() {
         let Ok(install) = razdor::dt::install::DtInstall::from_env() else {
@@ -2859,15 +2898,53 @@ mod package_save_tests {
         let opened = razdor::pack::open::open(&folder, None, razdor::pack::open::lang(), &install).expect("the example opens");
         let origin = opened.origin();
         let missing = root.join("missing");
-        let found = package_of_save(&install, &origin, &[missing.clone(), folder.clone()]);
-        let _ = std::fs::remove_dir_all(&root);
+        let found = package_of_saved_path(&install, &origin, &[missing.clone(), folder.clone()]);
         assert!(found.is_some_and(|p| p.same_package(&origin)), "the package is found in the packages folder");
-        assert!(package_of_save(&install, &origin, &[missing]).is_none(), "a missing package is not found");
+        assert!(package_of_saved_path(&install, &origin, &[missing]).is_none(), "a missing package is not found");
         let mut changed = origin.clone();
         if let save::ScenarioRef::Pack { hash, .. } = &mut changed {
             *hash ^= 1;
         }
-        assert!(package_of_save(&install, &changed, &[folder]).is_none(), "a changed package is not the save's");
+        assert!(package_of_saved_path(&install, &changed, std::slice::from_ref(&folder)).is_none(), "a changed package is not the save's");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A save naming a valid, matching package outside the trusted folders finds nothing: the path it
+    /// names is not a candidate. The same package, once the run has opened it, is found.
+    #[test]
+    fn a_save_does_not_open_the_package_it_names_outside_the_trusted_folders() {
+        let Ok(install) = razdor::dt::install::DtInstall::from_env() else {
+            eprintln!("skipped: no install (RAZDOR_DT_DIR)");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("razdor-package-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let hub_packages = razdor::hub::packages_dir(&root.join("hub"));
+        let outside = root.join("elsewhere").join("hello-story");
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packs/hello-story");
+        copy_example(&example, &outside);
+        let opened = razdor::pack::open::open(&outside, None, razdor::pack::open::lang(), &install).expect("the example opens");
+        let origin = opened.origin();
+        let none = package_of_saved_path(&install, &origin, std::slice::from_ref(&hub_packages));
+        assert!(none.is_none(), "a package the save names outside the trusted folders is not found");
+        let found = package_of_saved_path(&install, &origin, std::slice::from_ref(&outside));
+        assert!(found.is_some_and(|p| p.same_package(&origin)), "a package the run opened is found");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The candidate builder: a saved path is never a candidate by itself (a network path too); a
+    /// trusted folder equal to the saved text is tried first. Pure: nothing is opened or statted.
+    #[test]
+    fn a_saved_path_is_never_a_candidate() {
+        let share = r"\\host\share\x";
+        assert!(package_candidates(share, &[]).is_empty(), "no trusted folder, no candidate");
+        let trusted = vec![std::path::PathBuf::from("/hub/packages/a"), std::path::PathBuf::from("/hub/packages/b")];
+        let c = package_candidates(share, &trusted);
+        assert_eq!(c, trusted, "the trusted folders only, in their order");
+        assert!(!c.iter().any(|p| p.display().to_string().contains("host")), "the saved path is not a candidate");
+        let c = package_candidates("/hub/packages/b", &trusted);
+        assert_eq!(c.first().map(|p| p.display().to_string()), Some("/hub/packages/b".to_string()), "an equal trusted folder is tried first");
+        assert_eq!(c.len(), 2, "no candidate is listed twice");
     }
 
     fn copy_example(from: &std::path::Path, to: &std::path::Path) {

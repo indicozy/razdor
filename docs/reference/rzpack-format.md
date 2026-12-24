@@ -40,22 +40,25 @@ Anything not listed here is not read yet. The code is `src/pack/`; the tool is `
 ## How a save finds its package
 
 A save of a package game names the package by its id, version, content hash, map and the path it was
-read from (`ScenarioRef::Pack`). The path is a hint. A load opens a package only from:
+read from (`ScenarioRef::Pack`). The path is text only: a save may come from another player, on a
+network share too, so a load never opens, stats or canonicalises the path a save names. A load looks
+only in these trusted folders, in this order:
 
-- the list `packages.json` in Razdor's data folder (`platform::app_dir()`, `pack::trust`): every
-  package the player opened with `razdor --pack` (or `RAZDOR_PACK`), with its canonical path, id,
-  version and hash, the newest first, at most 512 entries;
+- the folder the save's path equals as text, if it is one of the trusted folders below (tried first);
+- the packages this run opened: the package on screen, every package opened from the package list,
+  `--pack` or the studio (`start_package`), and the studio's last package (`settings.studio_package`);
 - the Hub's `packages/` folder (`<hub>/packages/`): its folders and `.rzpack` files. The Hub installs a
-  catalog package there (`<id>-<version>.rzpack`) or imports a file the player picks, and records it in the
-  trusted list too. A newer version is added beside the older ones: no installed version's file is removed
-  by an install or an import, so a save of an older version still finds its file. The same id and version
-  with other bytes is refused (raise the version instead).
+  catalog package there (`<id>-<version>.rzpack`) or imports a file the player picks. A newer version is
+  added beside the older ones: no installed version's file is removed by an install or an import, so a
+  save of an older version still finds its file. The same id and version with other bytes is refused
+  (raise the version instead).
 
 A candidate is opened and must match the save's id, version, hash and map (`Opened::same_package`;
-the path is not compared). The save's path is opened only when it canonicalises to a listed path of
-that same package. When no candidate matches, the load says that the package is missing and asks
-the player to open it first (`razdor --pack <path>`). A save made before the list existed needs one
-`razdor --pack` run of its package before it loads.
+the path is not compared). A save's own path that is not a trusted folder is never a candidate, so a
+valid copy of the package outside those folders does not load. When no candidate matches, the load says
+that the package is missing and asks the player to open it first (`razdor --pack <path>`), and the
+current game stays. Restart and the battle restart use only the package already open, never a path
+from a save.
 
 ## `package.toml`
 
@@ -391,9 +394,9 @@ from 200 up, in order of first mention. The story's `army_names` and `building_n
 the trace.
 
 **Saves.** A package game saves like the others: its save names the package (`ScenarioRef::Pack`:
-id, version, content hash, the path it was read from, and the map's id). The hash is FNV-1a over
-the package's files (`pack::open::package_hash`). A load reads the package from that path again
-(`ui/pack_play.rs` `ensure_pack`), checks the hash and the map, attaches the story and keeps the
+id, version, content hash, the path it was read from as text, and the map's id). The hash is FNV-1a over
+the package's files (`pack::open::package_hash`). A load finds the package among the trusted folders
+(«How a save finds its package»; `ui/mod.rs` `saved_package`), checks the hash and the map, attaches the story and keeps the
 saved state (variables, fired triggers, the dread's generator, spawned armies). A package that is
 gone or changed refuses the load with «the package {id} {version} … is missing or has changed: open
 it again from its file», and nothing panics. A save of a map of the install is unchanged, and an
@@ -767,7 +770,7 @@ days`), and the run's threads leave two cores free. `run_test` in the studio end
   new game on the package's map, after the install's map list. The package is checked and compiled
   on the install; the game opens on the hero window, and the package's story starts with it. A
   package game saves: its save names the package (see «Running a story» and «How a save finds its
-  package»), and a load finds it again among the packages the player opened.
+  package»), and a load finds it again among the trusted folders (never by opening the saved path).
 
 Off-screen: `RAZDOR_PACK=<path> RAZDOR_SCENE=map:<map-id>` renders the package's map (the
 `offscreen-snapshot` skill).

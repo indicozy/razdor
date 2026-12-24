@@ -112,6 +112,17 @@ pub fn valid_package_id(s: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A package id names a folder and a file (the next task names files by it): no separator, no
+    /// `..`, no drive `:`, never empty.
+    #[test]
+    fn package_ids_are_plain_names() {
+        assert!(valid_package_id("elves-pack"));
+        assert!(valid_package_id("hello-story2"));
+        for bad in ["", "a/b", r"a\b", "..", "a..b", "c:x", "../x", "Upper", "a_b", " a", "a.b"] {
+            assert!(!valid_package_id(bad), "{bad:?} is not a package id");
+        }
+    }
+
     #[test]
     fn accepts_the_grammar() {
         assert_eq!(Ref::parse("dt:knight"), Ok(Ref::Dt { kind: DtKind::Unit, alias: "knight".into() }));
