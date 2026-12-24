@@ -679,6 +679,21 @@ impl App {
         }
     }
 
+    /// Razdor package feature: a `wait_hours` action's wait starts once the world map shows with no window
+    /// open and no story end waiting (each frame). The window of a wait ends it as any wait; the player stops it.
+    fn poll_story_wait(&mut self) {
+        if !matches!(self.screen, Screen::WorldMap) || !self.dialogs.is_empty() {
+            return;
+        }
+        let Some(g) = self.game.as_mut() else { return };
+        if g.story_end().is_some() {
+            return;
+        }
+        if let Some(hours) = g.take_story_wait() {
+            g.begin_wait(hours);
+        }
+    }
+
     /// Takes the hub maps' repair once it is done (each frame): the restored maps join the list, and
     /// a map that could not be restored is said so.
     fn poll_map_repair(&mut self) {
@@ -1657,6 +1672,7 @@ impl App {
             self.poll_map_lacking();
             self.poll_lacking();
             self.poll_map_repair();
+            self.poll_story_wait();
         });
         // The screen's orientation from the settings (Android; applied at start and on each change).
         #[cfg(target_os = "android")]

@@ -38,7 +38,7 @@ pub const EVENTS: [&str; 15] = [
 /// The conditions (`if`). Each is a table with one of these keys (its kind).
 pub const CONDITIONS: [&str; 10] = ["var", "random", "hero_at", "army_at", "has_named_unit", "has_item", "gold", "army_alive", "building_owner", "has_spell"];
 /// The actions (`then`), each a table with one of these keys.
-pub const ACTIONS: [&str; 32] = [
+pub const ACTIONS: [&str; 33] = [
     "set",
     "add",
     "random_var",
@@ -71,6 +71,7 @@ pub const ACTIONS: [&str; 32] = [
     "complete_quest",
     "restore_army",
     "call_off_battle",
+    "wait_hours",
 ];
 /// The keys that are arguments, not kinds. A kind key is one of the lists above; a key here
 /// never is. Each argument of the vocabulary (`vocab::VOCAB`) is here (a test checks it).
@@ -495,6 +496,9 @@ pub enum Action {
     /// were when it began (outside a battle it does nothing). Actions on an army before it in the same list
     /// are undone by it: `razdor-pack check` warns.
     CallOffBattle,
+    /// `wait_hours = n` (1 to 24): the player's wait of n hours, started once the world map shows with no window
+    /// open. Map time runs in it, so armies move. Razdor package feature.
+    WaitHours(u32),
 }
 
 /// A map figure: a unit's (its kind's picture, `dt:<alias>`) or an army model's (`model = "bandits"`).
@@ -1075,6 +1079,14 @@ pub fn parse_action(t: &Table) -> Res<Action> {
                 Some(true) => Ok(Action::CallOffBattle),
                 _ => bad("`call_off_battle` is written `call_off_battle = true`", "it ends the running battle with no winner"),
             }
+        }
+        "wait_hours" => {
+            check_args(t, kind, &[])?;
+            let hours = int_of(v, "`wait_hours`")?;
+            if !(1..=24).contains(&hours) {
+                return bad("`wait_hours` is 1 to 24 hours", "e.g. `wait_hours = 2`");
+            }
+            Ok(Action::WaitHours(hours as u32))
         }
         "restore_army" => {
             check_args(t, kind, &[])?;

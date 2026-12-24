@@ -33,6 +33,12 @@ impl Game {
         self.story.as_deref()
     }
 
+    /// The hours of a `wait_hours` action, handed out once: the interface starts the player's wait with
+    /// [`Game::begin_wait`] (a later action replaced an earlier one; the story's end cleared it).
+    pub fn take_story_wait(&mut self) -> Option<u32> {
+        self.triggers.wait.take()
+    }
+
     /// The package's ending, once a `victory` or `defeat` action ran.
     pub fn story_end(&self) -> Option<Ending> {
         self.triggers.ended

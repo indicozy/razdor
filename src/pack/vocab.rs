@@ -730,6 +730,15 @@ pub const VOCAB: &[Entry] = &[
         about: "The running battle ends with no winner: the squad and the armies are put back as the battle began, with no dead, experience or loot. Outside a battle it does nothing.",
         example: r#"{ call_off_battle = true }"#,
     },
+    Entry {
+        section: Section::Action,
+        name: "wait_hours",
+        value: Some(Ty::Int),
+        keys: &[],
+        aliases: &[],
+        about: "The player's wait of 1 to 24 hours starts once the world map shows with no window open: map time runs, so armies move. A later one replaces an earlier one; the story's end clears it.",
+        example: r#"{ wait_hours = 2 }"#,
+    },
 ];
 
 /// The entries of one section, in the table's order.

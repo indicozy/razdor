@@ -193,6 +193,9 @@ pub enum Act {
     /// The running battle ends with no winner: the armies and the squad are put back as the battle began
     /// (`call_off_battle`). Outside a battle it does nothing.
     CallOffBattle,
+    /// `wait_hours = n` (1 to 24): the player's wait of `n` hours starts once the screen is the world map with
+    /// no window open (`Game::take_story_wait`). A later one replaces an earlier one; the story's end clears it.
+    WaitHours(u32),
 }
 
 /// A trigger of a package's story, resolved.
@@ -332,6 +335,9 @@ pub struct TriggerState {
     pub spawned: BTreeSet<ArmyId>,
     /// The story's end, once a `victory` or `defeat` action ran.
     pub ended: Option<Ending>,
+    /// The hours of a `wait_hours` action not yet handed to the interface (`take_story_wait`). Never saved.
+    #[serde(skip)]
+    pub wait: Option<u32>,
     /// Goal arrivals queued until the AI's tick is over (see [`crate::rules::ai::goals`]); never saved.
     #[serde(skip)]
     pub arrivals: Vec<crate::rules::ai::goals::Arrival>,

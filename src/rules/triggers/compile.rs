@@ -448,6 +448,7 @@ impl Builder<'_> {
             pt::Action::CompleteQuest(id) => Act::CompleteQuest(id.clone()),
             pt::Action::RestoreArmy => Act::RestoreArmy,
             pt::Action::CallOffBattle => Act::CallOffBattle,
+            pt::Action::WaitHours(hours) => Act::WaitHours(*hours),
             pt::Action::Ending(_) => return self.cut("end_campaign"),
         })
     }

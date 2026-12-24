@@ -91,6 +91,13 @@ impl Game {
                     self.note(Trace::End(*e));
                 }
                 self.triggers.ended.get_or_insert(*e);
+                self.triggers.wait = None;
+            }
+            Act::WaitHours(hours) => {
+                // Razdor package feature: a wait is the player's, started by the interface; after the ending none starts.
+                if self.triggers.ended.is_none() {
+                    self.triggers.wait = Some(*hours);
+                }
             }
             Act::Quest { id, title, text } => {
                 let minutes = self.clock.total_minutes() as u64;
@@ -734,6 +741,67 @@ mod tests {
         assert!(g.world.armies.iter().all(|a| a.id != 202), "the removal after the call-off is kept");
         let goal = g.world.armies.iter().find(|a| a.id == 201).and_then(|a| a.mind.goal.as_ref()).map(|x| x.goal.clone());
         assert_eq!(goal, Some(crate::rules::ai::goals::Goal::GoTo(cell)), "the goal after the call-off is kept, and army 201 stays");
+    }
+
+    #[test]
+    fn a_wait_hours_action_hands_its_hours_out_once() {
+        let mut g = game();
+        g.attach_story(story(&[], vec![], vec![]));
+        let s = g.story.clone().unwrap_or_default();
+        assert_eq!(g.take_story_wait(), None);
+        g.act(&Act::WaitHours(3), &s, &mut VecDeque::new());
+        assert!(!g.waiting(), "the action does not begin the wait");
+        assert_eq!(g.take_story_wait(), Some(3));
+        assert_eq!(g.take_story_wait(), None, "handed out once");
+    }
+
+    #[test]
+    fn a_later_wait_hours_replaces_an_earlier_one() {
+        let mut g = game();
+        g.attach_story(story(&[], vec![], vec![]));
+        let s = g.story.clone().unwrap_or_default();
+        g.act(&Act::WaitHours(2), &s, &mut VecDeque::new());
+        g.act(&Act::WaitHours(5), &s, &mut VecDeque::new());
+        assert_eq!(g.take_story_wait(), Some(5), "the later one stands");
+        assert_eq!(g.take_story_wait(), None);
+    }
+
+    #[test]
+    fn the_story_end_clears_a_pending_wait_and_none_starts_after_it() {
+        let mut g = game();
+        g.attach_story(story(&[], vec![], vec![]));
+        let s = g.story.clone().unwrap_or_default();
+        g.act(&Act::WaitHours(2), &s, &mut VecDeque::new());
+        g.act(&Act::End(Ending::Victory), &s, &mut VecDeque::new());
+        assert_eq!(g.take_story_wait(), None, "the end clears it");
+        g.act(&Act::WaitHours(4), &s, &mut VecDeque::new());
+        assert_eq!(g.take_story_wait(), None, "no wait after the ending");
+        assert_eq!(g.story_end(), Some(Ending::Victory));
+    }
+
+    #[test]
+    fn during_a_story_wait_an_army_walks_to_its_goal_and_army_arrives_fires() {
+        let mut g = game();
+        let hero = g.tile();
+        let at = g.world.map.grid.neighbours(hero).find(|&n| g.world.map.passable(n) && g.world.location_at(n).is_none()).expect("a free cell by the hero");
+        let target = g.world.map.grid.neighbours(at).find(|&n| n != hero && g.world.map.passable(n) && g.world.location_at(n).is_none()).expect("a free cell beyond");
+        let arrive = trig("arrive", When::ArmyArrives { army: 210, at: Some(target), building: None }, vec![], vec![Act::GiveGold(7)]);
+        g.attach_story(story(&[], vec![arrive], vec![]));
+        let s = g.story.clone().unwrap_or_default();
+        g.act(&Act::Spawn { army: 210, at, faction: 4, model: 5, troops: vec![unit("knight")] }, &s, &mut VecDeque::new());
+        g.act(&Act::ArmyGoal { army: 210, goal: Some(crate::rules::ai::goals::Goal::GoTo(target)) }, &s, &mut VecDeque::new());
+        g.drain_events();
+        let gold = g.gold;
+        g.act(&Act::WaitHours(2), &s, &mut VecDeque::new());
+        let hours = g.take_story_wait().expect("the wait is handed out");
+        g.begin_wait(hours);
+        let mut steps = 0;
+        while g.waiting() && steps < 10_000 {
+            g.tick(crate::rules::game::STEP_SECONDS);
+            steps += 1;
+        }
+        assert!(!g.waiting(), "the wait ran out");
+        assert_eq!(g.gold, gold + 7, "the army reached its cell during the wait and army_arrives fired");
     }
 
     #[test]
