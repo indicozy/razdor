@@ -1329,6 +1329,23 @@ pub fn maps_dir(local: &Path) -> PathBuf {
     local.join("maps")
 }
 
+/// Razdor's package feature: the folder of the packages the player has (`.rzpack` files, or folders
+/// of packages), in the hub's folder `local`.
+pub fn packages_dir(local: &Path) -> PathBuf {
+    local.join("packages")
+}
+
+#[cfg(test)]
+mod packages_dir_tests {
+    use super::*;
+
+    #[test]
+    fn packages_dir_is_the_packages_folder_of_the_hub() {
+        assert_eq!(packages_dir(Path::new("/hub")), Path::new("/hub").join("packages"));
+        assert_ne!(packages_dir(Path::new("/hub")), maps_dir(Path::new("/hub")));
+    }
+}
+
 /// The ad's text file in its folder: the keys the menu reads (`ui::ads`), plus the copy's version and picture.
 pub const AD_INI: &str = "ad.ini";
 

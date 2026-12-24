@@ -123,7 +123,7 @@ pub fn tick(install: Option<&DtInstall>, content: Option<&Content>) -> Option<Ve
         Poll::Got(picked) => picked,
     };
     // The size is checked before the file is read (`read_limited`): a huge pick is refused.
-    let read = map_import::read_limited(&picked.path, map_import::picked_limit(&picked.name));
+    let read = map_import::read_limited(&picked.path, read_limit(&picked.name));
     if picked.cached {
         let _ = std::fs::remove_file(&picked.path);
     }
@@ -138,6 +138,24 @@ pub fn tick(install: Option<&DtInstall>, content: Option<&Content>) -> Option<Ve
             return None;
         }
     };
+    // Razdor's package feature: a `.rzpack` (or a zip with `package.toml` at its top, whatever its
+    // name) is a package, copied into the packages folder under its id.
+    if is_package_name(&picked.name) || (!is_dtm(&picked.name) && is_package_archive(&bytes)) {
+        let Some(dir) = razdor::hub::local_dir() else {
+            notice(tr("Add a map…"), vec![trf!("Cannot copy the map: {e}.", e = "no folder")]);
+            return None;
+        };
+        return match import_package(&razdor::hub::packages_dir(&dir), &bytes) {
+            Ok(file) => {
+                notice(tr("Add a map…"), vec![file.clone()]);
+                Some(vec![file])
+            }
+            Err(message) => {
+                notice(tr("Add a map…"), vec![message]);
+                None
+            }
+        };
+    }
     let maps = match map_import::read_picked(&picked.name, &bytes) {
         Ok(maps) => maps,
         Err(e) => {
@@ -204,6 +222,68 @@ fn write(folder: &Path, maps: &[Map], replace: bool, mut refused: Vec<Refused>) 
     }
 }
 
+/// The size limit of a picked file: a `.DTm`'s (or an archive's), else the package format's, as a
+/// package's name may be lost on the phone (its content decides then).
+fn read_limit(name: &str) -> u64 {
+    if is_dtm(name) {
+        map_import::picked_limit(name)
+    } else {
+        razdor::pack::files::MAX_PACKAGE_BYTES
+    }
+}
+
+fn is_dtm(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("dtm"))
+}
+
+fn is_package_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("rzpack"))
+}
+
+/// Whether `bytes` is a package by its content: a zip with `package.toml` at its top.
+fn is_package_archive(bytes: &[u8]) -> bool {
+    razdor::pack::files::Files::from_zip(bytes).is_ok_and(|files| files.get("package.toml").is_some())
+}
+
+/// The file name of the package with `id`: the id must be a plain name (no separator, no "..",
+/// no leading dot), so the copy stays in the packages folder.
+fn package_file_name(id: &str) -> Option<String> {
+    let plain = !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    plain.then(|| format!("{id}.rzpack"))
+}
+
+/// Checks the package in `bytes` and writes it into `folder` as `<id>.rzpack`, through a temporary
+/// file renamed over the target (an older copy of the same id is replaced). The picked name is not
+/// used: the checked manifest's id names the file. Returns the file's name, or the message to show.
+pub(super) fn import_package(folder: &Path, bytes: &[u8]) -> Result<String, String> {
+    let files = razdor::pack::files::Files::from_zip(bytes).map_err(|e| import_error(&ImportError::BadArchive(e)))?;
+    let (package, _) = razdor::pack::load::Package::parse(files);
+    let report = razdor::pack::check::check(&package);
+    if let Some(first) = report.diagnostics.iter().find(|d| matches!(d.severity, razdor::pack::diag::Severity::Error)) {
+        let why = if first.file.is_empty() { first.message.clone() } else { format!("{}: {}", first.file, first.message) };
+        return Err(import_error(&ImportError::BadArchive(why)));
+    }
+    let Some(manifest) = package.manifest.as_ref() else {
+        return Err(import_error(&ImportError::BadArchive("no package.toml".to_string())));
+    };
+    let Some(file) = package_file_name(&manifest.id) else {
+        return Err(import_error(&ImportError::BadArchive(format!("the id «{}» is not a file name", manifest.id))));
+    };
+    std::fs::create_dir_all(folder).map_err(|e| trf!("Cannot copy the map: {e}.", e = e))?;
+    let target = folder.join(&file);
+    let temp = folder.join(format!(".{file}.{}.tmp", std::process::id()));
+    let copied = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, &target));
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&temp);
+        return Err(trf!("Cannot copy the map: {e}.", e = e));
+    }
+    Ok(file)
+}
+
 fn import_error(e: &ImportError) -> String {
     match e {
         ImportError::Unsupported => tr("Pick a .DTm file or a .zip archive.").to_string(),
@@ -259,7 +339,7 @@ fn start_picker() {
 fn desktop_dialog() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title(tr("Add a map…"))
-        .add_filter(tr("Discord Times maps and archives"), &["DTm", "dtm", "zip"])
+        .add_filter(tr("Discord Times maps and archives"), &["DTm", "dtm", "zip", "rzpack"])
         .add_filter(tr("All files"), &["*"])
         .pick_file()
 }
@@ -502,5 +582,99 @@ mod tests {
         assert_eq!(desktop_button_width(150.0, Some(400.0), 260.0), 260.0);
         // A row whose share of the window is below 150 keeps 150, as it does now.
         assert_eq!(desktop_button_width(150.0, Some(190.0), 120.0), 150.0);
+    }
+}
+
+#[cfg(test)]
+mod package_import_tests {
+    use super::*;
+    use razdor::pack::files::Files;
+
+    fn fixture() -> Files {
+        Files::from_dir(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/packs/hello-story"))).unwrap()
+    }
+
+    fn zip_of(files: &Files) -> Vec<u8> {
+        razdor::pack::archive::zip(files).unwrap()
+    }
+
+    fn with_manifest(mut files: Files, edit: impl Fn(&str) -> String) -> Files {
+        let text = files.text("package.toml").unwrap().to_string();
+        files.insert("package.toml", edit(&text));
+        files
+    }
+
+    /// A fresh folder under the system's temp folder (a test's own, removed by the test).
+    fn temp_folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("razdor-import-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_good_package_is_written_under_its_manifest_id() {
+        let dir = temp_folder("good");
+        let bytes = zip_of(&fixture());
+        assert_eq!(import_package(&dir, &bytes), Ok("hello-story.rzpack".to_string()));
+        assert_eq!(names(&dir), vec!["hello-story.rzpack".to_string()]);
+        assert_eq!(std::fs::read(dir.join("hello-story.rzpack")).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_package_is_refused_with_its_first_error_and_nothing_is_written() {
+        let dir = temp_folder("broken");
+        let broken = with_manifest(fixture(), |t| t.replace("author = ", "writer = "));
+        let message = import_package(&dir, &zip_of(&broken)).unwrap_err();
+        assert!(message.starts_with("The archive cannot be read: "), "{message}");
+        assert!(names(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_copy_of_the_same_id_is_replaced() {
+        let dir = temp_folder("replace");
+        import_package(&dir, &zip_of(&fixture())).unwrap();
+        let newer = zip_of(&with_manifest(fixture(), |t| t.replace("version = \"0.1.0\"", "version = \"0.2.0\"")));
+        assert_eq!(import_package(&dir, &newer), Ok("hello-story.rzpack".to_string()));
+        assert_eq!(names(&dir), vec!["hello-story.rzpack".to_string()]);
+        assert_eq!(std::fs::read(dir.join("hello-story.rzpack")).unwrap(), newer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hostile_id_names_no_file_outside_the_packages_folder() {
+        let parent = temp_folder("hostile");
+        let dir = parent.join("packages");
+        std::fs::create_dir_all(&dir).unwrap();
+        let hostile = zip_of(&with_manifest(fixture(), |t| t.replace("id = \"hello-story\"", "id = \"../x\"")));
+        assert!(import_package(&dir, &hostile).is_err());
+        assert!(names(&dir).is_empty());
+        assert!(!parent.join("x.rzpack").exists());
+        assert_eq!(package_file_name("../x"), None);
+        assert_eq!(package_file_name("a/b"), None);
+        assert_eq!(package_file_name(".hidden"), None);
+        assert_eq!(package_file_name("hello-story"), Some("hello-story.rzpack".to_string()));
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_package_is_known_by_its_name_or_its_content_and_a_zip_of_maps_is_not_one() {
+        assert!(is_package_name("Hello.RZPACK"));
+        assert!(!is_package_name("Hello.zip"));
+        assert!(is_package_archive(&zip_of(&fixture())));
+        let mut maps = Files::default();
+        maps.insert("maps/x/Map.DTm", b"not really a map".to_vec());
+        assert!(!is_package_archive(&zip_of(&maps)));
+        assert!(!is_package_archive(b"not a zip at all"));
+        assert_eq!(read_limit("Map.DTm"), map_import::picked_limit("Map.DTm"));
+        assert_eq!(read_limit("picked"), razdor::pack::files::MAX_PACKAGE_BYTES);
     }
 }

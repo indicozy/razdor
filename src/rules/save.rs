@@ -89,8 +89,8 @@ pub enum ScenarioRef {
     /// A map of the install: its file name without the extension and a hash of its bytes.
     Map { file: String, hash: u64 },
     /// A map of a content package (`razdor --pack`, `pack::open`): the package's id and version,
-    /// its content hash, the path it was read from (a hint: a load finds the package among the
-    /// packages the player opened, by the hash, see `pack::trust`) and the map's id. The story is
+    /// its content hash, the path it was read from (text only: a load never opens it; it finds the
+    /// package among the trusted folders by the hash, see `ui/mod.rs` `package_candidates`) and the map's id. The story is
     /// attached again from the package.
     Pack { id: String, version: String, hash: u64, path: String, map: String },
 }

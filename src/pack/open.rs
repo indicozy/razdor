@@ -24,6 +24,9 @@ pub struct Opened {
     /// The package's id and version (`package.toml`).
     pub id: String,
     pub version: String,
+    /// The package's title: the manifest's `title` text in [`lang`] of the open, else in another
+    /// language, else the id ([`title_of`]).
+    pub title: String,
     /// The package's content hash ([`package_hash`]). It identifies the package in a save; the
     /// story's seed does not come from it ([`story_seed`]).
     pub hash: u64,
@@ -50,6 +53,14 @@ pub fn lang() -> &'static str {
     } else {
         "en"
     }
+}
+
+/// A package's title: the text of the manifest's `title` key in `lang`; with none in `lang`, the
+/// text in another language (the first found); with none at all, the package's id.
+pub fn title_of(package: &Package, lang: &str, key: &str, id: &str) -> String {
+    let preferred = package.texts.get(lang).and_then(|t| t.get(key));
+    let any = || package.texts.values().find_map(|t| t.get(key));
+    preferred.or_else(any).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| id.to_string())
 }
 
 /// The content hash of a package: FNV-1a over each file's path and bytes, in path order.
@@ -108,6 +119,7 @@ pub fn build(package: &Package, hash: u64, path: &Path, map: &str, compiled: Com
     Ok(Opened {
         id: manifest.id.clone(),
         version: manifest.version.clone(),
+        title: title_of(package, lang, &manifest.title, &manifest.id),
         hash,
         path: path.to_path_buf(),
         map: map.to_string(),
@@ -532,5 +544,39 @@ mod tests {
         println!("UNREACHABLE WAYPOINTS: {unreachable:?}");
         println!("HERO DIED: {dead}");
         println!("STORY END: {:?}", g.story_end());
+    }
+}
+
+/// Razdor's package feature: the title of a package is the manifest's title text, in the language
+/// the package is opened in, falling back to another language and then to the id.
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+    use crate::pack::files::Files;
+
+    fn hello_story() -> Package {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packs/hello-story");
+        Package::parse(Files::load(&dir).expect("the example package reads")).0
+    }
+
+    #[test]
+    fn the_title_is_the_manifest_title_in_the_language() {
+        let p = hello_story();
+        assert_eq!(title_of(&p, "ru", "story.title", "hello-story"), "Привет, история");
+        assert_eq!(title_of(&p, "en", "story.title", "hello-story"), "Hello, story");
+    }
+
+    #[test]
+    fn a_title_missing_in_the_language_comes_from_another_language() {
+        let mut p = hello_story();
+        p.texts.get_mut("en").expect("en texts").remove("story.title");
+        assert_eq!(title_of(&p, "en", "story.title", "hello-story"), "Привет, история");
+    }
+
+    #[test]
+    fn with_no_title_text_the_title_is_the_id() {
+        let mut p = hello_story();
+        p.texts.clear();
+        assert_eq!(title_of(&p, "en", "story.title", "hello-story"), "hello-story");
     }
 }

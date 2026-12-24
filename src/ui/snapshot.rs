@@ -852,7 +852,7 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
         "pack" => {
             let folder = parts.next().filter(|f| !f.is_empty()).ok_or("pack: name a package folder")?;
             let map = parts.next().filter(|m| !m.is_empty());
-            app.start_package(std::path::Path::new(folder), map, razdor::rules::content::HeroClass::Knight)?;
+            app.start_package(std::path::Path::new(folder), map, razdor::rules::content::HeroClass::Knight, "", razdor::rules::content::ExperimentalRules::default())?;
             let Some(game) = app.game.as_mut() else { return Err("pack: no game".into()) };
             let events = game.drain_events();
             let mut message = None;

@@ -202,7 +202,7 @@ fn load_entry(m: &razdor::dt::install::MapEntry, catalog_lang: Option<&str>) -> 
         Ok(scenario) => {
             let file_name = m.path.file_name().and_then(|f| f.to_str()).unwrap_or(&m.name);
             let lang = razdor::dt::map_lang::language_of(catalog_lang, razdor::dt::map_lang::of_scenario(&scenario), file_name);
-            Some(ScenarioEntry { file: m.name.clone(), path: m.path.clone(), scenario, base_game: false, lang })
+            Some(ScenarioEntry { file: m.name.clone(), path: m.path.clone(), scenario, base_game: false, lang, package: None })
         }
         Err(e) => {
             razdor::diag!("{}: {e}", m.name);
@@ -358,6 +358,17 @@ pub struct ScenarioEntry {
     pub base_game: bool,
     /// The map's language (`dt::map_lang`): the new-game list's language filter.
     pub lang: razdor::dt::map_lang::MapLang,
+    /// Razdor's package feature: the package the entry plays (its map is the package's first or
+    /// named one). None for every map; a package entry is never saved or restarted as a map file.
+    pub package: Option<PackageRef>,
+}
+
+/// A listed package (`package_entries`): its file or folder, its id and the map the entry plays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageRef {
+    pub path: PathBuf,
+    pub id: String,
+    pub map: String,
 }
 
 /// The map music's rotation as the original runs it (interface.md §13): the last pick, when
@@ -443,6 +454,9 @@ pub struct App {
     /// story is attached to saves (`save::Install::pack`), so a package save loads with it. Cleared
     /// when the game is left for the main menu. None without a package.
     pack: Option<razdor::pack::open::Opened>,
+    /// The folders of the packages this run opened (`start_package`: the list, `--pack`, the studio),
+    /// newest last, at most [`OPENED_PACKAGES_KEPT`]. A save's package is looked for among them.
+    opened_packages: Vec<std::path::PathBuf>,
     /// The F1 key list is open over the screen.
     help: bool,
     /// The key list was opened this frame by a button (`ExitChoice::Keys`): the press that
@@ -501,7 +515,107 @@ fn dt_content_of(assets: &Assets, impossible: Option<bool>) -> Option<Arc<Conten
 /// The install's maps, each read once (a map that fails to load is logged and left out), then the
 /// hub's maps.
 fn scenarios_of(install: Option<&razdor::dt::install::DtInstall>) -> Vec<ScenarioEntry> {
-    install_entries(install).into_iter().chain(hub_entries(install)).collect()
+    install_entries(install).into_iter().chain(hub_entries(install)).chain(package_entries(install)).collect()
+}
+
+/// Razdor's package feature: the packages in the hub's packages folder (`hub::packages_dir`), each
+/// a `.rzpack` file or a folder, listed as the package's map. A package that fails to open is
+/// logged and left out.
+fn package_entries(install: Option<&razdor::dt::install::DtInstall>) -> Vec<ScenarioEntry> {
+    let Some(dir) = razdor::hub::local_dir() else { return Vec::new() };
+    package_entries_in(&razdor::hub::packages_dir(&dir), install)
+}
+
+/// The packages in `folder` (see `package_entries`). Two packages of one id (a folder and a
+/// `.rzpack`, or two files) are listed as one (`one_per_id`).
+fn package_entries_in(folder: &std::path::Path, install: Option<&razdor::dt::install::DtInstall>) -> Vec<ScenarioEntry> {
+    let Some(install) = install else { return Vec::new() };
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rzpack")))
+        .collect();
+    paths.sort();
+    let opened: Vec<razdor::pack::open::Opened> = paths
+        .iter()
+        .filter_map(|path| match razdor::pack::open::open(path, None, razdor::pack::open::lang(), install) {
+            Ok(o) => Some(o),
+            Err(e) => {
+                razdor::diag!("package {}: {e}", path.display());
+                None
+            }
+        })
+        .collect();
+    one_per_id(opened, |o| (o.id.as_str(), o.version.as_str(), is_rzpack(&o.path)))
+        .into_iter()
+        .map(|o| {
+            let lang = razdor::dt::map_lang::language_of(None, razdor::dt::map_lang::of_scenario(&o.scenario), &o.id);
+            let package = PackageRef { path: o.path.clone(), id: o.id.clone(), map: o.map.clone() };
+            let mut scenario = o.scenario;
+            scenario.title = o.title;
+            ScenarioEntry { file: format!("package:{}", o.id), path: o.path, scenario, base_game: false, lang, package: Some(package) }
+        })
+        .collect()
+}
+
+/// Whether `path` is a `.rzpack` file.
+fn is_rzpack(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|x| x.eq_ignore_ascii_case("rzpack"))
+}
+
+/// One item of each package id, in the order the ids first come: the newer version
+/// (`cloud::merge::newer_version`); with equal or unreadable versions, the `.rzpack` one. `key` gives
+/// an item's (id, version, is a `.rzpack`).
+fn one_per_id<T>(items: Vec<T>, key: impl Fn(&T) -> (&str, &str, bool)) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
+    for item in items {
+        let (id, version, rzpack) = key(&item);
+        match out.iter().position(|k| key(k).0 == id) {
+            None => out.push(item),
+            Some(i) => {
+                let (_, kept_version, kept_rzpack) = key(&out[i]);
+                let wins = if razdor::cloud::merge::newer_version(version, kept_version) {
+                    true
+                } else if razdor::cloud::merge::newer_version(kept_version, version) {
+                    false
+                } else {
+                    rzpack && !kept_rzpack
+                };
+                if wins {
+                    out[i] = item;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod package_list {
+    use super::one_per_id;
+
+    #[test]
+    fn a_package_of_one_id_is_listed_once_the_newer_version() {
+        let items = [("a", "0.1.0", false), ("b", "1.0.0", false), ("a", "0.2.0", false), ("b", "0.9.0", true)];
+        let kept = one_per_id(items.to_vec(), |t| (t.0, t.1, t.2));
+        assert_eq!(kept, vec![("a", "0.2.0", false), ("b", "1.0.0", false)]);
+    }
+
+    #[test]
+    fn with_equal_versions_the_rzpack_is_listed() {
+        let folder_first = [("a", "0.1.0", false), ("a", "0.1.0", true)];
+        assert_eq!(one_per_id(folder_first.to_vec(), |t| (t.0, t.1, t.2)), vec![("a", "0.1.0", true)]);
+        let rzpack_first = [("a", "0.1.0", true), ("a", "0.1.0", false)];
+        assert_eq!(one_per_id(rzpack_first.to_vec(), |t| (t.0, t.1, t.2)), vec![("a", "0.1.0", true)]);
+    }
+
+    #[test]
+    fn the_versions_compare_by_number() {
+        let items = [("a", "1.5.2", false), ("a", "1.10.0", false)];
+        assert_eq!(one_per_id(items.to_vec(), |t| (t.0, t.1, t.2)), vec![("a", "1.10.0", false)]);
+    }
 }
 
 /// The install's maps for the list (1445c). The folder read is the played one, a mod's merged
@@ -524,6 +638,39 @@ fn install_entries(install: Option<&razdor::dt::install::DtInstall>) -> Vec<Scen
             load_entry(m, None).map(|e| ScenarioEntry { base_game, ..e })
         })
         .collect()
+}
+
+/// How many opened packages' folders the run keeps for the saves that name them.
+const OPENED_PACKAGES_KEPT: usize = 64;
+
+/// The folders a save's package is looked for in, in order, from the trusted folders only (the
+/// packages folder, the packages this run opened, the studio's). The path the save names is never a
+/// candidate and is never opened, statted or canonicalised: it is compared as text with the trusted
+/// folders, so an equal one is tried first. A save may come from another player (a network path).
+fn package_candidates(saved: &str, trusted: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let equal = trusted.iter().filter(|p| p.display().to_string() == saved);
+    let others = trusted.iter().filter(|p| p.display().to_string() != saved);
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    for p in equal.chain(others) {
+        if !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// The package a save of `origin` was made with, among the trusted folders (see [`package_candidates`]).
+/// Only the same package counts: id, version, hash and map.
+fn package_of_saved_path(install: &razdor::dt::install::DtInstall, origin: &save::ScenarioRef, trusted: &[std::path::PathBuf]) -> Option<razdor::pack::open::Opened> {
+    let save::ScenarioRef::Pack { path, .. } = origin else { return None };
+    package_of_save(install, origin, &package_candidates(path, trusted))
+}
+
+/// The package a save of `origin` was made with, among `folders` in order. Only the same package
+/// counts: id, version, hash and map.
+fn package_of_save(install: &razdor::dt::install::DtInstall, origin: &save::ScenarioRef, folders: &[std::path::PathBuf]) -> Option<razdor::pack::open::Opened> {
+    let save::ScenarioRef::Pack { map, .. } = origin else { return None };
+    folders.iter().find_map(|p| razdor::pack::open::open(p, Some(map), razdor::pack::open::lang(), install).ok().filter(|o| o.same_package(origin)))
 }
 
 impl App {
@@ -574,6 +721,7 @@ impl App {
             #[cfg(feature = "studio")]
             studio_return: None,
             pack: None,
+            opened_packages: Vec::new(),
             help: false,
             help_fresh: false,
             custom: None,
@@ -860,7 +1008,7 @@ impl App {
     /// What stops it goes to the studio's log.
     #[cfg(feature = "studio")]
     fn play_package(&mut self, folder: &std::path::Path, map: &str, hero: razdor::rules::content::HeroClass) {
-        match self.start_package(folder, Some(map), hero) {
+        match self.start_package(folder, Some(map), hero, "", razdor::rules::content::ExperimentalRules::default()) {
             Ok(()) => {
                 self.message = Some(tr("Playing from Razdor Studio: Esc > Main menu returns to the studio.").to_string());
                 self.studio_return = Some(folder.to_path_buf());
@@ -876,19 +1024,24 @@ impl App {
     /// Razdor's package feature: opens the package in `folder` (its map `map`, else the first) as a
     /// game with its story and the hero `hero`, on the install's content plus the package's units and
     /// items. The package is kept in `self.pack` for the game's saves. Errors come back as text.
-    pub fn start_package(&mut self, folder: &std::path::Path, map: Option<&str>, hero: razdor::rules::content::HeroClass) -> Result<(), String> {
+    pub fn start_package(&mut self, folder: &std::path::Path, map: Option<&str>, hero: razdor::rules::content::HeroClass, name: &str, rules: razdor::rules::content::ExperimentalRules) -> Result<(), String> {
         let Some(dt) = self.assets.dt.as_ref() else {
             return Err(tr("Playing needs the game's install (RAZDOR_DT_DIR).").to_string());
         };
         let opened = razdor::pack::open::open(folder, map, razdor::pack::open::lang(), &dt.install)?;
         let base = self.dt_content.clone().unwrap_or_else(|| self.demo.clone());
-        let content = Arc::new(base.with_package(opened.units.clone(), opened.items.clone()));
+        let content = Arc::new(base.with_experimental(rules).with_package(opened.units.clone(), opened.items.clone()));
         // Razdor's crash guard, as a save's restore has it: units or items the content lacks.
         let lacking = razdor::rules::map_refs::unknown(&opened.scenario, &content);
         if !lacking.is_empty() {
             return Err(razdor::trf!("The map uses units or items the game lacks: {ids}", ids = lacking.text()));
         }
         let mut game = Game::from_scenario(content, &opened.scenario, hero);
+        // The hero's name is the class window's (an empty name keeps the game's own, as the studio's Play).
+        if !name.is_empty() {
+            game.set_hero_name(name);
+        }
+        items_view::reset_pack_view();
         opened.start(&mut game);
         self.dialogs.clear();
         self.message = None;
@@ -898,6 +1051,12 @@ impl App {
         razdor::diag::play(&game.clock.label(), &play_game_line(&game, "package play"));
         self.game = Some(game);
         story::set_package_root(Some(opened.path.clone()));
+        if !self.opened_packages.contains(&opened.path) {
+            self.opened_packages.push(opened.path.clone());
+            if self.opened_packages.len() > OPENED_PACKAGES_KEPT {
+                self.opened_packages.remove(0);
+            }
+        }
         self.pack = Some(opened);
         self.screen = Screen::WorldMap;
         Ok(())
@@ -987,7 +1146,8 @@ impl App {
             }
         }
         self.scenarios = scenarios_of(self.assets.dt.as_ref().map(|d| &d.install));
-        if let Some(first) = written.first() {
+        // A package copied in is not a map: the scenario list above is what it changes.
+        if let Some(first) = written.first().filter(|f| !f.to_ascii_lowercase().ends_with(".rzpack")) {
             new_game::pick_map(first.rsplit_once('.').map_or(first.as_str(), |(stem, _)| stem));
         }
     }
@@ -1064,10 +1224,44 @@ impl App {
         }
     }
 
+    /// The package a save of `origin` was made with, from the trusted folders only: the packages
+    /// folder, the packages this run opened, the one on screen and the studio's. The path the save
+    /// names is never opened (see [`package_candidates`]). Only the same package counts (id, version,
+    /// hash and map), see [`Opened::same_package`].
+    fn saved_package(&self, origin: &save::ScenarioRef) -> Option<razdor::pack::open::Opened> {
+        let install = &self.assets.dt.as_ref()?.install;
+        let mut trusted: Vec<std::path::PathBuf> = self.opened_packages.clone();
+        trusted.extend(self.pack.as_ref().map(|p| p.path.clone()));
+        trusted.extend(self.audio.settings.studio_package.as_ref().map(std::path::PathBuf::from));
+        if let Some(local) = razdor::hub::local_dir() {
+            if let Ok(dir) = std::fs::read_dir(razdor::hub::packages_dir(&local)) {
+                trusted.extend(dir.flatten().map(|e| e.path()));
+            }
+        }
+        package_of_saved_path(install, origin, &trusted)
+    }
+
     fn load(&mut self, path: &std::path::Path) {
-        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack: self.pack.as_ref() });
+        // A package save loads with its package: the open one, else the one it was made with. The
+        // package is kept only after the load succeeds; a missing or changed one gives PackageMissing.
+        let meta = save::read_meta(path).ok();
+        let found = match meta.as_ref().map(|m| &m.scenario) {
+            Some(origin @ save::ScenarioRef::Pack { .. }) if !self.pack.as_ref().is_some_and(|p| p.same_package(origin)) => self.saved_package(origin),
+            _ => None,
+        };
+        let pack = found.as_ref().or(self.pack.as_ref());
+        let install = self.assets.dt.as_ref().zip(self.dt_content.clone()).map(|(d, content)| Install { dir: &d.install.dir, content, pack });
         match save::load(path, self.demo.clone(), install.as_ref()) {
             Ok(mut game) => {
+                if let Some(save::ScenarioRef::Pack { .. }) = meta.as_ref().map(|m| &m.scenario) {
+                    if let Some(p) = found {
+                        self.pack = Some(p);
+                    }
+                    story::set_package_root(self.pack.as_ref().map(|p| p.path.clone()));
+                } else {
+                    self.pack = None;
+                    story::set_package_root(None);
+                }
                 // Loading a save made earlier in the same run does not clear what the run has used (1532).
                 game.keep_run_mark(self.run_mark_of_same_map(&game).as_ref());
                 game.take_old_keep_xp(self.audio.settings.keep_xp_on_promotion);
@@ -1117,6 +1311,22 @@ impl App {
     /// file name), as the original's restart snapshot holds it ([`Game::restart`]).
     fn restart(&mut self) {
         let Some(old) = self.game.as_ref() else { return };
+        // A package game starts its package again with the same hero, name and rules, never the demo.
+        if let Some(save::ScenarioRef::Pack { map, .. }) = &old.origin {
+            let (origin, map) = (old.origin.clone(), map.clone());
+            let (hero, name, rules) = (old.start_class(), old.hero_name.clone().unwrap_or_default(), old.experimental);
+            let folder = self.pack.as_ref().filter(|p| origin.as_ref().is_some_and(|o| p.same_package(o))).map(|p| p.path.clone());
+            let Some(folder) = folder else {
+                self.message = Some(tr("The map of this game is not in the install.").into());
+                self.screen = Screen::WorldMap;
+                return;
+            };
+            if let Err(e) = self.start_package(&folder, Some(&map), hero, &name, rules) {
+                self.message = Some(e);
+                self.screen = Screen::WorldMap;
+            }
+            return;
+        }
         let game = match &old.origin {
             Some(save::ScenarioRef::Map { file, .. }) => {
                 // The install's map, else the map the save carries (saves-data §12.2): a save
@@ -2142,6 +2352,14 @@ impl App {
         // «Продолжить» of the hero window: the map's slot loads as a save picked in the load window
         // does (`App::load`); a failed load is told in a dialog on the main menu, as the launch's
         // «Продолжить игру?» tells its own.
+        // Razdor's package feature: «Начать» in the class window of a package's map (`new_game::take_package_request`).
+        if let Some(req) = new_game::take_package_request() {
+            if let Err(e) = self.start_package(&req.path, Some(&req.map), req.hero, &req.name, req.rules) {
+                self.screen = Screen::ScenarioSelect;
+                self.message = Some(e);
+            }
+            return;
+        }
         if let Some(path) = new_game::take_continue_request() {
             self.load(&path);
             if let Some(error) = self.load_error.take() {
@@ -2696,4 +2914,129 @@ pub fn pack_requested() -> Option<Result<PackRequest, String>> {
         Some(folder) => Ok(PackRequest { folder: PathBuf::from(folder), map: value("--map"), hero }),
         None => Err("--pack: name a package folder".into()),
     })
+}
+
+/// Razdor's package feature: the packages listed from the hub's packages folder.
+#[cfg(test)]
+mod package_listing_tests {
+    use super::*;
+
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+        if from.is_dir() {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap().flatten() {
+                copy_tree(&e.path(), &to.join(e.file_name()));
+            }
+        } else {
+            std::fs::copy(from, to).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_listed_package_is_an_entry_and_a_broken_one_is_skipped() {
+        let Ok(install) = razdor::dt::install::DtInstall::from_env() else {
+            eprintln!("skipped: no install (RAZDOR_DT_DIR)");
+            return;
+        };
+        // A temporary folder stands for the hub's folder; the player's data is not touched.
+        let root = std::env::temp_dir().join(format!("razdor-package-listing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = razdor::hub::packages_dir(&root);
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packs/hello-story");
+        copy_tree(&example, &folder.join("hello-story"));
+        let broken = folder.join("broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("package.toml"), "not = [ a package").unwrap();
+
+        let entries = package_entries_in(&folder, Some(&install));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(entries.len(), 1, "the broken package is logged and skipped");
+        let e = &entries[0];
+        assert!(e.file.starts_with("package:"), "a package entry is named by its id: {}", e.file);
+        let p = e.package.as_ref().expect("a package entry names its package");
+        assert!(!p.map.is_empty(), "the entry names the package's map");
+        assert!(e.scenario.header.offered_classes().iter().any(|&c| c), "the package's map offers a class");
+    }
+}
+
+#[cfg(test)]
+mod package_save_tests {
+    use super::*;
+
+    /// A save's package is found by its origin (id, version, hash and map), among the trusted folders
+    /// (here the packages folder); a missing or a changed package is not the save's.
+    #[test]
+    fn a_save_finds_its_package_by_the_same_id_version_hash_and_map() {
+        let Ok(install) = razdor::dt::install::DtInstall::from_env() else {
+            eprintln!("skipped: no install (RAZDOR_DT_DIR)");
+            return;
+        };
+        // A temporary folder stands for the hub's folder; the player's data is not touched.
+        let root = std::env::temp_dir().join(format!("razdor-package-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = razdor::hub::packages_dir(&root).join("hello-story");
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packs/hello-story");
+        copy_example(&example, &folder);
+        let opened = razdor::pack::open::open(&folder, None, razdor::pack::open::lang(), &install).expect("the example opens");
+        let origin = opened.origin();
+        let missing = root.join("missing");
+        let found = package_of_saved_path(&install, &origin, &[missing.clone(), folder.clone()]);
+        assert!(found.is_some_and(|p| p.same_package(&origin)), "the package is found in the packages folder");
+        assert!(package_of_saved_path(&install, &origin, &[missing]).is_none(), "a missing package is not found");
+        let mut changed = origin.clone();
+        if let save::ScenarioRef::Pack { hash, .. } = &mut changed {
+            *hash ^= 1;
+        }
+        assert!(package_of_saved_path(&install, &changed, std::slice::from_ref(&folder)).is_none(), "a changed package is not the save's");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A save naming a valid, matching package outside the trusted folders finds nothing: the path it
+    /// names is not a candidate. The same package, once the run has opened it, is found.
+    #[test]
+    fn a_save_does_not_open_the_package_it_names_outside_the_trusted_folders() {
+        let Ok(install) = razdor::dt::install::DtInstall::from_env() else {
+            eprintln!("skipped: no install (RAZDOR_DT_DIR)");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("razdor-package-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let hub_packages = razdor::hub::packages_dir(&root.join("hub"));
+        let outside = root.join("elsewhere").join("hello-story");
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packs/hello-story");
+        copy_example(&example, &outside);
+        let opened = razdor::pack::open::open(&outside, None, razdor::pack::open::lang(), &install).expect("the example opens");
+        let origin = opened.origin();
+        let none = package_of_saved_path(&install, &origin, std::slice::from_ref(&hub_packages));
+        assert!(none.is_none(), "a package the save names outside the trusted folders is not found");
+        let found = package_of_saved_path(&install, &origin, std::slice::from_ref(&outside));
+        assert!(found.is_some_and(|p| p.same_package(&origin)), "a package the run opened is found");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The candidate builder: a saved path is never a candidate by itself (a network path too); a
+    /// trusted folder equal to the saved text is tried first. Pure: nothing is opened or statted.
+    #[test]
+    fn a_saved_path_is_never_a_candidate() {
+        let share = r"\\host\share\x";
+        assert!(package_candidates(share, &[]).is_empty(), "no trusted folder, no candidate");
+        let trusted = vec![std::path::PathBuf::from("/hub/packages/a"), std::path::PathBuf::from("/hub/packages/b")];
+        let c = package_candidates(share, &trusted);
+        assert_eq!(c, trusted, "the trusted folders only, in their order");
+        assert!(!c.iter().any(|p| p.display().to_string().contains("host")), "the saved path is not a candidate");
+        let c = package_candidates("/hub/packages/b", &trusted);
+        assert_eq!(c.first().map(|p| p.display().to_string()), Some("/hub/packages/b".to_string()), "an equal trusted folder is tried first");
+        assert_eq!(c.len(), 2, "no candidate is listed twice");
+    }
+
+    fn copy_example(from: &std::path::Path, to: &std::path::Path) {
+        if from.is_dir() {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap().flatten() {
+                copy_example(&e.path(), &to.join(e.file_name()));
+            }
+        } else {
+            std::fs::copy(from, to).unwrap();
+        }
+    }
 }
