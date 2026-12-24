@@ -19,7 +19,6 @@ use razdor::dt::map_import::{self, ImportError, Map};
 use razdor::i18n::tr;
 use razdor::local;
 use razdor::rules::content::Content;
-use razdor::rules::map_refs;
 use razdor::trf;
 
 use super::audio::{cue, Cue};
@@ -95,10 +94,7 @@ pub fn notice(title: &str, lines: Vec<String>) {
 /// Refuses the start of `entry` when it names units or items the content lacks: the reason is
 /// shown in a notice, and true is returned (a map of a mod the install does not have).
 pub fn refused(entry: &ScenarioEntry, content: &Content) -> bool {
-    let unknown = map_refs::unknown(&entry.scenario, content);
-    if unknown.is_empty() {
-        return false;
-    }
+    let Some(unknown) = entry.lacking(content) else { return false };
     map_lacking::show_start(entry, &unknown);
     true
 }

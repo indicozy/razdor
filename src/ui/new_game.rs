@@ -2112,8 +2112,7 @@ pub fn tutorial_offer(scenarios: &[ScenarioEntry]) -> Option<Screen> {
 pub fn class_select(game: &mut Option<Game>, demo: &Arc<Content>, scenario: Option<(&ScenarioEntry, Arc<Content>)>, assets: &Assets) -> Option<Screen> {
     // A map that needs a mod's units or items is not started (its notice says why).
     if let Some((e, content)) = &scenario {
-        // A package's units are the package's own: the app checks them when it starts the package.
-        if e.package.is_none() && map_import::refused(e, content) {
+        if map_import::refused(e, content) {
             return Some(Screen::ScenarioSelect);
         }
     }

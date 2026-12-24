@@ -363,6 +363,18 @@ pub struct ScenarioEntry {
     pub package: Option<PackageRef>,
 }
 
+impl ScenarioEntry {
+    /// The units and items the map names that `content` lacks, when there are any: such a map is not started (the
+    /// game would panic on them). None for a package: its units are its own, checked with them when it starts
+    /// (`App::start_package`).
+    pub fn lacking(&self, content: &Content) -> Option<razdor::rules::map_refs::Unknown> {
+        if self.package.is_some() {
+            return None;
+        }
+        Some(razdor::rules::map_refs::unknown(&self.scenario, content)).filter(|u| !u.is_empty())
+    }
+}
+
 /// A listed package (`package_entries`): its file or folder, its id and the map the entry plays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageRef {
@@ -594,7 +606,19 @@ fn one_per_id<T>(items: Vec<T>, key: impl Fn(&T) -> (&str, &str, bool)) -> Vec<T
 
 #[cfg(test)]
 mod package_list {
-    use super::one_per_id;
+    use super::{one_per_id, PackageRef, ScenarioEntry};
+
+    /// A package's map names its own units, which the install lacks: the list must still start it.
+    #[test]
+    fn a_package_with_its_own_units_is_not_refused_as_a_map_of_a_missing_mod() {
+        let mut scenario = razdor::dt::dtm::Scenario::default();
+        scenario.armies.push(razdor::dt::dtm::Army { leader_unit: 250, ..Default::default() });
+        let mut e = ScenarioEntry { file: "m".into(), path: "m".into(), scenario, base_game: false, lang: razdor::dt::map_lang::MapLang::Unknown, package: None };
+        let content = razdor::rules::content::Content::builtin();
+        assert!(e.lacking(&content).is_some(), "a map file that needs a mod");
+        e.package = Some(PackageRef { path: "m".into(), id: "m".into(), map: "m".into() });
+        assert!(e.lacking(&content).is_none());
+    }
 
     #[test]
     fn a_package_of_one_id_is_listed_once_the_newer_version() {
@@ -2226,7 +2250,7 @@ impl App {
                 let pick = scenario.and_then(|i| Some((self.scenarios.get(i)?, self.dt_content.clone()?)));
                 // A map that names units or items the install lacks (a mod's files damaged or removed)
                 // is not started: the game would panic on them (`map_refs`), so the list stays.
-                let unknown = pick.as_ref().map(|(e, c)| (*e, razdor::rules::map_refs::unknown(&e.scenario, c))).filter(|(_, u)| !u.is_empty());
+                let unknown = pick.as_ref().and_then(|(e, c)| Some((*e, e.lacking(c)?)));
                 if let Some((entry, unknown)) = unknown {
                     map_lacking::show_start(entry, &unknown);
                     Some(Screen::ScenarioSelect)
