@@ -129,6 +129,10 @@ pub struct Dialog {
     /// Both the village's offer and its result use the same scaled picture/text layout.
     pub village_event: bool,
     pub picture: Option<Picture>,
+    /// Razdor's package scene (`scene = true`, with its picture): the picture on top at up to twice
+    /// its size, shrunk to fit the screen, the text under it full-width, then OK. No picture: the
+    /// ordinary window.
+    pub scene: bool,
     /// A caption under the picture, centred on it: the leader of the army an event was met on
     /// (`story::leader_caption`, Razdor's option). At most three lines, the picture's width.
     pub caption: Option<String>,
@@ -196,6 +200,7 @@ impl Dialog {
             offer: false,
             village_event: false,
             picture: None,
+            scene: false,
             caption: None,
             joined: Vec::new(),
             left: Vec::new(),
@@ -670,6 +675,20 @@ fn float_beside(i: usize, line: f32, float_h: f32, o: f32) -> bool {
 }
 const CAPTION_INK: Color = Color::new(1.0, 0.9, 0.66, 1.0);
 
+/// A scene's picture of `tw` × `th` original px in `max_w` × `max_h`: at most twice its size, kept in
+/// proportion, shrunk to fit. Pure.
+fn scene_picture(tw: f32, th: f32, max_w: f32, max_h: f32) -> (f32, f32) {
+    let k = 2.0_f32.min(max_w / tw).min(max_h / th).max(0.0);
+    (tw * k, th * k)
+}
+
+/// The tallest a scene's picture may be (original px) so the whole window fits the screen `sh` px
+/// tall: the bar and its 4 px, the title's and footer's growth (`grow`, device px), the rest of the
+/// window, and the text's five-line floor under the picture. Pure.
+fn scene_max_height(sh: f32, bar: f32, grow: f32, o: f32, line: f32) -> f32 {
+    (sh - bar - 4.0 - grow) / o - EVENT_REST - TEXT_FLOOR_LINES * line / o - 2.0 * EVENT_PAD - 1.0 - STACK_GAP
+}
+
 /// The height a stacked picture takes above the text box, in original px: the picture's own height
 /// from one px under the content's top, then [`STACK_GAP`]. 0 when the picture is not stacked (it
 /// sits beside the box, or there is none). Pure.
@@ -928,7 +947,12 @@ fn event_layout(d: &Dialog, o: f32, t: f32, w: f32, fit: bool) -> EventLayout {
     let big = big_look(d, up);
     let (pk, rs) = if big { (BIG_PICTURE, REWARD_ICON) } else { (1.0, 1.0) };
     // A picture at the side takes its width and 14 more from the text box.
+    let scene = d.scene && matches!(d.picture, Some(Picture::Image(_)));
+    // A scene's picture takes what the window leaves over the text's five-line floor (the title,
+    // the footer, the bar and the rest of the window), its width less the frame's 20 px a side.
+    let scene_max_h = scene_max_height(sh, chrome::bar_height(), chrome::title_grow() + footer_grow(d, up, o), o, line);
     let side = match &d.picture {
+        Some(Picture::Image(t)) if scene => Some(scene_picture(t.width(), t.height(), w - 40.0, scene_max_h)),
         // A unit's 92 × 92 bust (type record +0x14, 0x4a8ae8; Icons.ugs, 0x48efd0).
         Some(Picture::Unit(_)) => Some((UNIT_BUST * pk, UNIT_BUST * pk)),
         Some(Picture::Image(t)) => {
@@ -940,7 +964,7 @@ fn event_layout(d: &Dialog, o: f32, t: f32, w: f32, fit: bool) -> EventLayout {
         _ => None,
     };
     // Held upright with a picture, the picture stands above the text, which takes the full width.
-    let stacked = fit && super::window_layout::portrait() && side.is_some();
+    let stacked = (fit && super::window_layout::portrait() && side.is_some()) || scene;
     let side_w = if stacked { 0.0 } else { side.map_or(0.0, |(pw, _)| pw + 14.0) };
     let room = (w - 38.0 - side_w - 40.0) * o;
     // The leader's caption under the picture (`Dialog::caption`): as wide as the picture, centred on
@@ -952,7 +976,7 @@ fn event_layout(d: &Dialog, o: f32, t: f32, w: f32, fit: bool) -> EventLayout {
     let cap_h = if caption.is_empty() { 0.0 } else { (CAPTION_GAP * o + caption.len() as f32 * line) / o };
     // An upright phone's picture floats in the marked text (`float`), and the lines beside it take the
     // room less its column (`float_beside`); the others take the full room.
-    let float = if stacked && d.marked.is_some() { side.map(|(pw, ph)| (pw + FLOAT_W_GAP, 1.0 + ph + cap_h)) } else { None };
+    let float = if stacked && d.marked.is_some() && !scene { side.map(|(pw, ph)| (pw + FLOAT_W_GAP, 1.0 + ph + cap_h)) } else { None };
     let (lines, rows): (Vec<String>, Vec<MarkupRow>) = match &d.marked {
         Some(t) => match float {
             Some((fw, fh)) => (Vec::new(), markup_rows_by(t, &|i| if float_beside(i, line, fh, o) { room - fw * o } else { room }, size)),
@@ -1151,6 +1175,11 @@ fn draw_content(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Option<Clos
             Some(Picture::Image(tex)) => {
                 let (tw, th) = side.expect("picture dimensions");
                 let r = Rect::new(pic_x(tw), pic_y, tw * o, th * o);
+                if d.scene {
+                    // Linear when the scene's picture is scaled, nearest at 1:1.
+                    let at_1 = (r.w - tex.width()).abs() < 0.5 && (r.h - tex.height()).abs() < 0.5;
+                    tex.set_filter(if at_1 { FilterMode::Nearest } else { FilterMode::Linear });
+                }
                 draw_texture_ex(tex, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), ..Default::default() });
                 draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * o, MARBLE_EDGE);
             }
@@ -1601,6 +1630,31 @@ fn draw_village_event(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Optio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scene_picture_keeps_proportions_and_stops_at_twice_its_size() {
+        assert_eq!(scene_picture(64.0, 48.0, 1000.0, 1000.0), (128.0, 96.0));
+        assert_eq!(scene_picture(640.0, 480.0, 600.0, 2000.0), (600.0, 450.0));
+        let (w, h) = scene_picture(640.0, 480.0, 2000.0, 240.0);
+        assert!((h - 240.0).abs() < 1e-3 && (w - 320.0).abs() < 1e-3);
+    }
+
+    /// A scene window of a 640x480 picture and five lines of text fits the screens: the picture takes
+    /// what the window leaves over the text's floor, and the window's height adds up to the screen.
+    #[test]
+    fn scene_window_fits_the_screens() {
+        for (sw, sh) in [(800.0, 600.0), (1280.0, 800.0), (3840.0, 2160.0), (2400.0, 1080.0), (1080.0, 2400.0)] {
+            for o in [1.0_f32, 1.5, 2.0] {
+                let (bar, grow) = (40.0, 0.0);
+                let w = if sw < sh { 480.0 } else { EVENT_W };
+                let max_h = scene_max_height(sh, bar, grow, o, EVENT_LINE);
+                let (pw, ph) = scene_picture(640.0, 480.0, w - 40.0, max_h);
+                assert!(ph <= max_h + 1e-3 && pw <= w - 40.0 + 1e-3);
+                let window = (bar + 4.0 + grow) + (1.0 + ph + STACK_GAP) * o + TEXT_FLOOR_LINES * EVENT_LINE + (2.0 * EVENT_PAD + EVENT_REST) * o;
+                assert!(window <= sh + 1e-3, "{sw}x{sh} at {o}: {window}");
+            }
+        }
+    }
+
     use super::*;
 
     /// The original's question at 1024×768 (window 634 wide at x 195): Да centred near 345,

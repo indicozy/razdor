@@ -21,7 +21,7 @@ use razdor::local;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 use output::{load_decoded, play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound};
 use serde::{Deserialize, Serialize};
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use razdor::dt::data::ArtefactType;
 use razdor::dt::install::DtInstall;
 use razdor::dt::DtError;
-use razdor::dt::sound::{self, Pcm, SoundTable};
+use razdor::dt::sound::{self, parse_ogg, Pcm, SoundTable};
 
 pub use super::jukebox::Mood;
 use super::jukebox::{self, Change, Fade, Jukebox};
@@ -875,6 +875,80 @@ pub struct Audio {
     pub settings: Settings,
     saved: Settings,
     log: bool,
+    /// Razdor's package feature: the package's own music, read and decoding (or decoded).
+    package: Option<PackageSlot>,
+    /// The package's track, looped, while it plays (see [`playing`]).
+    package_track: Option<Track>,
+    /// Package tracks fading out; each stops and is dropped once silent.
+    package_fading: Vec<Track>,
+}
+
+/// Track name of a package's music (for the job log and the fades).
+const PACKAGE: &str = "package";
+
+/// A package's music file, read through the package's own files (`pack::open`'s `music`).
+#[derive(Clone)]
+pub struct PackageMusic {
+    /// The path in the package, for the log.
+    pub name: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+/// What the screen plays: the package's track, or the jukebox's mood.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Playing {
+    Package,
+    Jukebox(Mood),
+}
+
+/// The track a screen plays (pure). With a package track set, the world map, its windows and the
+/// battles play it in place of the map rotation and the battle themes; other screens keep their
+/// own music.
+pub fn playing(mood: Mood, package: bool) -> Playing {
+    match mood {
+        Mood::Map | Mood::Battle { .. } if package => Playing::Package,
+        m => Playing::Jukebox(m),
+    }
+}
+
+/// Decodes a package's `.ogg` bytes (the size limit of [`parse_ogg`] applies) to a sound's WAV
+/// form and decodes it for the output. Runs on the music-load thread.
+fn decode_package(bytes: &[u8]) -> Result<(output::Decoded, f64), String> {
+    let pcm = parse_ogg(bytes).map_err(|e| e.to_string())?;
+    let len = pcm.duration();
+    let wav = pcm.resampled(OUTPUT_RATE).to_wav();
+    output::decode(&wav).map(|d| (d, len)).ok_or_else(|| "cannot be played".to_string())
+}
+
+/// The track fades out over the screen's fade; it stops once silent.
+fn fade_track_out(mut t: Track) -> Track {
+    t.fade = t.fade.toward(0.0, jukebox::SCREEN_FADE);
+    t
+}
+
+/// A package's music being read on the music-load thread, then made a sound on the UI thread.
+struct PackageSlot {
+    music: PackageMusic,
+    rx: Option<mpsc::Receiver<Result<(output::Decoded, f64), String>>>,
+    /// The sound once made: kept, so the track starts again when the screen comes back to it.
+    ready: Option<(Sound, f64)>,
+}
+
+impl PackageSlot {
+    fn start(music: PackageMusic) -> PackageSlot {
+        let (tx, rx) = mpsc::channel();
+        let bytes = music.bytes.clone();
+        let job = move || {
+            let _job = razdor::jobs::begin(razdor::jobs::Job::Music, PACKAGE);
+            // The receiver is gone when the package was cleared: nothing to do then.
+            let _ = tx.send(decode_package(&bytes));
+        };
+        if let Err(e) = std::thread::Builder::new().name("music-load".into()).spawn(job) {
+            // The job was dropped with the sender: the poll reads that as "cannot be played".
+            razdor::diag!("package music thread: {e}");
+        }
+        PackageSlot { music, rx: Some(rx), ready: None }
+    }
 }
 
 impl Audio {
@@ -889,10 +963,76 @@ impl Audio {
         }
     }
 
+    /// The package's music from now on (`None`: the package has none, or it is left). Its track
+    /// fades out; the new one starts where the screen plays it ([`playing`]). It is read and decoded
+    /// off the UI thread.
+    pub fn set_package_music(&mut self, music: Option<PackageMusic>) {
+        self.package = music.map(PackageSlot::start);
+        if let Some(t) = self.package_track.take() {
+            self.package_fading.push(fade_track_out(t));
+        }
+    }
+
+    /// Moves the package's track on: a loaded track starts (looped) when `on`, a playing one fades
+    /// out when not; the fades step by `dt` at the music volume `gain`. A track that cannot be
+    /// made is logged and dropped: the normal music plays.
+    fn step_package(&mut self, on: bool, dt: f32, gain: f32, log: bool) {
+        let mut failed = None;
+        if let Some(slot) = self.package.as_mut() {
+            let polled = slot.rx.as_ref().map(|rx| rx.try_recv());
+            match polled {
+                None | Some(Err(mpsc::TryRecvError::Empty)) => {}
+                Some(Ok(Ok((d, len)))) => {
+                    slot.rx = None;
+                    match load_decoded(d) {
+                        Some(sound) => slot.ready = Some((sound, len)),
+                        None => failed = Some("cannot be played".to_string()),
+                    }
+                }
+                Some(Ok(Err(e))) => failed = Some(e),
+                Some(Err(mpsc::TryRecvError::Disconnected)) => failed = Some("cannot be played".to_string()),
+            }
+        }
+        if let Some(e) = failed {
+            if let Some(slot) = self.package.take() {
+                razdor::diag!("package music {}: {e}", slot.music.name);
+            }
+            return;
+        }
+        // The old track's fade ends first: it may be the same sound, and its stop would stop both.
+        if on && self.package_track.is_none() && self.package_fading.is_empty() {
+            if let Some((sound, len)) = self.package.as_ref().and_then(|s| s.ready.clone()) {
+                let fade = Fade::fade_in(jukebox::SCREEN_FADE);
+                let volume = fade.level() * gain;
+                play_sound(&sound, PlaySoundParams { looped: true, volume });
+                let now = crate::ui::clock::now();
+                if log {
+                    razdor::diag!("audio: package music {} ({len:.1} s) at {gain:.1}", self.package.as_ref().map_or("", |s| s.music.name.as_str()));
+                }
+                self.package_track = Some(Track { track: PACKAGE, sound, fade, start: now, secs: len, volume, holiday: false, file: false });
+            }
+        }
+        if !on {
+            if let Some(t) = self.package_track.take() {
+                self.package_fading.push(fade_track_out(t));
+            }
+        }
+        for t in self.package_track.iter_mut().chain(self.package_fading.iter_mut()) {
+            t.fade.step(dt);
+            t.set_volume(gain);
+        }
+        self.package_fading.retain(|t| {
+            if t.fade.silent() {
+                stop_sound(&t.sound);
+            }
+            !t.fade.silent()
+        });
+    }
+
     /// No sound at all.
     pub fn silent() -> Audio {
         let settings = Settings::load();
-        Audio { backend: None, follow: None, settings: settings.clone(), saved: settings, log: env_flag("RAZDOR_AUDIO_LOG") }
+        Audio { backend: None, follow: None, settings: settings.clone(), saved: settings, log: env_flag("RAZDOR_AUDIO_LOG"), package: None, package_track: None, package_fading: Vec::new() }
     }
 
     /// The audio of `install` (if any): its effects loaded and its music ready.
@@ -961,6 +1101,10 @@ impl Audio {
     pub fn shutdown(&mut self) {
         if let Some(b) = self.backend.as_mut() {
             b.stop_music();
+        }
+        self.package = None;
+        for t in self.package_track.take().into_iter().chain(self.package_fading.drain(..)) {
+            stop_sound(&t.sound);
         }
         if self.settings != self.saved {
             self.settings.clone().clamped().save();
@@ -1040,7 +1184,10 @@ impl Audio {
                 b.play_effect(c, &self.settings, self.log);
             }
         }
-        let mut change = b.jukebox.update(mood, crate::ui::clock::now());
+        // A package's track plays in place of the rotation's: the jukebox is silent meanwhile.
+        let on_package = playing(mood, self.package.is_some()) == Playing::Package;
+        let jukebox_mood = if on_package { Mood::Silent } else { mood };
+        let mut change = b.jukebox.update(jukebox_mood, crate::ui::clock::now());
         // The holiday look switched on or off while the menu's music plays, or its holiday file landed
         // after the music started (the launch's download): it starts again from the other file.
         // While a load is pending this waits: no second load of the same source each frame, and the
@@ -1057,7 +1204,9 @@ impl Audio {
         b.apply(change, self.log);
         b.poll_pending(self.settings.music_gain(), self.log);
         // A long frame moves the fades at most a tenth of a second.
-        b.fade(crate::ui::clock::frame_dt().min(0.1), self.settings.music_gain());
+        let dt = crate::ui::clock::frame_dt().min(0.1);
+        b.fade(dt, self.settings.music_gain());
+        self.step_package(on_package, dt, self.settings.music_gain(), self.log);
     }
 }
 
@@ -2240,5 +2389,41 @@ mod orientation_tests {
         assert!(!must_request(Some(want), want), "the same orientation is skipped");
         assert!(must_request(None, want), "asked again after the resume");
         assert!(must_request(Some(ORIENTATION_PORTRAIT), want), "a change is asked");
+    }
+}
+
+/// Razdor's package feature: the package's music (`music` in map.toml) plays on the world map,
+/// its windows (which the mood reads as the map) and in battles; the choice is pure, so these need
+/// no sound device.
+#[cfg(test)]
+mod package_music_tests {
+    use super::*;
+
+    #[test]
+    fn package_track_plays_on_map_window_and_battle() {
+        assert_eq!(playing(Mood::Map, true), Playing::Package, "the world map and its windows");
+        assert_eq!(playing(Mood::Battle { garrison: false }, true), Playing::Package, "a battle against an army");
+        assert_eq!(playing(Mood::Battle { garrison: true }, true), Playing::Package, "a battle against a garrison");
+    }
+
+    #[test]
+    fn other_screens_keep_their_own_music() {
+        for mood in [Mood::Menu, Mood::Credits, Mood::Won, Mood::Lost, Mood::Silent] {
+            assert_eq!(playing(mood, true), Playing::Jukebox(mood), "{mood:?} plays its own music, package or not");
+        }
+    }
+
+    #[test]
+    fn without_a_package_track_the_mood_plays() {
+        assert_eq!(playing(Mood::Map, false), Playing::Jukebox(Mood::Map));
+        assert_eq!(playing(Mood::Battle { garrison: true }, false), Playing::Jukebox(Mood::Battle { garrison: true }));
+        assert_eq!(playing(Mood::Menu, false), Playing::Jukebox(Mood::Menu), "the main menu");
+    }
+
+    #[test]
+    fn a_broken_track_does_not_decode() {
+        assert!(decode_package(b"not an ogg file").is_err(), "garbage is refused");
+        assert!(decode_package(&[]).is_err(), "an empty file is refused");
+        assert!(parse_ogg(b"RIFF....WAVE").is_err(), "a WAV is not an Ogg Vorbis");
     }
 }

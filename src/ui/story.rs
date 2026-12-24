@@ -402,6 +402,8 @@ pub fn package_dialog(game: &Game, p: &PendingDialog) -> Dialog {
         .and_then(|x| x.picture.as_deref().and_then(package_picture))
         .map(Picture::Image)
         .or_else(|| def.and_then(|x| x.speaker).filter(|u| game.content.try_unit(*u).is_some()).map(Picture::Unit));
+    // A scene needs its picture: without one the window is the ordinary one.
+    d.scene = def.is_some_and(|x| x.scene) && matches!(d.picture, Some(Picture::Image(_)));
     d.question = p.choices.len() >= 2;
     d.package = Some(p.id.clone());
     d.package_choices = p.choices.clone();
