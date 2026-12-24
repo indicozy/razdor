@@ -3146,6 +3146,8 @@ impl Game {
         }
         let Some(foe) = self.foe else { return };
         let back = self.back_to.take();
+        // As after a retreat the foe army leaves the hero alone for 120 minutes (`rewind_battle`): an army
+        // that stays on the map would else attack again at once.
         self.rewind_battle(foe, back);
         crate::diag::play(&self.clock.label(), "BATTLE called off by the package: no winner, the armies are as they were");
     }
