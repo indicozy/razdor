@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use macroquad::prelude::*;
 
 use razdor::i18n::{n_, tr};
+use razdor::local;
 use razdor::rules::content::{ItemId, UnitId};
 use razdor::trf;
 use razdor::rules::events::{ArmyId, EventId, EventOutcome, PICTURE_DEFEAT, PICTURE_LEADER, PICTURE_VICTORY};
@@ -349,7 +350,7 @@ pub(super) fn journal_lines(rows: &[razdor::rules::journal::Row]) -> Vec<Line> {
     lines
 }
 
-thread_local! {
+local! {
     /// Razdor's package feature: the folder or `.rzpack` the game on screen was opened from (the App
     /// sets it with `start_package`); the package dialogs' pictures are read from it.
     static PACKAGE_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
