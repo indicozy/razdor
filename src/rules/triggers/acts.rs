@@ -93,7 +93,8 @@ impl Game {
                 self.triggers.ended.get_or_insert(*e);
                 self.triggers.wait = None;
             }
-            Act::Reveal { at, radius } => self.reveal(at.0, at.1, *radius),
+            // The place is shown as an event's (`reveal_area`): the camera flies there once the windows are closed.
+            Act::Reveal { at, radius } => self.reveal_area(*at, *radius),
             Act::WaitHours(hours) => {
                 // Razdor package feature: a wait is the player's, started by the interface; after the ending none starts.
                 if self.triggers.ended.is_none() {
@@ -842,6 +843,7 @@ mod tests {
         assert!(!g.fog.explored(dark));
         g.act(&Act::Reveal { at: dark, radius: 2 }, &s, &mut VecDeque::new());
         assert!(g.fog.explored(dark));
+        assert_eq!(g.shown.iter().map(|s| (s.at, s.radius)).collect::<Vec<_>>(), [(dark, 2)], "the map flies there");
     }
 
     #[test]

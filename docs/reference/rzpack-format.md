@@ -320,7 +320,7 @@ spawned one), checked by `razdor-pack check`.
 | `restore_army` | `= "player"` | the hero's squad is healed to full and its fallen members stand up again, for nothing (a night's rest at the hub's healers, the town's raise without its price; a carried army has no dead at a hand-over, so at a chapter's start the heal is what it does there) |
 | `call_off_battle` | `= true` | the running battle ends with no winner: the squad, the armies and a fought garrison are put back as the battle began (as «Отступить» does), with no dead, experience, loot or chronicle entry; the army forgets the hero for 120 minutes. It does not need the retreat to be allowed. Actions after it act on the restored armies. Outside a battle it does nothing |
 | `wait_hours` | hours, 1 to 24 | the player's own wait of that many hours starts once the map shows with no window open, so that armies with a goal move by themselves. A window or an event ends it as any wait, and the player may stop it. A later one replaces an earlier one that has not begun; none begins after the story's end |
-| `reveal` | cell `[x, y]`; `radius`, 1 to 24 | the cells within that radius come out of the dark, as after an event of the original that shows a place |
+| `reveal` | cell `[x, y]`; `radius`, 1 to 24 | the cells within that radius come out of the dark, as after an event of the original that shows a place: once the open windows are closed, the camera flies there and the place opens. Several are shown one after another |
 | `start_battle` | the army is the value, `rules = "dt"` or `"lua:<script>"` | the army meets the hero now, in that battle (a field battle for a script; «Field battles») |
 
 Units and items are `dt:<alias>` or the package's own ids; spells are `dt:spell/<alias>`. A
