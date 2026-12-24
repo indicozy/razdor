@@ -12,7 +12,7 @@ use super::map_check;
 use super::content::{ItemSpec, UnitSpec};
 use super::diag::Report;
 use super::load::{is_game_file, key_line, Located, Package};
-use super::manifest::{self, Manifest, BASES, FORMAT, RULESETS};
+use super::manifest::{self, Manifest, BASES, FORMAT, LICENSES, RULESETS};
 use super::refs::{valid_id, valid_package_id, DtKind, Ref};
 
 /// Directories a package may have at its top.
@@ -308,8 +308,8 @@ fn check_manifest(pkg: &Package, r: &mut Report) {
     if m.format != FORMAT {
         r.error_hint(FILE, line("format"), format!("format is {}; this Razdor reads format {FORMAT}", m.format), format!("set format = {FORMAT}"));
     }
-    if m.license != "MIT" {
-        r.error_hint(FILE, line("license"), format!("license is \"{}\"; packages are MIT-licensed", m.license), "set license = \"MIT\"");
+    if !LICENSES.contains(&m.license.as_str()) {
+        r.error_hint(FILE, line("license"), format!("license is \"{}\"; packages are MIT-licensed or Razdor-only", m.license), "set license = \"MIT\", or \"Razdor-only\" when it holds art or music allowed for Razdor alone");
     }
     if !manifest::valid_version(&m.version) {
         r.error_hint(FILE, line("version"), format!("version \"{}\" is not x.y.z", m.version), "use three numbers, e.g. \"0.1.0\"");
@@ -723,6 +723,14 @@ mod tests {
         assert_eq!(errs.len(), 1, "{}", r.to_text());
         assert!(errs[0].contains("an item can only be based on an item"), "{errs:?}");
         assert!(r.diagnostics[0].hint.is_some());
+    }
+
+    #[test]
+    fn a_razdor_only_package_checks_clean() {
+        let manifest = MANIFEST.replace("MIT", "Razdor-only");
+        let r = check_pairs(&with(&[("package.toml", &manifest)]));
+        assert!(!r.has_errors(), "{}", r.to_text());
+        assert!(!r.to_text().contains("license"), "{}", r.to_text());
     }
 
     #[test]

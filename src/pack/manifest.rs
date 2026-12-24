@@ -8,6 +8,10 @@ pub const FORMAT: u32 = 1;
 /// Base packages a package may name.
 pub const BASES: [&str; 2] = ["community-update", "evolution"];
 
+/// The licences a package may have: MIT, or `Razdor-only` when it holds art or music whose owners
+/// allow it for Razdor alone.
+pub const LICENSES: [&str; 2] = ["MIT", "Razdor-only"];
+
 /// The rulesets a package may name.
 pub const RULESETS: [&str; 1] = ["dt"];
 

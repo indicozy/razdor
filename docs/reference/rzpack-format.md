@@ -73,7 +73,7 @@ Unknown fields are errors.
 | `title` | yes | a text key |
 | `description` | no | a text key |
 | `author` | yes | text |
-| `license` | yes | `"MIT"` (any other value is an error) |
+| `license` | yes | `"MIT"`, or `"Razdor-only"`: it holds art or music whose owners allow it for Razdor alone, so it may not be reused elsewhere (any other value is an error) |
 | `base` | no | `"community-update"` (default) or `"evolution"`; another value is a warning |
 | `requires` | no | array of `"<package-id>@<version-req>"`, default `[]` |
 | `rules` | no | `"dt"` (default); any other value is an error: only the DT ruleset exists yet |
