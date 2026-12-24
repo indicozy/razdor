@@ -3,7 +3,7 @@ use super::*;
 use crate::rules::ai;
 use crate::rules::formation::{Row, Slot};
 use crate::rules::events::{EventWorld, Holder as DtHolder};
-use crate::rules::game::{arrange_troops, Game};
+use crate::rules::game::{arranged, arrange_troops, Game};
 use crate::rules::items;
 use crate::rules::units::SPELL_SLOTS;
 use crate::rules::world::{Army, Troop, MAP_ARMY_SPELL_END};
@@ -105,6 +105,7 @@ impl Game {
                 self.journal.story_quest(id, minutes, title, text);
             }
             Act::RestoreArmy => self.restore_package_army(),
+            Act::ArrangeArmy => self.arrange_package_army(),
             Act::CallOffBattle => self.call_off_story_battle(),
             Act::CompleteQuest(id) => {
                 let minutes = self.clock.total_minutes() as u64;
@@ -224,6 +225,30 @@ impl Game {
                 u.unpaid = false;
             }
             u.heal_full(&c);
+        }
+    }
+
+    /// `arrange_army`: the hero's living squad takes the cells the original's auto-arrange gives it
+    /// ([`arranged`], as the map load does it). A fallen unit is not moved, unless a living unit now
+    /// takes its cell: it goes to a free cell, so no two units of the squad share one.
+    fn arrange_package_army(&mut self) {
+        let player: Vec<_> = self.squad.iter().enumerate().filter(|(_, u)| u.alive()).collect();
+        for (i, s) in arranged(&self.content, &player, 0) {
+            self.squad[i].slot = s;
+        }
+        let mut taken: Vec<Slot> = self.squad.iter().filter(|u| u.alive()).map(|u| u.slot).collect();
+        for k in 0..self.squad.len() {
+            if self.squad[k].alive() {
+                continue;
+            }
+            if !taken.contains(&self.squad[k].slot) {
+                taken.push(self.squad[k].slot);
+                continue;
+            }
+            if let Some(free) = self.content.formation.free_slot(&taken, self.squad[k].slot.row) {
+                self.squad[k].slot = free;
+                taken.push(free);
+            }
         }
     }
 
@@ -430,6 +455,24 @@ mod tests {
         assert_eq!(g.squad[1].died_at, None);
         assert!(!g.squad[1].unpaid, "a raised unit owes no wage");
         assert_eq!(g.squad[1].hp, g.squad[1].max_hp(&c), "the raised unit comes back at full HP");
+    }
+
+    #[test]
+    fn arrange_army_puts_the_warrior_in_front_and_the_shooter_behind() {
+        let mut g = game();
+        g.attach_story(story(&[], vec![], vec![dialog("d", vec![])]));
+        let s = g.story.clone().unwrap();
+        let mut q = VecDeque::new();
+        g.act(&Act::GiveUnit(g.content.unit_by_key("swordsman").unwrap(), 0), &s, &mut q);
+        g.act(&Act::GiveUnit(g.content.unit_by_key("archer").unwrap(), 0), &s, &mut q);
+        let n = g.squad.len();
+        let (warrior, shooter) = (n - 2, n - 1);
+        g.act(&Act::ArrangeArmy, &s, &mut q);
+        assert_eq!(g.squad[warrior].slot.row, Row::Front, "the warrior stands in front");
+        assert_eq!(g.squad[shooter].slot.row, Row::Back, "the shooter stands behind");
+        assert!(g.squad.iter().all(|u| u.slot.row != Row::Reserve), "no unit is in reserve");
+        let cells: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
+        assert!((0..n).all(|a| (a + 1..n).all(|b| cells[a] != cells[b])), "every unit has its own cell");
     }
 
     #[test]

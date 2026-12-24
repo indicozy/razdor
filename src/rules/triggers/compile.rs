@@ -483,6 +483,7 @@ impl Builder<'_> {
             pt::Action::Quest { id, title, text } => Act::Quest { id: id.clone(), title: title.clone(), text: text.clone() },
             pt::Action::CompleteQuest(id) => Act::CompleteQuest(id.clone()),
             pt::Action::RestoreArmy => Act::RestoreArmy,
+            pt::Action::ArrangeArmy => Act::ArrangeArmy,
             pt::Action::CallOffBattle => Act::CallOffBattle,
             pt::Action::WaitHours(hours) => Act::WaitHours(*hours),
             pt::Action::Reveal { at, radius } => Act::Reveal { at: *at, radius: *radius as i32 },

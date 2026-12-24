@@ -293,6 +293,7 @@ spawned one), checked by `razdor-pack check`.
 | `give_gold` | | the hero's gold (negative takes; never below 0) |
 | `give_item` | `to` (`pack` default, `player`, an army id: its loot, `named:<id>`: a free worn slot, else the pack), or `garrison` (a building id: its troops, else its pack) | an item |
 | `give_unit` | `named` (optional character id) | a unit joins the hero's army (a full army drops its weakest unit, as DT) |
+| `arrange_army` | `= "player"` | the hero's living squad is lined up as the game's auto-arrange puts an army: warriors in front, shooters and mages behind (the same cells a map load gives the squad). A fallen unit keeps its place, moved to a free cell only where a living unit now stands |
 | `give_xp` | `to` (`player` default, an army id, `named:<id>`), or `garrison` (a building id) | experience |
 | `spawn_army` | `at = [x, y]`, `faction`, `model` (0 to 12, default 5), `troops` (list of units) | a new AI army on the map, steered like a scenario army (its goal comes from `army_goal`), with its id (its name); an id in use spawns nothing |
 | `remove_army` | | the army leaves the map (it can come back by an event, as DT's) |
@@ -377,7 +378,7 @@ and only later triggers read (it keeps its value from the start); a greeting arm
 next to a building, when no action of its greetings (the triggers and the dialogs they open) moves it
 (`army_goal`, `remove_army`, `start_battle` or `teleport_army` of that army): it may block the way; and an
 action that changes the armies, the squad or a garrison (`spawn_army`, `teleport_army`, `set_faction`,
-`set_relation`, `add_units`, `cast_on_army`, `remove_spells`, `give_unit`, `give_xp`, `remove_unit`, `restore_army`,
+`set_relation`, `add_units`, `cast_on_army`, `remove_spells`, `give_unit`, `give_xp`, `remove_unit`, `restore_army`, `arrange_army`,
 `remove_army`, `army_goal`, `army_speed`, `army_figure`, `start_battle`) before a `call_off_battle` in the same list
 (`T006`): the call-off puts those back, so the action is undone.
 

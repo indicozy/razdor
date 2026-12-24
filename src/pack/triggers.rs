@@ -38,7 +38,7 @@ pub const EVENTS: [&str; 15] = [
 /// The conditions (`if`). Each is a table with one of these keys (its kind).
 pub const CONDITIONS: [&str; 10] = ["var", "random", "hero_at", "army_at", "has_named_unit", "has_item", "gold", "army_alive", "building_owner", "has_spell"];
 /// The actions (`then`), each a table with one of these keys.
-pub const ACTIONS: [&str; 34] = [
+pub const ACTIONS: [&str; 35] = [
     "set",
     "add",
     "random_var",
@@ -70,6 +70,7 @@ pub const ACTIONS: [&str; 34] = [
     "quest",
     "complete_quest",
     "restore_army",
+    "arrange_army",
     "call_off_battle",
     "wait_hours",
     "reveal",
@@ -493,6 +494,9 @@ pub enum Action {
     /// for nothing (a night's rest at the hub's healers; the raise of a town's service without its price; a
     /// carried army has no dead at a hand-over, so at a chapter's start the heal is what it does there).
     RestoreArmy,
+    /// `arrange_army = "player"`: the hero's living squad is lined up as the original's auto-arrange puts an army
+    /// (warriors in front, shooters and mages behind); the fallen keep their cells, moved off a living unit's cell.
+    ArrangeArmy,
     /// `call_off_battle = true`: the running battle ends with no winner, and the armies are put back as they
     /// were when it began (outside a battle it does nothing). Actions on an army before it in the same list
     /// are undone by it: `razdor-pack check` warns.
@@ -1110,6 +1114,13 @@ pub fn parse_action(t: &Table) -> Res<Action> {
                 _ => bad("`restore_army` takes the hero's army only", "use `restore_army = \"player\"`"),
             }
         }
+        "arrange_army" => {
+            check_args(t, kind, &[])?;
+            match holder_of(v, "`arrange_army`")? {
+                Holder::Player => Ok(Action::ArrangeArmy),
+                _ => bad("`arrange_army` takes the hero's army only", "use `arrange_army = \"player\"`"),
+            }
+        }
         _ => unreachable!("kind_of returns an action"),
     }
 }
@@ -1400,6 +1411,7 @@ fn call_off_order(file: &str, line: u32, then: &[Action], r: &mut Report) {
                 | Action::GiveXp { .. }
                 | Action::RemoveUnit { .. }
                 | Action::RestoreArmy
+                | Action::ArrangeArmy
         )
     });
     if on_army {
@@ -2421,6 +2433,7 @@ mod check_tests {
             Action::GiveXp { amount: 5, to: Holder::Player },
             Action::RemoveUnit { named: "bo".into(), holder: Holder::Player },
             Action::RestoreArmy,
+            Action::ArrangeArmy,
             Action::RemoveArmy("rebels".into()),
             Action::StartBattle { army: "rebels".into(), rules: "dt".into() },
             Action::ArmySpeed { army: "rebels".into(), percent: 50 },
@@ -2591,6 +2604,8 @@ mod map_refs_tests {
         assert_eq!(parse_action(&diary_table("complete_quest = \"ford\"")), Ok(Action::CompleteQuest("ford".into())));
         assert_eq!(parse_action(&diary_table("restore_army = \"player\"")), Ok(Action::RestoreArmy));
         assert!(parse_action(&diary_table("restore_army = \"pack\"")).is_err(), "only the hero's army is restored");
+        assert_eq!(parse_action(&diary_table("arrange_army = \"player\"")), Ok(Action::ArrangeArmy));
+        assert!(parse_action(&diary_table("arrange_army = \"pack\"")).is_err(), "only the hero's army is arranged");
     }
 
     #[test]

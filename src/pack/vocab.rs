@@ -723,6 +723,15 @@ pub const VOCAB: &[Entry] = &[
     },
     Entry {
         section: Section::Action,
+        name: "arrange_army",
+        value: Some(Ty::Choice(&["player"])),
+        keys: &[],
+        aliases: &["line_up_army", "set_formation", "arrange_squad"],
+        about: "The hero's living squad is lined up as the game's auto-arrange puts an army: warriors in front, shooters and mages behind. The fallen keep their places.",
+        example: r#"{ arrange_army = "player" }"#,
+    },
+    Entry {
+        section: Section::Action,
         name: "call_off_battle",
         value: Some(Ty::Bool),
         keys: &[],

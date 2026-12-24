@@ -449,6 +449,7 @@ Ending = Концовка
 Add a quest = Добавить задание
 Complete a quest = Завершить задание
 Restore an army = Вернуть армию
+Line up an army = Построить армию
 Call off the battle = Прервать бой без победителя
 Wait for hours = Ждать несколько часов
 Reveal a place = Открыть место на карте

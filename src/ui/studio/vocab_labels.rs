@@ -65,6 +65,7 @@ pub fn kind_label(section: Section, id: &str) -> String {
         (Section::Action, "quest") => tr("Add a quest"),
         (Section::Action, "complete_quest") => tr("Complete a quest"),
         (Section::Action, "restore_army") => tr("Restore an army"),
+        (Section::Action, "arrange_army") => tr("Line up an army"),
         (Section::Action, "call_off_battle") => tr("Call off the battle"),
         (Section::Action, "wait_hours") => tr("Wait for hours"),
         (Section::Action, "reveal") => tr("Reveal a place"),

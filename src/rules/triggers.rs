@@ -190,6 +190,8 @@ pub enum Act {
     CompleteQuest(String),
     /// The hero's squad healed to full, and its fallen members raised (`restore_army`).
     RestoreArmy,
+    /// The hero's living squad lined up as the auto-arrange puts an army (`arrange_army`).
+    ArrangeArmy,
     /// The running battle ends with no winner: the armies and the squad are put back as the battle began
     /// (`call_off_battle`). Outside a battle it does nothing.
     CallOffBattle,
