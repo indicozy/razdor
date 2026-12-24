@@ -38,7 +38,7 @@ pub const EVENTS: [&str; 15] = [
 /// The conditions (`if`). Each is a table with one of these keys (its kind).
 pub const CONDITIONS: [&str; 10] = ["var", "random", "hero_at", "army_at", "has_named_unit", "has_item", "gold", "army_alive", "building_owner", "has_spell"];
 /// The actions (`then`), each a table with one of these keys.
-pub const ACTIONS: [&str; 35] = [
+pub const ACTIONS: [&str; 36] = [
     "set",
     "add",
     "random_var",
@@ -71,6 +71,7 @@ pub const ACTIONS: [&str; 35] = [
     "complete_quest",
     "restore_army",
     "arrange_army",
+    "music",
     "call_off_battle",
     "wait_hours",
     "reveal",
@@ -497,6 +498,9 @@ pub enum Action {
     /// `arrange_army = "player"`: the hero's living squad is lined up as the original's auto-arrange puts an army
     /// (warriors in front, shooters and mages behind); the fallen keep their cells, moved off a living unit's cell.
     ArrangeArmy,
+    /// `music = "music/<name>.ogg"`: the map's looped music changes to this package file from here on,
+    /// kept in saves (Razdor's own package feature). The path is checked as the map's music (M003, M004).
+    Music(String),
     /// `call_off_battle = true`: the running battle ends with no winner, and the armies are put back as they
     /// were when it began (outside a battle it does nothing). Actions on an army before it in the same list
     /// are undone by it: `razdor-pack check` warns.
@@ -1069,6 +1073,10 @@ pub fn parse_action(t: &Table) -> Res<Action> {
             check_args(t, kind, &[])?;
             Ok(Action::Ending(name_of(v, "dialog")?))
         }
+        "music" => {
+            check_args(t, kind, &[])?;
+            Ok(Action::Music(str_of(v, "`music`")?.to_string()))
+        }
         "quest" => {
             check_args(t, kind, &["title", "text"])?;
             Ok(Action::Quest {
@@ -1350,6 +1358,12 @@ pub fn check(pkg: &Package, r: &mut Report) {
                 };
                 r.error_hint(file, Some(*line), format!("`complete_quest` of quest `{id}`, which no `quest` action adds"), hint);
             }
+        }
+    }
+    // A `music` action's file obeys the map's music rules (M003, M004), reported at the trigger.
+    for (file, line, a) in &acts {
+        if let Action::Music(path) = a {
+            super::map_check::check_music(pkg, file, Some(*line), path, r);
         }
     }
     for d in &pkg.dialogs {
@@ -2482,6 +2496,32 @@ mod map_refs_tests {
         Package::parse(f).0
     }
 
+    /// The errors of a story whose one trigger plays `music` at its game start, with `extra` package files.
+    fn music_errors(music: &str, extra: Vec<(&str, Vec<u8>)>) -> String {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"t.x\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", "[t]\nx = \"x\"\n");
+        f.insert("maps/m/map.toml", MAP);
+        f.insert("maps/m/terrain.png", encode_rgb(50, 50, |_, _| DEFAULT_PALETTE[6].1));
+        f.insert("triggers/main.toml", format!("[vars]\nn = 0\n\n[[trigger]]\nid = \"a\"\nwhen = {{ event = \"game_start\" }}\nthen = [ {{ music = \"{music}\" }} ]\n"));
+        for (path, bytes) in extra {
+            f.insert(path, bytes);
+        }
+        let r = check(&Package::parse(f).0);
+        r.diagnostics.iter().filter(|d| d.severity == crate::pack::Severity::Error).map(|d| format!("{}:{}: {}", d.file, d.line.unwrap_or(0), d.message)).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn a_music_action_checks_its_file_as_the_map_music_does() {
+        let ogg = || b"OggS\0\x02 vorbis".to_vec();
+        assert_eq!(music_errors("music/feast.ogg", vec![("music/feast.ogg", ogg())]), "", "an Ogg file in the package");
+        let missing = music_errors("music/feast.ogg", vec![]);
+        assert!(missing.contains("triggers/main.toml:4: music `music/feast.ogg` is not in the package"), "{missing}");
+        let not_ogg = music_errors("music/feast.ogg", vec![("music/feast.ogg", b"RIFF".to_vec())]);
+        assert!(not_ogg.contains("triggers/main.toml:4: music `music/feast.ogg` is not an Ogg file"), "{not_ogg}");
+        assert!(music_errors("feast.ogg", vec![]).contains("is not a path under music/"), "the path is under music/");
+    }
+
     /// The report's errors as text (the checker's lines).
     fn errors(story: &str, dialogs: &str) -> String {
         let r = check(&package(story, dialogs));
@@ -2606,6 +2646,8 @@ mod map_refs_tests {
         assert!(parse_action(&diary_table("restore_army = \"pack\"")).is_err(), "only the hero's army is restored");
         assert_eq!(parse_action(&diary_table("arrange_army = \"player\"")), Ok(Action::ArrangeArmy));
         assert!(parse_action(&diary_table("arrange_army = \"pack\"")).is_err(), "only the hero's army is arranged");
+        assert_eq!(parse_action(&diary_table("music = \"music/feast.ogg\"")), Ok(Action::Music("music/feast.ogg".into())));
+        assert!(parse_action(&diary_table("music = 3")).is_err(), "the music is a path in quotes");
     }
 
     #[test]

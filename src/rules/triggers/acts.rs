@@ -106,6 +106,8 @@ impl Game {
             }
             Act::RestoreArmy => self.restore_package_army(),
             Act::ArrangeArmy => self.arrange_package_army(),
+            // Razdor's package feature: the map's looped music changes to the package file from here on.
+            Act::Music(path) => self.triggers.music = Some(path.clone()),
             Act::CallOffBattle => self.call_off_story_battle(),
             Act::CompleteQuest(id) => {
                 let minutes = self.clock.total_minutes() as u64;
@@ -473,6 +475,16 @@ mod tests {
         assert!(g.squad.iter().all(|u| u.slot.row != Row::Reserve), "no unit is in reserve");
         let cells: Vec<Slot> = g.squad.iter().map(|u| u.slot).collect();
         assert!((0..n).all(|a| (a + 1..n).all(|b| cells[a] != cells[b])), "every unit has its own cell");
+    }
+
+    #[test]
+    fn music_changes_the_map_music_from_that_moment() {
+        let mut g = game();
+        g.attach_story(story(&[], vec![], vec![dialog("d", vec![])]));
+        let s = g.story.clone().unwrap();
+        assert_eq!(g.triggers.music, None, "the map's own music until a `music` action runs");
+        run_at(&mut g, 100.0, &s, &[Act::Music("music/feast.ogg".into())]);
+        assert_eq!(g.triggers.music.as_deref(), Some("music/feast.ogg"));
     }
 
     #[test]

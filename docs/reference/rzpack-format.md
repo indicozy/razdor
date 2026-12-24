@@ -294,6 +294,7 @@ spawned one), checked by `razdor-pack check`.
 | `give_item` | `to` (`pack` default, `player`, an army id: its loot, `named:<id>`: a free worn slot, else the pack), or `garrison` (a building id: its troops, else its pack) | an item |
 | `give_unit` | `named` (optional character id) | a unit joins the hero's army (a full army drops its weakest unit, as DT) |
 | `arrange_army` | `= "player"` | the hero's living squad is lined up as the game's auto-arrange puts an army: warriors in front, shooters and mages behind (the same cells a map load gives the squad). A fallen unit keeps its place, moved to a free cell only where a living unit now stands |
+| `music` | `= "music/<name>.ogg"` (a path in the package) | the map's looped music changes to this Ogg file from here on, and stays so in saves (a loaded save keeps the music its game last changed to). The path is checked as the map's music (M003, M004) |
 | `give_xp` | `to` (`player` default, an army id, `named:<id>`), or `garrison` (a building id) | experience |
 | `spawn_army` | `at = [x, y]`, `faction`, `model` (0 to 12, default 5), `troops` (list of units) | a new AI army on the map, steered like a scenario army (its goal comes from `army_goal`), with its id (its name); an id in use spawns nothing |
 | `remove_army` | | the army leaves the map (it can come back by an event, as DT's) |

@@ -222,6 +222,7 @@ static ACTION_SPECS: &[KindSpec] = &[
     k("complete_quest", Some(Arg::Text), &[]),
     k("restore_army", Some(Arg::Holder), &[]),
     k("arrange_army", Some(Arg::Holder), &[]),
+    k("music", Some(Arg::Text), &[]),
 ];
 
 /// The arguments of a kind, from the vocabulary's section. `None` when the section has no such kind.

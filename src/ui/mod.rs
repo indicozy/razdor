@@ -471,6 +471,9 @@ pub struct App {
     /// The folders of the packages this run opened (`start_package`: the list, `--pack`, the studio),
     /// newest last, at most [`OPENED_PACKAGES_KEPT`]. A save's package is looked for among them.
     opened_packages: Vec<std::path::PathBuf>,
+    /// The package music path set last (`None`: no package music), so the music is set once per change
+    /// of the game's path, not every frame (Razdor's package feature, see [`Self::follow_package_music`]).
+    package_music_set: Option<String>,
     /// The F1 key list is open over the screen.
     help: bool,
     /// The key list was opened this frame by a button (`ExitChoice::Keys`): the press that
@@ -748,6 +751,7 @@ impl App {
             studio_return: None,
             pack: None,
             opened_packages: Vec::new(),
+            package_music_set: None,
             help: false,
             help_fresh: false,
             custom: None,
@@ -1084,7 +1088,8 @@ impl App {
             }
         }
         // Razdor's package feature: the package's music plays on the map, its windows and in battles.
-        self.audio.set_package_music(package_music(&opened));
+        self.audio.set_package_music(package_music(&opened, opened.music.as_deref()));
+        self.package_music_set = opened.music.clone();
         self.pack = Some(opened);
         self.screen = Screen::WorldMap;
         Ok(())
@@ -1322,7 +1327,10 @@ impl App {
                 };
                 analytics::save_loaded(self, path, &game);
                 // Razdor's package feature: a save made in a package plays that package's music.
-                self.audio.set_package_music(self.pack.as_ref().and_then(package_music));
+                // The save's music is the one its game last changed to (`music` action), else the package's own.
+                let rel = game.triggers.music.clone().or_else(|| self.pack.as_ref().and_then(|p| p.music.clone()));
+                self.audio.set_package_music(self.pack.as_ref().and_then(|p| package_music(p, rel.as_deref())));
+                self.package_music_set = rel;
                 self.game = Some(game);
             }
             // A save made with another mod is told with its own words (the save names its ids).
@@ -1999,8 +2007,22 @@ impl App {
         }
     }
 
+    /// Razdor's package feature: the package's music follows the game's `music` action. The path wanted is
+    /// the game's trigger state music, else the package's own; when it differs from the one set last, the
+    /// track is set once (a missing file is logged once and not retried every frame).
+    fn follow_package_music(&mut self) {
+        let (Some(game), Some(pack)) = (self.game.as_ref(), self.pack.as_ref()) else { return };
+        let want = game.triggers.music.clone().or_else(|| pack.music.clone());
+        if want == self.package_music_set {
+            return;
+        }
+        self.package_music_set = want.clone();
+        self.audio.set_package_music(package_music(pack, want.as_deref()));
+    }
+
     fn frame_content(&mut self) {
         display::follow_settings(&self.audio.settings);
+        self.follow_package_music();
         // The settings' look, for the frozen map under a window (`map_freeze::look_key`).
         map_freeze::note_settings(&self.audio.settings);
         recording::follow(&mut self.game, &self.audio.settings);
@@ -2721,6 +2743,7 @@ impl App {
             self.pack = None;
             story::set_package_root(None);
             self.audio.set_package_music(None);
+            self.package_music_set = None;
         }
         #[cfg(feature = "studio")]
         if self.studio_return.is_some() && matches!(next, Some(Screen::MainMenu | Screen::ScenarioSelect)) {
@@ -2959,8 +2982,8 @@ pub fn pack_requested() -> Option<Result<PackRequest, String>> {
 /// Razdor's package feature: the package's music (`music` in map.toml), read through the package's
 /// own files (its folder or its `.rzpack`) by its path in the package. A file that cannot be read
 /// is logged and no music is set.
-fn package_music(opened: &razdor::pack::open::Opened) -> Option<audio::PackageMusic> {
-    let rel = opened.music.as_deref()?;
+fn package_music(opened: &razdor::pack::open::Opened, rel: Option<&str>) -> Option<audio::PackageMusic> {
+    let rel = rel?;
     let files = match razdor::pack::files::Files::load(&opened.path) {
         Ok(files) => files,
         Err(e) => {

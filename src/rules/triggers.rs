@@ -192,6 +192,8 @@ pub enum Act {
     RestoreArmy,
     /// The hero's living squad lined up as the auto-arrange puts an army (`arrange_army`).
     ArrangeArmy,
+    /// The map's looped music changes to this package file (`music`).
+    Music(String),
     /// The running battle ends with no winner: the armies and the squad are put back as the battle began
     /// (`call_off_battle`). Outside a battle it does nothing.
     CallOffBattle,
@@ -383,6 +385,10 @@ pub struct TriggerState {
     pub spawned: BTreeSet<ArmyId>,
     /// The story's end, once a `victory` or `defeat` action ran.
     pub ended: Option<Ending>,
+    /// The package file the map's music changed to (`music`), kept in saves; `None` until a `music`
+    /// action ran. Old saves lack it and load with `None` (the struct's serde default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<String>,
     /// The hours of a `wait_hours` action not yet handed to the interface (`take_story_wait`). Never saved.
     #[serde(skip)]
     pub wait: Option<u32>,
@@ -408,6 +414,7 @@ impl TriggerState {
             && self.dialogs.is_empty()
             && self.spawned.is_empty()
             && self.ended.is_none()
+            && self.music.is_none()
     }
 }
 
@@ -457,6 +464,22 @@ mod tests {
         let loaded = save_and_load(&g);
         assert_eq!(loaded.triggers.vars.get("gold_bonus"), Some(&VarValue::Int(7)));
         assert_eq!(loaded.triggers, g.triggers);
+    }
+
+    #[test]
+    fn the_music_survives_a_save_and_an_old_save_loads_without_it() {
+        let mut g = Game::new(demo(), HeroClass::Knight);
+        g.triggers.music = Some("music/feast.ogg".into());
+        assert!(!g.triggers.is_empty(), "a changed music is recorded state");
+        let loaded = save_and_load(&g);
+        assert_eq!(loaded.triggers.music.as_deref(), Some("music/feast.ogg"));
+        assert_eq!(loaded.triggers, g.triggers);
+        // A save from before the field has no `music` key in its trigger state: it loads with none.
+        let mut v = serde_json::to_value(&g).unwrap();
+        v["triggers"].as_object_mut().unwrap().remove("music");
+        let old: Game = serde_json::from_value(v).unwrap();
+        assert_eq!(old.triggers.music, None);
+        assert!(old.triggers.is_empty());
     }
 
     #[test]

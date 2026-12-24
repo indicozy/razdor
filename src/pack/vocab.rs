@@ -732,6 +732,15 @@ pub const VOCAB: &[Entry] = &[
     },
     Entry {
         section: Section::Action,
+        name: "music",
+        value: Some(Ty::Text),
+        keys: &[],
+        aliases: &["play_music", "set_music", "change_music"],
+        about: "The map's looped music changes to this package file from here on, and stays so in saves.",
+        example: r#"{ music = "music/feast.ogg" }"#,
+    },
+    Entry {
+        section: Section::Action,
         name: "call_off_battle",
         value: Some(Ty::Bool),
         keys: &[],
