@@ -2732,6 +2732,15 @@ mod picture_tests {
     }
 
     #[test]
+    fn a_scene_with_a_picture_is_clean_and_a_scene_without_one_is_d008() {
+        let with = package("picture = \"pictures/gate.png\"\nscene = true", 1, &[("pictures/gate.png", png_bytes(640, 480))]);
+        assert!(!codes(&with).iter().any(|c| c.starts_with("D00")), "{:?}", codes(&with));
+        assert!(with.dialogs[0].value.scene);
+        let without = package("scene = true", 1, &[]);
+        assert_eq!(codes(&without).iter().filter(|c| *c == "D008").count(), 1, "{:?}", codes(&without));
+    }
+
+    #[test]
     fn three_choices_are_d003() {
         let pkg = package("", 3, &[]);
         let warned = |pkg: &Package| check(pkg).diagnostics.iter().any(|d| d.severity == crate::pack::Severity::Warning && d.code.as_deref() == Some("D003"));

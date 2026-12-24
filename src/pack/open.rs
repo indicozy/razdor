@@ -207,6 +207,19 @@ mod tests {
         assert_eq!(story_seed("pkg", "brod", 3) & 1, 1, "odd, so never zero");
     }
 
+    /// The map's `music` file is opened with the map; a map without one opens with none.
+    #[test]
+    fn the_map_music_is_opened_with_the_map() {
+        let original = super::test_support::story_package();
+        assert_eq!(super::test_support::opened(&original).music, None, "no music in the map");
+        let mut files = original.files.clone();
+        let map = std::str::from_utf8(files.get("maps/m/map.toml").expect("the map")).expect("UTF-8").to_string();
+        files.insert("maps/m/map.toml", format!("music = \"music/theme.ogg\"\n{map}"));
+        files.insert("music/theme.ogg", b"OggS\0 vorbis".to_vec());
+        let (pkg, _) = Package::parse(files);
+        assert_eq!(super::test_support::opened(&pkg).music.as_deref(), Some("music/theme.ogg"));
+    }
+
     /// Two packages that differ only in a text file: the same story seed for the same map and run.
     #[test]
     fn a_text_edit_leaves_the_story_seed() {
