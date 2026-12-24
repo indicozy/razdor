@@ -16,7 +16,7 @@ Anything not listed here is not read yet. The code is `src/pack/`; the tool is `
   them reads without them).
 - Text files are UTF-8; configuration is TOML.
 - Top level: the files `package.toml`, `README.md`, `LICENSE`, and the folders `texts/`,
-  `units/`, `items/`, `maps/`, `dialogs/`, `triggers/`, `art/`, `scripts/`, `tests/`. Any other top-level
+  `units/`, `items/`, `maps/`, `dialogs/`, `triggers/`, `art/`, `music/`, `scripts/`, `tests/`. Any other top-level
   entry is a warning and is not read. Read in format 1: `texts/`, `units/`, `items/`, `maps/`,
   `triggers/` and `dialogs/` (the last two in the section below).
 - Game files are an error anywhere in a package: any file whose extension is `ini`, `dtm`,
@@ -222,6 +222,8 @@ id = "ford"
 title = "ford.title"         # text keys (texts/<lang>.toml)
 text = "ford.text"
 speaker = "dt:swordsman"     # optional: its portrait
+# picture = "art/ford.png"     # optional, instead of the portrait: a PNG of the package, at most 640x480 (D004-D007)
+# scene = true                 # optional, needs `picture` (D008): the picture is shown large, the text under it
 
 [[dialog.choice]]            # 0 to 5 choices; none means one «Далее» button
 id = "pay"
@@ -309,6 +311,7 @@ spawned one), checked by `razdor-pack check`.
 | `complete_quest` | `= "<quest-id>"` | that quest's entry moves to «Выполненные», dated now; a quest not active (or unknown) does nothing |
 | `restore_army` | `= "player"` | the hero's squad is healed to full and its fallen members stand up again, for nothing (a night's rest at the hub's healers, the town's raise without its price; a carried army has no dead at a hand-over, so at a chapter's start the heal is what it does there) |
 | `call_off_battle` | `= true` | the running battle ends with no winner: the squad, the armies and a fought garrison are put back as the battle began (as «Отступить» does), with no dead, experience, loot or chronicle entry; the army forgets the hero for 120 minutes. It does not need the retreat to be allowed. Actions after it act on the restored armies. Outside a battle it does nothing |
+| `wait_hours` | hours, 1 to 24 | the player's own wait of that many hours starts once the map shows with no window open, so that armies with a goal move by themselves. A window or an event ends it as any wait, and the player may stop it. A later one replaces an earlier one that has not begun; none begins after the story's end |
 | `start_battle` | the army is the value, `rules = "dt"` or `"lua:<script>"` | the army meets the hero now, in that battle (a field battle for a script; «Field battles») |
 
 Units and items are `dt:<alias>` or the package's own ids; spells are `dt:spell/<alias>`. A
@@ -427,6 +430,7 @@ title = "first_light.title"          # text key: the map's name in the list
 description = "first_light.description"   # text key, optional
 start_date = "1300-04-01"           # YYYY-MM-DD on the game's clock (30-day months, 12-month years)
 relations = [[3, 3, 0, -3], [3, 3, 0, -3], [0, 0, 3, -3], [-3, -3, -3, 3]]   # player, ally, neighbour, enemy; −3..3
+music = "music/theme.ogg"          # optional: an Ogg file under music/, looped on this map (M003, M004)
 
 [terrain_palette]                   # optional: the colours that differ from the default palette
 grass_plain = "#60a040"

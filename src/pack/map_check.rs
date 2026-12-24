@@ -764,5 +764,55 @@ mod tests {
         let keys: Vec<String> = text_keys(&p).into_iter().map(|k| k.0).collect();
         assert!(keys.contains(&"map.title".to_string()) && keys.contains(&"town.name".to_string()) && keys.contains(&"win.message".to_string()), "{keys:?}");
     }
-}
 
+    /// A package with a map of `music` (its top-level key) and the extra files.
+    fn music_pkg(music: &str, extra: Vec<(&str, Vec<u8>)>) -> Package {
+        let mut f = Files::default();
+        f.insert("package.toml", "id = \"demo\"\nversion = \"0.1.0\"\nformat = 1\ntitle = \"map.title\"\nauthor = \"A\"\nlicense = \"MIT\"\n");
+        f.insert("texts/en.toml", TEXTS);
+        f.insert("maps/m1/map.toml", format!("music = \"{music}\"\n{}", map_toml("[victory]\nkind = \"defeat_all\"\n")));
+        f.insert("maps/m1/terrain.png", grass_png(50, 50));
+        for (path, bytes) in extra {
+            f.insert(path, bytes);
+        }
+        Package::parse(f).0
+    }
+
+    /// The codes of the music checks (M003, M004) of a package's maps.
+    fn music_codes(p: &Package) -> Vec<String> {
+        let mut r = Report::default();
+        check_maps(p, &mut r);
+        r.diagnostics.iter().filter_map(|d| d.code.clone()).filter(|c| c.starts_with("M00")).collect()
+    }
+
+    #[test]
+    fn a_map_music_ogg_file_under_music_is_clean() {
+        let p = music_pkg("music/theme.ogg", vec![("music/theme.ogg", b"OggS\0\x02 vorbis".to_vec())]);
+        assert!(music_codes(&p).is_empty(), "{:?}", music_codes(&p));
+        assert_eq!(p.maps.get("m1").and_then(|e| e.spec.as_ref()).and_then(|m| m.music.as_deref()), Some("music/theme.ogg"));
+    }
+
+    #[test]
+    fn a_map_music_outside_music_is_m003() {
+        let p = music_pkg("theme.ogg", vec![("theme.ogg", b"OggS\0".to_vec())]);
+        assert_eq!(music_codes(&p), vec!["M003".to_string()]);
+    }
+
+    #[test]
+    fn a_map_music_with_dot_dot_is_m003() {
+        let p = music_pkg("music/../theme.ogg", vec![("theme.ogg", b"OggS\0".to_vec())]);
+        assert_eq!(music_codes(&p), vec!["M003".to_string()]);
+    }
+
+    #[test]
+    fn a_map_music_not_in_the_package_is_m003() {
+        let p = music_pkg("music/none.ogg", vec![]);
+        assert_eq!(music_codes(&p), vec!["M003".to_string()]);
+    }
+
+    #[test]
+    fn a_map_music_that_is_not_ogg_is_m004() {
+        let p = music_pkg("music/theme.ogg", vec![("music/theme.ogg", b"RIFF....WAVE".to_vec())]);
+        assert_eq!(music_codes(&p), vec!["M004".to_string()]);
+    }
+}

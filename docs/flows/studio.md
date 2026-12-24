@@ -64,7 +64,8 @@ keeps the folder in `studio_return`, so leaving the game returns to the studio.
   filter), else the speaker's portrait. After a save is loaded the root is not set and the portrait shows.
 - Endings: `story_end()` opens the original's victory window (`Dialog::package_victory`, Stnd-2) or the defeat
   window; OK leaves for the main menu (or the studio).
-- Checks D003 (more than two choices, a warning), D004–D007 (the picture's path, file, PNG, at most 640x480).
+- Checks D003 (more than two choices, a warning), D004–D007 (the picture's path, file, PNG, at most 640x480), D008 (`scene` without a `picture`).
+- A map's `music`: M003 (not a path under `music/`, or not in the package), M004 (not an Ogg file).
 - Route test: `pack::open::tests::play_route_from_env` (ignored) plays `RAZDOR_PACK_PLAY` along the cells of
   `RAZDOR_PACK_ROUTE` (`x,y` or `wait N` per line), answers dialogs with the first choice, auto-fights, and
   prints the fired triggers and the story's end.

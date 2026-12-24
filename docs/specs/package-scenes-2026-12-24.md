@@ -15,6 +15,8 @@ changes (`docs/flows/studio.md`, "Parity guarantees"). Approved by the owner on 
 - Event `battle_round`: keys `army` and `round` (1 or more). It fires once the battle against that army reaches the
   start of that round. **If the battle would end earlier (either side beaten), it fires then**, before the battle is
   settled, so a story that calls the battle off cannot be skipped by a quick win or lost by a defeat.
+- Action `wait_hours = n` (1 to 24): map time runs only while the hero walks or waits, so a story starts the player's wait
+  to let armies move. The action keeps the hours (`Game::take_story_wait`); the map screen begins the wait when no window is open.
 - Action `call_off_battle = true`: the running battle ends with no winner. The squad, the armies and a garrison are put
   back as the battle began (`Game::battle_undo`, as `Game::retreat_battle` does), with no dead, experience, loot or
   chronicle entry. It does not need `can_retreat`. The army forgets the hero for 120 minutes. The rewind happens at the
