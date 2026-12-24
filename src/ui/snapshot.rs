@@ -49,7 +49,7 @@
 //! the event window (their size in dp, the window's width following the screen), on the desktop.
 //! `RAZDOR_TOUCHPAD=1` turns the touchpad mode on (also off the phone: `touchpad::allow_offscreen`), so its cursor shows in a snapshot.
 //! `RAZDOR_SNAPSHOT_FPS=1` and `RAZDOR_SNAPSHOT_DEBUG=1` turn the FPS counter and the debug mode's strip on, whatever the scene.
-//! `pack:<folder>[:<map>]` starts the package at that folder as a game (the hero a knight, `App::start_package`) and shows its first dialog (`story::package_dialog`).
+//! `pack:<folder>[:<map>]` starts the package at that folder as a game (the hero a knight, `App::start_package`) and shows its first dialog (`story::package_dialog`). `RAZDOR_SCENE_STEPS=24,31;hours 6;show gate` plays its story on first, every dialog answered with its first choice and a battle that stops for the story stopped at once: a walk to a cell, a wait, and last a dialog to show.
 //! `RAZDOR_KEYBOARD=<px>` is the on-screen keyboard's height (physical px) a phone reports: the
 //! windows with a name field (`classes:<map>`, `save:<map>`) move above it.
 //!
@@ -854,7 +854,10 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             let map = parts.next().filter(|m| !m.is_empty());
             app.start_package(std::path::Path::new(folder), map, razdor::rules::content::HeroClass::Knight, "", razdor::rules::content::ExperimentalRules::default())?;
             let Some(game) = app.game.as_mut() else { return Err("pack: no game".into()) };
-            let events = game.drain_events();
+            let events = match std::env::var("RAZDOR_SCENE_STEPS") {
+                Ok(steps) => package_steps(game, &steps)?,
+                Err(_) => game.drain_events(),
+            };
             let mut message = None;
             super::world_view::handle_events(game, events, &mut message, &mut app.dialogs);
             return Ok(());
@@ -1456,4 +1459,56 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
     app.assets.set_content(game.content.clone());
     app.game = Some(game);
     Ok(())
+}
+
+/// Plays a package's story on for a snapshot (`RAZDOR_SCENE_STEPS`, see the top). Returns the events
+/// whose windows the scene shows: a `show` step's dialog, or none.
+fn package_steps(game: &mut razdor::rules::game::Game, steps: &str) -> Result<Vec<razdor::rules::game::Event>, String> {
+    use razdor::rules::game::Event;
+    // Answers what waits, then lets time run until the hero stands still.
+    fn settle(game: &mut razdor::rules::game::Game, mut queue: Vec<Event>) {
+        for _ in 0..20_000 {
+            queue.extend(game.drain_events());
+            if !queue.is_empty() {
+                if let Event::Package(d) = queue.remove(0) {
+                    queue.extend(game.answer_story_dialog(&d.id, d.choices.first().map(String::as_str)));
+                }
+            } else if game.foe.is_some() {
+                let _ = game.start_battle();
+                let Some(n) = game.story_stop_round() else { return };
+                queue.extend(game.story_battle_round(n).0);
+            } else {
+                if let Some(h) = game.take_story_wait() {
+                    game.begin_wait(h);
+                }
+                if !game.moving() && !game.waiting() {
+                    return;
+                }
+                queue.extend(game.tick(razdor::rules::game::STEP_SECONDS));
+            }
+        }
+    }
+    settle(game, Vec::new());
+    for step in steps.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(id) = step.strip_prefix("show ") {
+            let story = game.story.clone().ok_or("RAZDOR_SCENE_STEPS: no story")?;
+            let d = story.dialogs.iter().find(|d| d.id == id).ok_or_else(|| format!("RAZDOR_SCENE_STEPS: no dialog `{id}`"))?;
+            let choices = d.choices.iter().map(|c| c.id.clone()).collect();
+            return Ok(vec![Event::Package(razdor::rules::triggers::PendingDialog { id: d.id.clone(), choices })]);
+        } else if let Some(h) = step.strip_prefix("hours ") {
+            game.begin_wait(h.parse().map_err(|_| format!("RAZDOR_SCENE_STEPS: bad hours `{h}`"))?);
+            settle(game, Vec::new());
+        } else {
+            let cell = step.split_once(',').and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
+            let to = cell.ok_or_else(|| format!("RAZDOR_SCENE_STEPS: bad step `{step}`"))?;
+            // A meeting on the way stops the walk: it is asked for again.
+            for _ in 0..60 {
+                if game.tile() == to || !game.set_destination(to) {
+                    break;
+                }
+                settle(game, Vec::new());
+            }
+        }
+    }
+    Ok(Vec::new())
 }

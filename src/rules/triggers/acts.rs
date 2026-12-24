@@ -93,6 +93,7 @@ impl Game {
                 self.triggers.ended.get_or_insert(*e);
                 self.triggers.wait = None;
             }
+            Act::Reveal { at, radius } => self.reveal(at.0, at.1, *radius),
             Act::WaitHours(hours) => {
                 // Razdor package feature: a wait is the player's, started by the interface; after the ending none starts.
                 if self.triggers.ended.is_none() {
@@ -741,6 +742,38 @@ mod tests {
         assert!(g.world.armies.iter().all(|a| a.id != 202), "the removal after the call-off is kept");
         let goal = g.world.armies.iter().find(|a| a.id == 201).and_then(|a| a.mind.goal.as_ref()).map(|x| x.goal.clone());
         assert_eq!(goal, Some(crate::rules::ai::goals::Goal::GoTo(cell)), "the goal after the call-off is kept, and army 201 stays");
+    }
+
+    #[test]
+    fn the_hero_walks_round_an_army_the_story_greets_unless_it_is_clicked() {
+        let mut g = game();
+        let hero = g.tile();
+        let free = |g: &Game, t: (i32, i32)| g.world.map.passable(t) && g.world.location_at(t).is_none();
+        let (at, beyond) = g.world.map.grid.neighbours(hero).map(|n| (n, (2 * n.0 - hero.0, 2 * n.1 - hero.1))).find(|&(n, b)| free(&g, n) && free(&g, b) && g.plan(b).first() == Some(&n)).expect("a cell reached through another");
+        let mut t = trig("hello", When::HeroMeetsArmy(210), vec![], vec![Act::GiveGold(0)]);
+        t.once = false;
+        g.attach_story(story(&[], vec![t.clone()], vec![]));
+        let s = g.story.clone().unwrap_or_default();
+        g.act(&Act::Spawn { army: 210, at, faction: 4, model: 5, troops: vec![unit("knight")] }, &s, &mut VecDeque::new());
+        let round = g.plan(beyond);
+        assert!(!round.is_empty() && !round.contains(&at), "he goes round it");
+        assert_eq!(g.plan(at), vec![at], "clicked, it is walked to");
+        t.once = true;
+        g.attach_story(story(&[], vec![t], vec![]));
+        g.triggers.fired.insert("hello".into());
+        assert_eq!(g.plan(beyond).first(), Some(&at), "with no greeting left the way is as in the original");
+    }
+
+    #[test]
+    fn a_reveal_action_opens_the_dark_round_its_cell() {
+        let mut g = game();
+        g.attach_story(story(&[], vec![], vec![]));
+        let s = g.story.clone().unwrap_or_default();
+        g.fog = crate::rules::fog::Fog::new(g.world.map.w, g.world.map.h);
+        let dark = (1, 1);
+        assert!(!g.fog.explored(dark));
+        g.act(&Act::Reveal { at: dark, radius: 2 }, &s, &mut VecDeque::new());
+        assert!(g.fog.explored(dark));
     }
 
     #[test]

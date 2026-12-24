@@ -44,6 +44,16 @@ impl Game {
         self.triggers.ended
     }
 
+    /// Whether the story still greets army `id` (a `hero_meets_army` trigger that may run): the hero's
+    /// planner goes round such an army next to him unless it was clicked, as round one with a meeting
+    /// event of the original's waiting. Without it a friend in the way greets him again at every step.
+    /// Razdor package feature: false without a story.
+    pub(crate) fn story_greeting_waits(&self, id: ArmyId) -> bool {
+        self.story.as_ref().is_some_and(|s| {
+            s.triggers.iter().any(|t| matches!(&t.when, When::HeroMeetsArmy(a) if *a == id) && !(t.once && self.triggers.fired.contains(&t.id)))
+        })
+    }
+
     /// A package variable's current value.
     pub fn story_var(&self, name: &str) -> Option<VarValue> {
         self.triggers.vars.get(name).cloned()

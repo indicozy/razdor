@@ -38,7 +38,7 @@ pub const EVENTS: [&str; 15] = [
 /// The conditions (`if`). Each is a table with one of these keys (its kind).
 pub const CONDITIONS: [&str; 10] = ["var", "random", "hero_at", "army_at", "has_named_unit", "has_item", "gold", "army_alive", "building_owner", "has_spell"];
 /// The actions (`then`), each a table with one of these keys.
-pub const ACTIONS: [&str; 33] = [
+pub const ACTIONS: [&str; 34] = [
     "set",
     "add",
     "random_var",
@@ -72,13 +72,14 @@ pub const ACTIONS: [&str; 33] = [
     "restore_army",
     "call_off_battle",
     "wait_hours",
+    "reveal",
 ];
 /// The keys that are arguments, not kinds. A kind key is one of the lists above; a key here
 /// never is. Each argument of the vocabulary (`vocab::VOCAB`) is here (a test checks it).
-pub const ARGUMENTS: [&str; 38] = [
+pub const ARGUMENTS: [&str; 39] = [
     "value", "op", "at", "faction", "to", "of", "in", "unit", "named", "class", "spell", "all", "building", "army", "item", "min", "max", "minutes",
     "permanent", "towards", "troops", "model", "choice", "event", "garrison", "percent", "go_to", "go_to_building", "follow", "patrol", "attack", "clear", "next",
-    "var", "title", "text", "rules", "round",
+    "var", "title", "text", "rules", "round", "radius",
 ];
 
 /// A problem with one table: what is wrong, and what to do about it.
@@ -499,6 +500,9 @@ pub enum Action {
     /// `wait_hours = n` (1 to 24): the player's wait of n hours, started once the world map shows with no window
     /// open. Map time runs in it, so armies move. Razdor package feature.
     WaitHours(u32),
+    /// `reveal = [x, y], radius = n` (1 to 24): the cells within `n` of that one come out of the dark, as after an
+    /// event of the original that shows a place. Razdor package feature.
+    Reveal { at: (i32, i32), radius: u32 },
 }
 
 /// A map figure: a unit's (its kind's picture, `dt:<alias>`) or an army model's (`model = "bandits"`).
@@ -1078,6 +1082,17 @@ pub fn parse_action(t: &Table) -> Res<Action> {
             match v.as_bool() {
                 Some(true) => Ok(Action::CallOffBattle),
                 _ => bad("`call_off_battle` is written `call_off_battle = true`", "it ends the running battle with no winner"),
+            }
+        }
+        "reveal" => {
+            check_args(t, kind, &["radius"])?;
+            let radius = int_of(need(t, kind, "radius")?, "`radius`")?;
+            if !(1..=24).contains(&radius) {
+                return bad("`radius` is 1 to 24 cells", "e.g. `radius = 10`");
+            }
+            match place_of(v)? {
+                Place::Cell(x, y) => Ok(Action::Reveal { at: (x, y), radius: radius as u32 }),
+                Place::Area(..) => bad("`reveal` is one cell and a radius", "e.g. `reveal = [10, 5], radius = 10`"),
             }
         }
         "wait_hours" => {
@@ -1667,6 +1682,7 @@ impl Scope<'_, '_> {
             Action::SpawnArmy { at, .. } => self.cell(file, line, "spawn_army", at.0, at.1),
             Action::RemoveArmy(army) | Action::StartBattle { army, .. } => self.army(file, line, army),
             Action::TeleportHero(t) => self.cell(file, line, "teleport_hero", t.0, t.1),
+            Action::Reveal { at, .. } => self.cell(file, line, "reveal", at.0, at.1),
             Action::TeleportArmy { army, to } => {
                 self.army(file, line, army);
                 match to {

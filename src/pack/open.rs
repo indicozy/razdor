@@ -379,7 +379,7 @@ mod tests {
         let mut queue = events;
         for _ in 0..10_000 {
             queue.extend(g.drain_events());
-            if let Some(e) = queue.pop() {
+            if let Some(e) = (!queue.is_empty()).then(|| queue.remove(0)) {
                 if let Event::Package(d) = e {
                     let choice = d.choices.first().cloned();
                     println!("DIALOG-ANSWER {} -> {:?}", d.id, choice);
@@ -394,6 +394,28 @@ mod tests {
             }
             if g.foe.is_some() {
                 let at = g.tile();
+                if g.story.is_some() {
+                    let mut b = g.start_battle();
+                    if let Some(n) = g.story_stop_round() {
+                        let low = play_to_stop(g, &mut b, n, &mut Fighting::Auto);
+                        println!("STOP-BATTLE at ({}, {}) round {}: lowest hp player {}, enemy {}", at.0, at.1, b.round, low[0], low[1]);
+                        let (events, off) = g.story_battle_round(n);
+                        queue.extend(events);
+                        route_print_trace(g, printed);
+                        if off {
+                            println!("CALLED OFF: hero at {:?}", g.tile());
+                            continue;
+                        }
+                    }
+                    b.auto_play_to_end();
+                    g.resolve_battle(&b);
+                    println!("BATTLE at ({}, {}): {:?}", at.0, at.1, b.outcome());
+                    route_print_trace(g, printed);
+                    if b.outcome() == Outcome::Defeat {
+                        return false;
+                    }
+                    continue;
+                }
                 let o = fight_it_out(g);
                 println!("BATTLE at ({}, {}): {o:?}", at.0, at.1);
                 route_print_trace(g, printed);
@@ -402,10 +424,134 @@ mod tests {
                 }
                 continue;
             }
+            // The story's own wait (`wait_hours`), as the map screen starts it.
+            if let Some(h) = g.take_story_wait() {
+                println!("STORY-WAIT {h} h at minute {:.0}", g.clock.total_minutes());
+                g.begin_wait(h);
+            }
+            if g.waiting() {
+                queue.extend(g.tick(1.0));
+                continue;
+            }
             break;
         }
         route_print_trace(g, printed);
         true
+    }
+
+    /// Who plays the player's side of a battle that stops for the story.
+    enum Fighting {
+        /// The hero's auto-battle.
+        Auto,
+        /// Any legal action, by chance.
+        Random(crate::rules::rng::Rng),
+        /// Always the weakest enemy in reach (the lowest hp), to try to kill one.
+        Focus,
+    }
+
+    /// The lowest share of hp a side's fighter fell to: `hp/max name`.
+    struct Low(f32, String, usize);
+
+    impl std::fmt::Display for Low {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{:.0}% ({}), dead {}", self.0 * 100.0, self.1, self.2)
+        }
+    }
+
+    /// Plays `b` as the battle screen does up to the start of round `n` (or its end). Returns the
+    /// lowest hp share and the dead of the player's side, then of the enemy's.
+    fn play_to_stop(g: &mut Game, b: &mut crate::rules::battle::Battle, n: u32, how: &mut Fighting) -> [Low; 2] {
+        use crate::rules::battle::{Outcome, Team};
+        let mut low = [Low(1.0, "all whole".into(), 0), Low(1.0, "all whole".into(), 0)];
+        b.begin();
+        for _ in 0..5000 {
+            if b.outcome() != Outcome::Ongoing || b.round >= n {
+                break;
+            }
+            let mine = b.active().filter(|&i| b.fighters[i].team == Team::Player);
+            match (mine, &mut *how) {
+                (Some(i), Fighting::Focus) => {
+                    let foe = b.targets(i).into_iter().filter(|&t| b.fighters[t].team == Team::Enemy).min_by_key(|&t| b.fighters[t].hp);
+                    match foe {
+                        Some(t) if b.act(t).is_ok() => {}
+                        _ => drop(b.hero_auto_step()),
+                    }
+                }
+                (Some(i), Fighting::Random(rng)) => {
+                    let (targets, moves) = (b.targets(i), b.moves(i));
+                    let k = rng.random((targets.len() * 3 + moves.len() + 1) as i32) as usize;
+                    let done = if k < targets.len() * 3 {
+                        b.act(targets[k / 3]).is_ok()
+                    } else {
+                        moves.get(k - targets.len() * 3).is_some_and(|&to| b.move_active(to).is_ok())
+                    };
+                    if !done {
+                        b.skip();
+                    }
+                }
+                _ => drop(b.hero_auto_step()),
+            }
+            g.battle_write_back(b);
+            for (side, team) in low.iter_mut().zip([Team::Player, Team::Enemy]) {
+                for f in b.fighters.iter().filter(|f| f.team == team) {
+                    let share = f.hp.max(0) as f32 / f.max_hp().max(1) as f32;
+                    if share < side.0 {
+                        (side.0, side.1) = (share, format!("{}/{} {}", f.hp, f.max_hp(), f.name));
+                    }
+                }
+                side.2 = b.fighters.iter().filter(|f| f.team == team && f.hp <= 0).count();
+            }
+        }
+        low
+    }
+
+    /// Plays the first battle of a package that stops for its story, for every class the map
+    /// offers: by the auto-battle, by always hitting the weakest enemy, and by chance
+    /// `RAZDOR_PACK_RUNS` times (200). A battle draws no random numbers, so only the player's choices
+    /// differ. Prints how low each side fell and how many died. Env as `play_route_from_env`.
+    #[test]
+    #[ignore]
+    fn story_battle_deaths_from_env() {
+        use crate::dt::install::ENV_VAR;
+        use crate::rules::content::{Content, HeroClass};
+        use std::sync::Arc;
+        let folder = PathBuf::from(std::env::var_os("RAZDOR_PACK_PLAY").expect("RAZDOR_PACK_PLAY is not set"));
+        let dt = DtInstall::load(Path::new(&std::env::var_os(ENV_VAR).expect("RAZDOR_DT_DIR is not set"))).unwrap();
+        let runs: u32 = std::env::var("RAZDOR_PACK_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+        let opened = open(&folder, None, lang(), &dt).unwrap_or_else(|e| panic!("open: {e}"));
+        let content = Arc::new(Content::from_dt(&dt).with_package(opened.units.clone(), opened.items.clone()));
+        for (class, offered) in HeroClass::ALL.into_iter().zip(opened.scenario.header.offered_classes()) {
+            if !offered {
+                continue;
+            }
+            let mut worst = [Low(1.0, "all whole".into(), 0), Low(1.0, "all whole".into(), 0)];
+            let mut early = 0;
+            for run in 0..runs + 2 {
+                let mut g = Game::from_scenario(content.clone(), &opened.scenario, class);
+                opened.start(&mut g);
+                assert!(g.foe.is_some(), "the story starts a battle");
+                let mut b = g.start_battle();
+                let n = g.story_stop_round().expect("the battle has a stop");
+                let mut how = match run {
+                    0 => Fighting::Auto,
+                    1 => Fighting::Focus,
+                    k => Fighting::Random(crate::rules::rng::Rng::new(k * 7919)),
+                };
+                let low = play_to_stop(&mut g, &mut b, n, &mut how);
+                if run < 2 {
+                    let sides: Vec<String> = b.fighters.iter().map(|f| format!("{:?} {} {}/{}", f.team, f.name, f.hp, f.max_hp())).collect();
+                    println!("{class:?} {}: player {}, enemy {}, round {}\n  {}", ["auto", "focus"][run as usize], low[0], low[1], b.round, sides.join(", "));
+                }
+                early += usize::from(b.round < n);
+                for (w, l) in worst.iter_mut().zip(low) {
+                    w.2 += l.2;
+                    if l.0 < w.0 {
+                        (w.0, w.1) = (l.0, l.1);
+                    }
+                }
+            }
+            println!("{class:?} over {} runs: player lowest {}, enemy lowest {}, ended early {early}", runs + 2, worst[0], worst[1]);
+        }
     }
 
     /// How one route line ended.
@@ -485,9 +631,51 @@ mod tests {
         Leg::Timeout
     }
 
+    /// Walks to the army the story calls `id` until it is met (`hero_meets_army`), following it.
+    fn route_meet(g: &mut Game, id: &str, printed: &mut usize) -> Leg {
+        use crate::rules::triggers::Trace;
+        let Some(army) = g.story.as_ref().and_then(|s| s.army_names.iter().find(|(_, n)| *n == id).map(|(k, _)| *k)) else {
+            panic!("no army `{id}` in the story");
+        };
+        let met = format!("hero_meets_army {id}");
+        let from = *printed;
+        for _ in 0..3000 {
+            let Some(at) = g.world.armies.iter().find(|a| a.id == army).map(|a| a.tile(&g.world.map)) else {
+                return Leg::Unreachable;
+            };
+            if !g.set_destination(at) {
+                let ev = g.wait(1);
+                if !route_settle(g, ev, printed) {
+                    return Leg::Dead;
+                }
+            }
+            for _ in 0..3 {
+                let ev = g.tick(1.0);
+                if !route_settle(g, ev, printed) {
+                    return Leg::Dead;
+                }
+                let trace = g.triggers.trace.as_deref().unwrap_or_default();
+                if trace[from.min(trace.len())..].iter().any(|(_, t)| matches!(t, Trace::Fired { moment, .. } if *moment == met)) {
+                    g.stop();
+                    return Leg::Arrived;
+                }
+            }
+        }
+        Leg::Timeout
+    }
+
+    /// Every army on the map: its story name (or id), cell and goal.
+    fn route_where(g: &Game) {
+        for a in &g.world.armies {
+            let name = g.story.as_ref().and_then(|s| s.army_names.get(&a.id).cloned()).unwrap_or_else(|| a.id.to_string());
+            println!("ARMY {name} at {:?}", a.tile(&g.world.map));
+        }
+    }
+
     /// Plays a package's route at the rules level, no window. Env: `RAZDOR_DT_DIR` (the install),
     /// `RAZDOR_PACK_PLAY` (the package folder), `RAZDOR_PACK_ROUTE` (a text file, one `x,y` waypoint
-    /// per line; `#` lines are comments, `wait N` waits N days). Each waypoint is walked with the
+    /// per line; `#` lines are comments, `wait N` waits N days, `hours N` N hours, `meet ID` walks to an army of
+    /// the story until it is met, `where` prints the armies, `expect VAR VALUE` checks a story variable). Each waypoint is walked with the
     /// normal planner; an unreachable one is reported and skipped. Prints each fired trigger, each
     /// dialog and its answer (the first choice), each battle (auto-played) and the ending. Stops
     /// when the hero dies. Run with `--ignored --nocapture`.
@@ -511,6 +699,7 @@ mod tests {
         g.triggers.trace = Some(Vec::new());
         opened.start(&mut g);
         let mut printed = 0usize;
+        route_settle(&mut g, Vec::new(), &mut printed);
         let mut unreachable: Vec<String> = Vec::new();
         let mut dead = false;
         for (n, raw) in route.lines().enumerate() {
@@ -518,7 +707,22 @@ mod tests {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let leg = if let Some(days) = line.strip_prefix("wait ") {
+            if line == "where" {
+                route_where(&g);
+                continue;
+            }
+            if let Some((var, value)) = line.strip_prefix("expect ").and_then(|r| r.split_once(' ')) {
+                let is = g.story_var(var).map(|v| format!("{v:?}")).unwrap_or_default();
+                let bare = is.trim_end_matches(')').rsplit('(').next().unwrap_or_default().to_string();
+                assert_eq!(bare, value.trim(), "route line {}: the variable {var}", n + 1);
+                continue;
+            }
+            let leg = if let Some(id) = line.strip_prefix("meet ") {
+                route_meet(&mut g, id.trim(), &mut printed)
+            } else if let Some(h) = line.strip_prefix("hours ") {
+                let ev = g.wait(h.trim().parse().unwrap_or_else(|_| panic!("route line {}: bad hours", n + 1)));
+                if route_settle(&mut g, ev, &mut printed) { Leg::Arrived } else { Leg::Dead }
+            } else if let Some(days) = line.strip_prefix("wait ") {
                 let days: u64 = days.trim().parse().unwrap_or_else(|_| panic!("route line {}: bad wait", n + 1));
                 route_wait_days(&mut g, days, &mut printed)
             } else {

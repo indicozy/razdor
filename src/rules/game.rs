@@ -1494,7 +1494,7 @@ impl Game {
                 continue;
             }
             let t = a.tile(map);
-            let closed = ai::stationary(a) || (map.distance(t, from) == 1 && self.script.as_deref().is_some_and(|e| e.meeting_waiting(self, a.id)));
+            let closed = ai::stationary(a) || (map.distance(t, from) == 1 && (self.script.as_deref().is_some_and(|e| e.meeting_waiting(self, a.id)) || self.story_greeting_waits(a.id)));
             if let Some(i) = map.mask_index(t).filter(|_| closed) {
                 mask[i] = 0;
             }

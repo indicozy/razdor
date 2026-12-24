@@ -164,6 +164,7 @@ static EVENT_SPECS: &[KindSpec] = &[
     k("var_changed", None, &[req("var", Arg::Var)]),
     k("army_arrives", None, &[req("army", Arg::Army), grp_opt("at", Arg::Cell, "where"), grp_opt("building", Arg::Building, "where")]),
     k("hero_meets_army", None, &[req("army", Arg::Army)]),
+    k("battle_round", None, &[req("army", Arg::Army), req("round", Arg::Int(1, 1000))]),
 ];
 
 static COND_SPECS: &[KindSpec] = &[
@@ -194,6 +195,9 @@ static ACTION_SPECS: &[KindSpec] = &[
     k("remove_army", Some(Arg::Army), &[]),
     k("start_battle", Some(Arg::Army), &[req("rules", Arg::Text)]),
     k("teleport_hero", Some(Arg::Cell), &[]),
+    k("reveal", Some(Arg::Cell), &[req("radius", Arg::Int(1, 24))]),
+    k("wait_hours", Some(Arg::Int(1, 24)), &[]),
+    k("call_off_battle", Some(Arg::True), &[]),
     k("teleport_army", Some(Arg::Army), &[grp("at", Arg::Cell, "dest"), grp("to", Arg::Building, "dest")]),
     k("set_faction", Some(Arg::Entity), &[req("faction", Arg::Faction), opt("of", Arg::EntityKind)]),
     k("set_relation", Some(Arg::Entity), &[req("towards", Arg::Side), req("value", Arg::Int(-3, 3)), opt("of", Arg::EntityKind)]),

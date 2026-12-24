@@ -196,6 +196,8 @@ pub enum Act {
     /// `wait_hours = n` (1 to 24): the player's wait of `n` hours starts once the screen is the world map with
     /// no window open (`Game::take_story_wait`). A later one replaces an earlier one; the story's end clears it.
     WaitHours(u32),
+    /// `reveal = [x, y], radius = n`: the cells within `radius` of `at` come out of the dark (`Game::reveal`).
+    Reveal { at: Tile, radius: i32 },
 }
 
 /// A trigger of a package's story, resolved.

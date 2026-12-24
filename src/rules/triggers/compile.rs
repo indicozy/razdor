@@ -449,6 +449,7 @@ impl Builder<'_> {
             pt::Action::RestoreArmy => Act::RestoreArmy,
             pt::Action::CallOffBattle => Act::CallOffBattle,
             pt::Action::WaitHours(hours) => Act::WaitHours(*hours),
+            pt::Action::Reveal { at, radius } => Act::Reveal { at: *at, radius: *radius as i32 },
             pt::Action::Ending(_) => return self.cut("end_campaign"),
         })
     }

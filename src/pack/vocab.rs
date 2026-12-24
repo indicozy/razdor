@@ -739,6 +739,15 @@ pub const VOCAB: &[Entry] = &[
         about: "The player's wait of 1 to 24 hours starts once the world map shows with no window open: map time runs, so armies move. A later one replaces an earlier one; the story's end clears it.",
         example: r#"{ wait_hours = 2 }"#,
     },
+    Entry {
+        section: Section::Action,
+        name: "reveal",
+        value: Some(Ty::Cell),
+        keys: &[req("radius", Ty::Range(1, 24))],
+        aliases: &[],
+        about: "The cells within that radius of the cell come out of the dark.",
+        example: r#"{ reveal = [10, 5], radius = 10 }"#,
+    },
 ];
 
 /// The entries of one section, in the table's order.

@@ -23,6 +23,7 @@ pub fn kind_label(section: Section, id: &str) -> String {
         (Section::Event, "var_changed") => tr("A variable changes"),
         (Section::Event, "army_arrives") => tr("Army arrives"),
         (Section::Event, "hero_meets_army") => tr("Hero meets an army"),
+        (Section::Event, "battle_round") => tr("Battle reaches a round"),
         (Section::Cond, "var") => tr("Variable check"),
         (Section::Cond, "random") => tr("Random chance"),
         (Section::Cond, "hero_at") => tr("Hero is at a place"),
@@ -64,6 +65,9 @@ pub fn kind_label(section: Section, id: &str) -> String {
         (Section::Action, "quest") => tr("Add a quest"),
         (Section::Action, "complete_quest") => tr("Complete a quest"),
         (Section::Action, "restore_army") => tr("Restore an army"),
+        (Section::Action, "call_off_battle") => tr("Call off the battle"),
+        (Section::Action, "wait_hours") => tr("Wait for hours"),
+        (Section::Action, "reveal") => tr("Reveal a place"),
         _ => return id.to_string(),
     };
     label.to_string()
@@ -94,6 +98,8 @@ pub fn arg_label(key: &str) -> String {
         "choice" => tr("Choice"),
         "garrison" => tr("Garrison"),
         "percent" => tr("Percent"),
+        "round" => tr("Round"),
+        "radius" => tr("Radius"),
         "go_to" => tr("Go to"),
         "go_to_building" => tr("Go to a building"),
         "follow" => tr("Follow"),

@@ -2496,7 +2496,7 @@ mod tests {
         use razdor::rules::triggers::{DialogDef, Story, Trigger, When};
         let mut g = Game::new(Arc::new(Content::builtin()), HeroClass::Knight);
         let trig = Trigger { id: "moment".into(), when: When::BattleRound { army: 201, round }, cond: Vec::new(), then, once: true, chance: 100 };
-        let dialog = DialogDef { id: "d".into(), title: "t".into(), text: "x".into(), speaker: None, picture: None, choices: Vec::new() };
+        let dialog = DialogDef { id: "d".into(), title: "t".into(), text: "x".into(), speaker: None, picture: None, scene: false, choices: Vec::new() };
         g.attach_story(Story { triggers: vec![trig], dialogs: vec![dialog], ..Default::default() });
         let knight = razdor::rules::content::UnitId(razdor::pack::aliases::resolve(razdor::pack::refs::DtKind::Unit, "knight").expect("alias"));
         let here = g.tile();
