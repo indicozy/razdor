@@ -567,6 +567,8 @@ const EVENT_W: f32 = 634.0;
 /// this on tablets and landscape phones, where the lines would run on too long.
 const EVENT_MIN_W: f32 = 480.0;
 const EVENT_MAX_W: f32 = 860.0;
+/// The width of a scene beside its text (a phone held sideways), in original px.
+const SCENE_SIDE_W: f32 = 1100.0;
 const EVENT_BOX_TOP: f32 = 46.0;
 const EVENT_PAD: f32 = 16.0;
 const EVENT_MIN_BOX: f32 = 92.0;
@@ -687,6 +689,17 @@ fn scene_picture(tw: f32, th: f32, max_w: f32, max_h: f32) -> (f32, f32) {
 /// window, and the text's five-line floor under the picture. Pure.
 fn scene_max_height(sh: f32, bar: f32, grow: f32, o: f32, line: f32) -> f32 {
     (sh - bar - 4.0 - grow) / o - EVENT_REST - TEXT_FLOOR_LINES * line / o - 2.0 * EVENT_PAD - 1.0 - STACK_GAP
+}
+
+/// A phone held sideways (a scene's picture then stands beside its text).
+fn phone_sideways() -> bool {
+    super::display::dp_px().is_some() && !super::window_layout::portrait()
+}
+
+/// The tallest a scene's picture may be beside its text (a phone held sideways: the screen is short and wide), in
+/// original px: what the screen leaves under the bar less the title's and footer's growth and the rest of the window. Pure.
+fn scene_beside_height(sh: f32, bar: f32, grow: f32, o: f32) -> f32 {
+    (sh - bar - 4.0 - grow) / o - EVENT_REST
 }
 
 /// The height a stacked picture takes above the text box, in original px: the picture's own height
@@ -950,9 +963,18 @@ fn event_layout(d: &Dialog, o: f32, t: f32, w: f32, fit: bool) -> EventLayout {
     let scene = d.scene && matches!(d.picture, Some(Picture::Image(_)));
     // A scene's picture takes what the window leaves over the text's five-line floor (the title,
     // the footer, the bar and the rest of the window), its width less the frame's 20 px a side.
-    let scene_max_h = scene_max_height(sh, chrome::bar_height(), chrome::title_grow() + footer_grow(d, up, o), o, line);
+    let scene_grow = chrome::title_grow() + footer_grow(d, up, o);
+    // On a phone held sideways the picture stands beside the text, at most half the window wide. The window is
+    // centred, and a phone's title strip grows upward from it (`chrome::phone_title_grow`): room for it on both sides.
+    let beside = scene && phone_sideways();
+    let strip = chrome::phone_title_grow(chrome::k(), chrome::growing_title(), super::display::dp_px());
+    let (scene_max_w, scene_max_h) = if beside {
+        (w / 2.0 - 20.0, scene_beside_height(sh, chrome::bar_height(), scene_grow + 2.0 * strip, o))
+    } else {
+        (w - 40.0, scene_max_height(sh, chrome::bar_height(), scene_grow, o, line))
+    };
     let side = match &d.picture {
-        Some(Picture::Image(t)) if scene => Some(scene_picture(t.width(), t.height(), w - 40.0, scene_max_h)),
+        Some(Picture::Image(t)) if scene => Some(scene_picture(t.width(), t.height(), scene_max_w, scene_max_h)),
         // A unit's 92 × 92 bust (type record +0x14, 0x4a8ae8; Icons.ugs, 0x48efd0).
         Some(Picture::Unit(_)) => Some((UNIT_BUST * pk, UNIT_BUST * pk)),
         Some(Picture::Image(t)) => {
@@ -964,7 +986,7 @@ fn event_layout(d: &Dialog, o: f32, t: f32, w: f32, fit: bool) -> EventLayout {
         _ => None,
     };
     // Held upright with a picture, the picture stands above the text, which takes the full width.
-    let stacked = (fit && super::window_layout::portrait() && side.is_some()) || scene;
+    let stacked = (fit && super::window_layout::portrait() && side.is_some()) || (scene && !beside);
     let side_w = if stacked { 0.0 } else { side.map_or(0.0, |(pw, _)| pw + 14.0) };
     let room = (w - 38.0 - side_w - 40.0) * o;
     // The leader's caption under the picture (`Dialog::caption`): as wide as the picture, centred on
@@ -1089,9 +1111,11 @@ fn draw_content(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Option<Clos
         let min_w = if phone { EVENT_MIN_W } else { EVENT_W };
         // The smallest window: the box at its minimum, the rows under it as they are. On a
         // phone the rewards scroll, so the smallest window holds the text's five lines only.
+        // A scene's picture takes only what the window leaves, so it is no part of the smallest one.
         let first = event_layout(d, plain, t, EVENT_W, phone);
+        let first_side = first.side.filter(|_| !(phone && d.scene));
         let frame_h = if phone {
-            event_frame_cap(first.side, first.stacked, TEXT_FLOOR_LINES * first.line / plain, 0.0, EVENT_MAX_BOX, min_w, first.cap_h).h
+            event_frame_cap(first_side, first.stacked, TEXT_FLOOR_LINES * first.line / plain, 0.0, EVENT_MAX_BOX, min_w, first.cap_h).h
         } else {
             event_frame_cap(first.side, false, 0.0, first.below / plain, EVENT_MAX_BOX, min_w, first.cap_h).h
         };
@@ -1107,7 +1131,9 @@ fn draw_content(d: &Dialog, assets: &Assets, game: Option<&Game>) -> Option<Clos
         let width = width.max(caption_fit_width(widest_caption(d, size), o)).min(max_w);
         event_layout(d, o, t, width, phone)
     } else {
-        event_layout(d, o, t, EVENT_W, false)
+        // A scene beside its text needs the width of a phone held sideways, whatever the large windows are.
+        let w = if d.scene && phone_sideways() { SCENE_SIDE_W.min((sw - 12.0) / o) } else { EVENT_W };
+        event_layout(d, o, t, w, false)
     };
     chrome::under_message();
     let EventLayout { o, t, size, line, side, stacked, room, lines, rows, total, pic_h, res_h, items_h, lost_h, spells_h, below, f, shown, rs, caption, caption_size, float, .. } = lay;
@@ -1636,6 +1662,16 @@ mod tests {
         assert_eq!(scene_picture(640.0, 480.0, 600.0, 2000.0), (600.0, 450.0));
         let (w, h) = scene_picture(640.0, 480.0, 2000.0, 240.0);
         assert!((h - 240.0).abs() < 1e-3 && (w - 320.0).abs() < 1e-3);
+    }
+
+    /// Beside its text a scene's picture is as tall as the box, and the window still ends above the bar.
+    #[test]
+    fn a_scene_beside_its_text_fits_a_phone_held_sideways() {
+        let (sh, bar, grow, o) = (1080.0, 230.0, 90.0, 1.875);
+        let (pw, ph) = scene_picture(640.0, 480.0, 410.0, scene_beside_height(sh, bar, grow, o));
+        let f = event_frame_cap(Some((pw, ph)), false, 40.0, 0.0, EVENT_MAX_BOX, 860.0, 0.0);
+        assert!(f.h * o + grow + bar <= sh, "{}", f.h * o + grow + bar);
+        assert!(ph > 200.0 && f.box_w > pw / 2.0, "{ph} {}", f.box_w);
     }
 
     /// A scene window of a 640x480 picture and five lines of text fits the screens: the picture takes

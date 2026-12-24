@@ -226,7 +226,7 @@ title = "ford.title"         # text keys (texts/<lang>.toml)
 text = "ford.text"
 speaker = "dt:swordsman"     # optional: its portrait
 # picture = "art/ford.png"     # optional, instead of the portrait: a PNG of the package, at most 640x480 (D004-D007)
-# scene = true                 # optional, needs `picture` (D008): the picture is shown large, the text under it
+# scene = true                 # optional, needs `picture` (D008): the picture is shown large, the text under it (beside it on a phone held sideways)
 
 [[dialog.choice]]            # 0 to 5 choices; none means one «Далее» button
 id = "pay"
