@@ -40,6 +40,10 @@ pub struct MapFile {
     /// The package's own pictures standing on the map (M005, M006). Razdor package feature.
     #[serde(default)]
     pub picture: Vec<Spanned<PictureSpec>>,
+    /// `[look]`: the map's own hour and snowfall, which win over the player's light and weather settings
+    /// (M007, M008). Razdor package feature, style only.
+    #[serde(default)]
+    pub look: Option<LookSpec>,
     pub victory: Spanned<Victory>,
     /// Raw facts that the format cannot hold yet (an `ext.dtm` table written by the importer).
     #[serde(default)]
@@ -226,10 +230,44 @@ pub struct PictureSpec {
     pub if_true: Option<String>,
     #[serde(default)]
     pub if_false: Option<String>,
+    /// A warm pool of this many cells (0 to 8) while the picture is shown, at night; 0 (the default): none.
+    #[serde(default)]
+    pub light: f32,
+}
+
+/// `[look]` in map.toml: the hour the map's light is held at (0 to 24, absent: no light) and the falling snow
+/// (0 to 1, absent: none). Razdor package feature: only a look, no rule reads it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookSpec {
+    #[serde(default)]
+    pub hour: Option<f32>,
+    #[serde(default)]
+    pub snow: Option<f32>,
+    /// `[[look.at]]`: an hour and/or a snow that apply while its flags hold; the last that holds wins.
+    #[serde(default)]
+    pub at: Vec<Spanned<LookAt>>,
+}
+
+/// One `[[look.at]]` entry: `if_true` and `if_false` as on `[[picture]]`, and what it changes.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookAt {
+    #[serde(default)]
+    pub if_true: Option<String>,
+    #[serde(default)]
+    pub if_false: Option<String>,
+    #[serde(default)]
+    pub hour: Option<f32>,
+    #[serde(default)]
+    pub snow: Option<f32>,
 }
 
 /// The largest side of a map picture in pixels: eight cells of the map's width.
 pub const MAP_PICTURE_MAX: u32 = 256;
+
+/// The largest `light` of a map picture, in cells.
+pub const MAP_PICTURE_LIGHT_MAX: f32 = 8.0;
 
 /// How the map is won. Defeat is the original's: the hero falls (his army is lost).
 #[derive(Clone, Debug, PartialEq)]

@@ -105,6 +105,19 @@ pub const CODES: &[Code] = &[
                   Fix: declare it in a [vars] table with the value true or false, or fix the name.",
     },
     Code {
+        id: "M007",
+        title: "map look or picture light is out of range",
+        explain: "A value of a map's `[look]` or `[[look.at]]` is out of range: `hour` is from 0 to 24, `snow` from 0 to 1.\n\
+                  A [[picture]]'s `light` is from 0 to 8 cells.\n\
+                  Fix: write a value in that range.",
+    },
+    Code {
+        id: "M008",
+        title: "map look's flag is not declared",
+        explain: "The `if_true` or `if_false` of a map's [[look.at]] is not a true/false variable of the story.\n\
+                  Fix: declare it in a [vars] table with the value true or false, or fix the name.",
+    },
+    Code {
         id: "P001",
         title: "TOML syntax error",
         explain: "A file is not valid TOML, so Razdor cannot read it. The line in the message is where\n\

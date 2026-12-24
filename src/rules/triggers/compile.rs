@@ -72,6 +72,7 @@ pub fn compile(pkg: &Package, lang: &str, map: &str, resolve: &dyn Resolve, seed
     story.building_names = b.building_names.clone();
     if let Some(m) = pkg.maps.get(map).and_then(|e| e.spec.as_ref()) {
         story.pictures = m.picture.iter().map(|p| map_picture(p.get_ref())).collect();
+        story.look = m.look.as_ref().map(map_look);
     }
     if b.errors.is_empty() {
         Ok(story)
@@ -81,11 +82,34 @@ pub fn compile(pkg: &Package, lang: &str, map: &str, resolve: &dyn Resolve, seed
 }
 
 fn map_picture(p: &crate::pack::map::PictureSpec) -> MapPicture {
-    let flags = [(&p.if_true, true), (&p.if_false, false)];
     MapPicture {
         cell: (p.cell[0] as i32, p.cell[1] as i32),
         path: p.picture.clone(),
-        flags: flags.into_iter().filter_map(|(f, v)| Some((f.clone()?, v))).collect(),
+        flags: picture_flags(&p.if_true, &p.if_false),
+        light: p.light,
+    }
+}
+
+/// The flags of a picture or a `[[look.at]]` entry: each named flag with the value it must have.
+fn picture_flags(if_true: &Option<String>, if_false: &Option<String>) -> Vec<(String, bool)> {
+    let flags = [(if_true, true), (if_false, false)];
+    flags.into_iter().filter_map(|(f, v)| Some((f.clone()?, v))).collect()
+}
+
+/// The map's `[look]`, with its `[[look.at]]` entries in order.
+fn map_look(l: &crate::pack::map::LookSpec) -> MapLook {
+    MapLook {
+        hour: l.hour,
+        snow: l.snow,
+        at: l
+            .at
+            .iter()
+            .map(|a| LookAt {
+                flags: picture_flags(&a.get_ref().if_true, &a.get_ref().if_false),
+                hour: a.get_ref().hour,
+                snow: a.get_ref().snow,
+            })
+            .collect(),
     }
 }
 

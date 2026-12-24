@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::compile::{self, ARMY_MODELS, BUILDING_NAMES, CLASSES, NAMED_LIMIT, OBJECT_KINDS, TROOP_SLOTS};
 use super::diag::{ImportedWarnings, Report};
 use super::load::{key_line, line_of, Package};
-use super::map::{parse_date, MAP_PICTURE_MAX, PictureSpec, ArmySpec, BuildingSpec, MapEntry, ObjectSpec, TroopSpec, Victory};
+use super::map::{parse_date, MAP_PICTURE_LIGHT_MAX, MAP_PICTURE_MAX, PictureSpec, ArmySpec, BuildingSpec, MapEntry, ObjectSpec, TroopSpec, Victory};
 use super::terrain::{self, Palette, Terrain, MAP_SIZES};
 use crate::dt::dtm::Surface;
 use crate::rules::map::{is_water, surface_minutes};
@@ -151,6 +151,14 @@ fn check_map_picture(pkg: &Package, file: &str, line: Option<u32>, p: &PictureSp
         if !pkg.vars.iter().any(|v| v.value.name == *flag && v.value.kind == super::triggers::VarKind::Bool) {
             r.error_at("M006", file, line, Some(key), format!("`{flag}` is not a true/false variable of the story"), Some("declare it in [vars], such as `lit = false`".to_string()));
         }
+    }
+}
+
+/// A look's hour (0 to `max` inclusive) or snow (0 to 1): a value out of range or not a number is M007.
+fn check_look_value(file: &str, line: Option<u32>, key: &str, value: Option<f32>, max: f32, r: &mut Report) {
+    let Some(v) = value else { return };
+    if !(0.0..=max).contains(&v) {
+        r.error_at("M007", file, line, Some(key), format!("{key} {v} is not between 0 and {max}"), Some(format!("write a {key} from 0 to {max}")));
     }
 }
 
@@ -439,6 +447,25 @@ fn check_map(pkg: &Package, entry: &MapEntry, r: &mut Report) {
         let span = p.span().start;
         bad_cell(r, "a picture", &p.get_ref().cell, span);
         check_map_picture(pkg, file, at(span), p.get_ref(), r);
+        if !(0.0..=MAP_PICTURE_LIGHT_MAX).contains(&p.get_ref().light) {
+            r.error_at("M007", file, at(span), Some("light"), format!("light {} is not between 0 and {MAP_PICTURE_LIGHT_MAX} cells", p.get_ref().light), Some("write a light from 0 to 8, in cells".to_string()));
+        }
+    }
+    // The map's look (`[look]`).
+    if let Some(look) = &m.look {
+        check_look_value(file, None, "hour", look.hour, 24.0, r);
+        check_look_value(file, None, "snow", look.snow, 1.0, r);
+        for a in &look.at {
+            let (line, a) = (at(a.span().start), a.get_ref());
+            check_look_value(file, line, "hour", a.hour, 24.0, r);
+            check_look_value(file, line, "snow", a.snow, 1.0, r);
+            for (key, flag) in [("if_true", &a.if_true), ("if_false", &a.if_false)] {
+                let Some(flag) = flag else { continue };
+                if !pkg.vars.iter().any(|v| v.value.name == *flag && v.value.kind == super::triggers::VarKind::Bool) {
+                    r.error_at("M008", file, line, Some(key), format!("`{flag}` is not a true/false variable of the story"), Some("declare it in [vars], such as `lit = false`".to_string()));
+                }
+            }
+        }
     }
 
     // Points.

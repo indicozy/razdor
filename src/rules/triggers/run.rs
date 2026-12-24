@@ -65,6 +65,19 @@ impl Game {
         self.story().into_iter().flat_map(|s| &s.pictures).filter(move |p| p.flags.iter().all(holds))
     }
 
+    /// The map's look at this moment: per field, the last `[[look.at]]` entry whose flags hold and
+    /// that sets the field wins. None without a `[look]`.
+    pub fn story_look(&self) -> Option<LookNow> {
+        let look = self.story()?.look.as_ref()?;
+        let holds = |(name, want): &(String, bool)| self.triggers.vars.get(name) == Some(&VarValue::Bool(*want));
+        let mut now = LookNow { hour: look.hour, snow: look.snow };
+        for at in look.at.iter().filter(|a| a.flags.iter().all(holds)) {
+            now.hour = at.hour.or(now.hour);
+            now.snow = at.snow.or(now.snow);
+        }
+        Some(now)
+    }
+
     /// A dialog of the attached story, by id.
     pub fn story_dialog(&self, id: &str) -> Option<&DialogDef> {
         self.story()?.dialogs.iter().find(|d| d.id == id)

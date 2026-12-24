@@ -238,17 +238,47 @@ pub struct DialogDef {
 }
 
 /// A picture of the package standing on the map (`[[picture]]` in map.toml): only a look.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MapPicture {
     pub cell: Tile,
     /// The PNG's path in the package.
     pub path: String,
     /// It shows only while each of these flags has its value; none: always.
     pub flags: Vec<(String, bool)>,
+    /// A warm pool of this many cells while it shows, at night (0: none).
+    pub light: f32,
+}
+
+/// The package's `[look]` of a map (map.toml): a look only, no rule reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MapLook {
+    /// The hour the light is held at; None: the player's light.
+    pub hour: Option<f32>,
+    /// The falling snow, 0 to 1; None: the player's weather.
+    pub snow: Option<f32>,
+    /// The `[[look.at]]` entries in order.
+    pub at: Vec<LookAt>,
+}
+
+/// One `[[look.at]]` entry: what it changes while its flags hold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LookAt {
+    /// As `MapPicture::flags`.
+    pub flags: Vec<(String, bool)>,
+    pub hour: Option<f32>,
+    pub snow: Option<f32>,
+}
+
+/// The look of a map at this moment (`Game::story_look`): the hour and the snow, each None where
+/// the player's settings apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LookNow {
+    pub hour: Option<f32>,
+    pub snow: Option<f32>,
 }
 
 /// A package's static story, compiled with the engine's ids.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Story {
     /// The declared variables: kind and default.
     pub vars: BTreeMap<String, (VarKind, VarValue)>,
@@ -269,12 +299,14 @@ pub struct Story {
     pub scoped: BTreeSet<String>,
     /// The package's own pictures on this map.
     pub pictures: Vec<MapPicture>,
+    /// The map's own look (`[look]`), when it has one.
+    pub look: Option<MapLook>,
 }
 
 impl Story {
     /// No triggers, dialogs or pictures: attaching it changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.triggers.is_empty() && self.dialogs.is_empty() && self.pictures.is_empty()
+        self.triggers.is_empty() && self.dialogs.is_empty() && self.pictures.is_empty() && self.look.is_none()
     }
 
     /// The triggers that have a place on the map, in the package's order: where each waits (a

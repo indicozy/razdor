@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn a_map_picture_shows_while_its_flags_hold() {
         let mut g = game();
-        let pic = |path: &str, flags: Vec<(String, bool)>| MapPicture { cell: (3, 3), path: path.into(), flags };
+        let pic = |path: &str, flags: Vec<(String, bool)>| MapPicture { cell: (3, 3), path: path.into(), flags, light: 0.0 };
         let mut s = story(&[("lit", VarValue::Bool(false))], vec![], vec![]);
         s.pictures = vec![pic("always", vec![]), pic("dark", vec![("lit".into(), false)]), pic("bright", vec![("lit".into(), true)])];
         g.attach_story(s);
