@@ -42,6 +42,19 @@ pub struct MapRow {
     pub abandoned_at: Vec<Named>,
 }
 
+/// A package map (`pack:<id>:<map>` in the events): its name without the `pack:` prefix.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct PackageMapRow {
+    pub map: String,
+    /// Distinct installs that started the map. Counted from the raw events only, which are kept for
+    /// 180 days: the starts of older days count in `starts`, not here.
+    pub players: i64,
+    pub starts: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub abandoned: i64,
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct CrashRow {
     pub location: String,
@@ -154,7 +167,10 @@ pub struct Summary {
     pub week_by_platform: Vec<Named>,
     pub week_by_game: Vec<Named>,
     pub retention: Retention,
+    /// The ordinary maps, top 30 by starts. Package maps are in `package_maps`.
     pub maps: Vec<MapRow>,
+    /// The package maps, top 30 by starts.
+    pub package_maps: Vec<PackageMapRow>,
     pub crashes: Vec<CrashRow>,
     pub fps: Vec<FpsRow>,
     pub experiments: Vec<Named>,
@@ -207,6 +223,9 @@ fn version_key(s: &str) -> Vec<Part<'_>> {
 pub fn version_cmp(a: &str, b: &str) -> Ordering {
     version_key(a).cmp(&version_key(b)).then_with(|| a.cmp(b))
 }
+
+/// The prefix of a package map's name in the events (analytics `run_map`).
+const PACK_PREFIX: &str = "pack:";
 
 pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> {
     let now = st.clock.now();
@@ -303,13 +322,36 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
                     _ => {}
                 }
             }
-            let mut maps: Vec<MapRow> = maps.into_values().collect();
+            // A package's map is `pack:<id>:<map>` (analytics `run_map`): it is listed apart from the maps.
+            let (packs, mut maps): (Vec<MapRow>, Vec<MapRow>) = maps.into_values().partition(|m| m.map.starts_with(PACK_PREFIX));
             for m in &mut maps {
                 m.abandoned_at.sort_by(|a, b| b.value.cmp(&a.value));
                 m.abandoned_at.truncate(3);
             }
             maps.sort_by(|a, b| b.starts.cmp(&a.starts).then(a.map.cmp(&b.map)));
             maps.truncate(30);
+            // The players of each package map: the installs with a map start in the raw events.
+            let players: BTreeMap<String, i64> = c
+                .prepare(
+                    "SELECT map, COUNT(DISTINCT install_id) FROM events
+                       WHERE quarantined = 0 AND kind = 'map_start' AND substr(map, 1, 5) = 'pack:'
+                       GROUP BY map",
+                )?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                .collect::<Result<_, _>>()?;
+            let mut package_maps: Vec<PackageMapRow> = packs
+                .into_iter()
+                .map(|m| PackageMapRow {
+                    players: players.get(&m.map).copied().unwrap_or(0),
+                    map: m.map[PACK_PREFIX.len()..].to_string(),
+                    starts: m.starts,
+                    wins: m.wins,
+                    losses: m.losses,
+                    abandoned: m.abandoned,
+                })
+                .collect();
+            package_maps.sort_by(|a, b| b.starts.cmp(&a.starts).then(a.map.cmp(&b.map)));
+            package_maps.truncate(30);
 
             // The 30-day figures: crashes and installs per version, and the newest version in pings.
             let by_version = |sql: &str| -> rusqlite::Result<BTreeMap<String, i64>> {
@@ -498,6 +540,7 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
                 week_by_game,
                 retention,
                 maps,
+                package_maps,
                 crashes,
                 fps,
                 experiments,
@@ -519,6 +562,7 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
         week_by_game,
         retention,
         maps,
+        package_maps,
         crashes,
         fps,
         experiments,
@@ -558,6 +602,7 @@ pub async fn build(st: &AppState, range_days: i64) -> Result<Summary, ApiError> 
         week_by_game,
         retention,
         maps,
+        package_maps,
         crashes,
         fps,
         experiments,
@@ -656,6 +701,49 @@ mod tests {
         assert_eq!(sm.crashes[0].status, "not_solved");
         assert_eq!(sm.crashes[0].marked_day, None);
         assert_eq!(sm.crashes[2].since_marked, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn package_maps_count_their_players_and_stay_out_of_the_maps() {
+        use crate::clock::Clock;
+        use crate::config::Config;
+        use crate::state::AppState;
+
+        let dir = std::env::temp_dir().join(format!("razdor-summary-package-maps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = Config { data_dir: dir.clone(), ..Config::default() };
+        let st = AppState::open(cfg, Clock::fixed(NOW)).expect("opens");
+        let at = NOW - 100;
+        st.stats
+            .call(move |c| {
+                let event = |install: &str, kind: &str, map: &str, outcome: &str| {
+                    c.execute(
+                        "INSERT INTO events (install_id, received_at, day, razdor, kind, map, outcome, last_screen, payload)
+                         VALUES (?1, ?2, ?3, '1.6.2', ?4, ?5, ?6, '', '{}')",
+                        params![install, at, day_of(at), kind, map, outcome],
+                    )
+                };
+                // Install a starts the package map twice (one win), install b once (a loss).
+                let pack = "pack:some-pack:some-map";
+                event("a", "map_start", pack, "")?;
+                event("a", "map_end", pack, "win")?;
+                event("a", "map_start", pack, "")?;
+                event("b", "map_start", pack, "")?;
+                event("b", "map_end", pack, "loss")?;
+                event("a", "map_start", "plain", "")?;
+                Ok(())
+            })
+            .await
+            .expect("writes");
+
+        let sm = build(&st, 30).await.expect("the summary");
+        assert_eq!(sm.package_maps.len(), 1);
+        let p = &sm.package_maps[0];
+        assert_eq!(p.map, "some-pack:some-map", "the `pack:` prefix is dropped");
+        assert_eq!((p.players, p.starts, p.wins, p.losses, p.abandoned), (2, 3, 1, 1, 0));
+        let names: Vec<&str> = sm.maps.iter().map(|m| m.map.as_str()).collect();
+        assert_eq!(names, vec!["plain"], "a package map is not an ordinary map");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

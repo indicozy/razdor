@@ -102,7 +102,7 @@ pub fn frame(app: &App) {
             g.reloaded = false;
         });
     }
-    let in_map = app.game.is_some() && !is_menu(&app.screen);
+    let in_map = app.game.is_some() && !is_menu(&app.screen) && !app.studio_play();
     let closed_settings = matches!(previous.as_deref(), Some("options" | "settings"));
     let settings = closed_settings.then(|| changed_settings(app));
     TRACKER.with(|tr| {
@@ -136,18 +136,44 @@ pub fn frame(app: &App) {
     });
 }
 
-/// A campaign game starts (`screens::start_game_with_rules`): the run starts at the next frame, when
-/// the app's settings are at hand. Nothing for the demo (it has no map file to name or hash).
+/// The run's map of a scenario: its name and its hash as 16 hex digits. A map of the install is its
+/// file name; a package's map is `pack:<id>:<map>` with the package's content hash. The demo has no
+/// run, and neither has a package name the wire would refuse (one bad event refuses the whole batch).
+fn run_map(origin: &ScenarioRef) -> Option<(String, String)> {
+    match origin {
+        ScenarioRef::Demo => None,
+        ScenarioRef::Map { file, hash } => Some((file.clone(), format!("{hash:016x}"))),
+        ScenarioRef::Pack { id, hash, map, .. } => {
+            let name = format!("pack:{id}:{map}");
+            is_wire_key(&name).then(|| (name, format!("{hash:016x}")))
+        }
+    }
+}
+
+/// `razdor_wire::check::key`: not empty, at most `MAX_KEY` characters, no control character, no path
+/// separator, not `.` or `..`.
+fn is_wire_key(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().count() <= razdor_wire::limits::MAX_KEY
+        && !s.chars().any(char::is_control)
+        && !s.contains(['/', '\\'])
+        && s != "."
+        && s != ".."
+}
+
+/// A campaign game starts (`screens::start_game_with_rules`, and a package's «Начать» in
+/// `take_package_request`): the run starts at the next frame, when the app's settings are at hand.
+/// Nothing for the demo (it has no map run to name).
 pub fn campaign_started(game: &Game) {
     super::perf_analytics::map_requested();
     arm_battles(game);
     if telemetry::hub().is_none() {
         return;
     }
-    let Some(ScenarioRef::Map { file, hash }) = game.origin.clone() else { return };
+    let Some((map, hash)) = game.origin.as_ref().and_then(run_map) else { return };
     let start = Start {
-        map: file,
-        hash: format!("{hash:016x}"),
+        map,
+        hash,
         difficulty: game.content.options.difficulty_factor.to_string(),
         experiments: experiment_names(&game.experimental),
     };
@@ -178,10 +204,10 @@ pub fn save_loaded(app: &App, path: &Path, game: &Game) {
     with_tracker(|hub, t| {
         let now = telemetry::now_secs();
         t.older_save_loaded(hub, now, source, meta.version, save::FORMAT_VERSION);
-        if let ScenarioRef::Map { file, hash } = &meta.scenario {
-            if t.run().is_none_or(|r| r.map != *file) {
-                let hash = format!("{hash:016x}");
-                t.map_start(hub, now, MapInfo { map: file, map_hash: &hash, difficulty: &difficulty, ai_strength: ai, experiments: &experiments });
+        // A studio's play starts no run (its map is the studio's, not a campaign game's).
+        if let Some((map, hash)) = run_map(&meta.scenario).filter(|_| !app.studio_play()) {
+            if t.run().is_none_or(|r| r.map != map) {
+                t.map_start(hub, now, MapInfo { map: &map, map_hash: &hash, difficulty: &difficulty, ai_strength: ai, experiments: &experiments });
             }
         }
     });
@@ -343,6 +369,27 @@ mod tests {
         assert_eq!(battle_tags(false, false), Vec::<BattleTag>::new());
         assert_eq!(battle_tags(true, false), vec![BattleTag::Autobattle]);
         assert_eq!(battle_tags(false, true), vec![BattleTag::ReloadBeforeEnd]);
+    }
+
+    #[test]
+    fn a_run_names_a_map_by_its_file_or_its_package() {
+        let map = ScenarioRef::Map { file: "Map".into(), hash: 0x1234 };
+        assert_eq!(run_map(&map), Some(("Map".to_string(), "0000000000001234".to_string())));
+        let pack = ScenarioRef::Pack { id: "some-pack".into(), version: "1".into(), hash: 0xabcd, path: "/x/some-pack".into(), map: "some-map".into() };
+        assert_eq!(run_map(&pack), Some(("pack:some-pack:some-map".to_string(), "000000000000abcd".to_string())));
+        assert_eq!(run_map(&ScenarioRef::Demo), None);
+    }
+
+    #[test]
+    fn a_package_name_the_wire_would_refuse_starts_no_run() {
+        let long = "m".repeat(razdor_wire::limits::MAX_KEY);
+        let pack = |id: &str, map: &str| ScenarioRef::Pack { id: id.into(), version: "1".into(), hash: 1, path: String::new(), map: map.into() };
+        // `pack:`, the id and the colons take 7 characters here, so a map name of MAX_KEY - 7 is the longest.
+        assert!(run_map(&pack("p", &"m".repeat(razdor_wire::limits::MAX_KEY - 7))).is_some());
+        assert_eq!(run_map(&pack("p", &long)), None);
+        assert_eq!(run_map(&pack("a/b", "map")), None);
+        assert_eq!(run_map(&pack("a\\b", "map")), None);
+        assert_eq!(run_map(&pack("p", "")).map(|r| r.0), Some("pack:p:".to_string()));
     }
 
     #[test]

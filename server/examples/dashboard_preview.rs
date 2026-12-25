@@ -6,7 +6,7 @@ use razdor_server::admin::{page_html, render};
 use razdor_server::budget::Figures;
 use razdor_server::civil::ymd;
 use razdor_server::summary::{
-    BanRow, CloudStats, CrashRate, CrashRow, FpsRow, MapRow, Named, Overview, Release, Retention, Summary, VersionDay,
+    BanRow, CloudStats, CrashRate, CrashRow, FpsRow, MapRow, Named, Overview, PackageMapRow, Release, Retention, Summary, VersionDay,
 };
 
 /// Day 20780 is 2026-11-23, the last day of the preview.
@@ -72,6 +72,10 @@ fn main() {
         map("Vale of Reeds", 70, 30, 9, &[("map", 4)]),
         map("North Keep", 44, 19, 3, &[]),
         map("Ember Coast", 12, 2, 6, &[("battle", 5)]),
+    ];
+    let package_maps = vec![
+        PackageMapRow { map: "some-pack:Ferry Town".into(), players: 96, starts: 140, wins: 58, losses: 21, abandoned: 61 },
+        PackageMapRow { map: "some-pack:Glass Quay".into(), players: 31, starts: 44, wins: 9, losses: 12, abandoned: 23 },
     ];
 
     let crash = |location: &str, message: &str, count: i64, last: usize, first: usize, version: &str, is_new: bool| CrashRow {
@@ -165,6 +169,7 @@ fn main() {
         week_by_game: vec![Named { name: "campaign".into(), value: 900 }, Named { name: "skirmish".into(), value: 420 }],
         retention: Retention { week1_cohort: 210, week1_returned: 66, week4_cohort: 180, week4_returned: 31 },
         maps,
+        package_maps,
         crashes,
         fps: fps_rows,
         experiments: vec![Named { name: "fast AI".into(), value: 120 }, Named { name: "wide view".into(), value: 46 }],

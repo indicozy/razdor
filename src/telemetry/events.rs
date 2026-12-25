@@ -660,6 +660,24 @@ mod tests {
     }
 
     #[test]
+    fn a_package_map_run_queues_valid_events() {
+        // The package map's name is `pack:<id>:<map>`: the wire validates it like a file name.
+        let (hub, dir) = hub("pack-run", Consent::Yes);
+        let mut t = Tracker::new(&dir);
+        let map = "pack:some-pack:some-map";
+        t.map_start(&hub, T0, MapInfo { map, map_hash: HASH, difficulty: "100", ai_strength: "original", experiments: &[] });
+        t.set_screen("battle");
+        t.map_end(&hub, T0 + 40, Outcome::Win);
+        t.flush(&hub, T0 + 41);
+        // `queued_events` validates every batch it reads.
+        let events = queued_events(&hub);
+        let starts = events.iter().filter(|e| matches!(&e.kind, EventKind::MapStart { map: m, .. } if m == map)).count();
+        let wins = events.iter().filter(|e| matches!(&e.kind, EventKind::MapEnd { map: m, outcome: Outcome::Win, .. } if m == map)).count();
+        assert_eq!((starts, wins), (1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_time_in_map_counts_only_while_in_the_map() {
         let (hub, dir) = hub("time", Consent::Yes);
         let mut t = Tracker::new(&dir);

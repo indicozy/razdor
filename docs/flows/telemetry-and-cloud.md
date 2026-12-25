@@ -97,11 +97,13 @@ framework before it is read.
 
 - Pings: raw 90 days, then `daily_players` (installs per day, version, platform, game, language).
 - Events: raw 180 days, then `daily_events` (kind, map, outcome, last screen; experiments per day).
+  A package map is named `pack:<id>:<map>` in the events; the dashboard lists those apart (`package_maps`).
+  Its players are counted from the raw events only, so they cover the 180 days.
 - Performance: raw 180 days, then `daily_perf` (sums per day, GPU, phone, screen).
 - Crash reports: 1 year (zstd file and row). Crash saves: 90 days (the file goes, the report stays).
 - Battles and verdicts: forever. Link codes: removed when expired.
 - The job runs daily (`server/src/retention.rs`); the clock is injected in the tests.
-- Public stats (`server/src/public_stats.rs`) are aggregates only, with no install id and no player counts. A map or a game shows only when at least 5 distinct installs played it in the window.
+- Public stats (`server/src/public_stats.rs`) are aggregates only, with no install id and no player counts. A map or a game shows only when at least 5 distinct installs played it in the window. Package maps (`pack:` names) are left out.
 - The server keeps no IP address. The address is used in memory for the rate limits and hashed (with a
   salt in `ip_salt` in the data folder) for the IP bans.
 
@@ -204,7 +206,8 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   once a minute (at once at 200 pending, and at the session's end) into `paths::EVENTS` with `Class::Consent`.
   The open map run is `<app data>/telemetry/runs.json` (temporary name, then rename; a read error is no run).
   A run with no time in the map for 7 days is closed as Abandoned at its last time in the map (`sweep`, on the
-  session start and on each flush). `fnv1a64_hex` is the map hash. `differing_settings` sends the names and
+  session start and on each flush). `fnv1a64_hex` is the map hash. `run_map` names a run: the file and its hash, or
+  `pack:<id>:<map>` with the package's hash (none for the demo, or for a name the wire would refuse). `differing_settings` sends the names and
   keys only (a string goes out only in lower-case snake case).
 - `src/telemetry/battles.rs`: the battle records (pure: the time is passed in). `pack` turns one battle's
   captured start and entries into the record (`rules::recording::file::cut_bytes`: the replay file's magic and
@@ -231,8 +234,9 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
 - `src/ui/analytics.rs`: the UI's hooks, all no-ops without the hub. `session_start` (`main.rs`, after
   `App::new`) and `session_end` (`main.rs` `exit_now`, every exit); `frame` (`App::frame`: the screens and the
   dialogs as windows, the settings when the options close, and one poll a second: the time in the map, the
-  progress, the map's end); `campaign_started` (`screens::start_game_with_rules`: the run starts at the next
-  frame, when the app's settings are at hand); `save_loaded` (`App::load`); `battle_ended`
+  progress, the map's end; none of them in the studio's play); `campaign_started` (`screens::start_game_with_rules` and a
+  package's «Начать» in `take_package_request`: the run starts at the next frame, when the app's settings are at hand);
+  `save_loaded` (`App::load`, no run in the studio's play); `battle_ended`
   (`battle_view`, after each `resolve_battle`: the play event, then `battle_record`, which takes the capture,
   packs it with `ReplayHeader::of` and the install hash, and submits it; the battle's start second is the
   frame the battle screen was first shown); `battle_autobattle` (`battle_view`'s `quick_battle`: the tag); the
