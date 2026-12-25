@@ -921,7 +921,8 @@ pub fn follow_settings(settings: &crate::ui::audio::Settings) {
     crate::ui::daylight::set_steady(settings.map_steady);
     // `RAZDOR_MIST` (a dev switch) wins over the saved setting, as the snapshots' does.
     crate::ui::mist::set_pref(crate::ui::mist::env_mode().unwrap_or(settings.map_mist));
-    crate::ui::map_anim::set_pref(settings.map_anim);
+    let map = map_prefs(settings);
+    crate::ui::map_anim::set_pref(map.anim);
     crate::ui::water::set_prefs(settings.map_live_water);
     crate::ui::terrain::set_blend(settings.map_ground_blend);
     // The natural ground («Улучшенная земля»): the dev switches `RAZDOR_NATURAL` and `RAZDOR_NAT_*` win over it (`terrain::natural_look`).
@@ -931,14 +932,46 @@ pub fn follow_settings(settings: &crate::ui::audio::Settings) {
     let decor = settings.map_decor;
     crate::ui::world_view::decor::set_pref(env_switch("RAZDOR_DECOR").unwrap_or(decor != crate::ui::world_view::decor::DecorLevel::Off), env_density().unwrap_or(decor.density()));
     crate::ui::water::set_levels(settings.map_water_rate, settings.map_water_quality);
-    crate::ui::weather::set_pref(settings.map_weather);
-    crate::ui::living::set_prefs(settings.map_living);
+    crate::ui::weather::set_pref(map.weather);
+    crate::ui::living::set_prefs(map.living);
+    crate::ui::living::set_calm(settings.battery_saver);
     // «Новогодний вид»: the cheap path on «Низкое» light or with the battery saver (`holiday::cheap`).
     // The level in use (`lights::quality`: a snapshot's `RAZDOR_LIGHT_QUALITY` wins over the setting).
     crate::ui::holiday::set_pref(settings.map_holiday, crate::ui::lights::quality() == crate::ui::lights::Quality::Low || settings.battery_saver);
     // «Снегопад» (`map_snowfall`): the falling snow of the look and the weather's snow spells.
     crate::ui::holiday::set_snowfall(settings.map_snowfall);
+    crate::ui::holiday::set_map_snowfall(map.snowfall);
+    crate::ui::weather::set_look_snow(map.look_snow);
     follow(settings.display.for_device(dp_px().is_some()));
+}
+
+/// What the map draws, from the settings (pure). «Экономия батареи» stills the map: no animation, no weather, no
+/// living map, and no falling snow, the holiday look's or a package look's. The snow on the land stays. The settings
+/// themselves are not changed: with the saver off these are the player's values, so turning it off restores them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapPrefs {
+    pub anim: crate::ui::map_anim::Mode,
+    pub weather: bool,
+    pub living: bool,
+    /// The holiday look's falling snow and the weather's snow spells (`holiday::set_map_snowfall`).
+    pub snowfall: bool,
+    /// A package look's falling snow (`weather::set_look_snow`).
+    pub look_snow: bool,
+}
+
+/// The map's effective values for `settings` (see [`MapPrefs`]).
+pub fn map_prefs(settings: &crate::ui::audio::Settings) -> MapPrefs {
+    if settings.battery_saver {
+        MapPrefs { anim: crate::ui::map_anim::Mode::Off, weather: false, living: false, snowfall: false, look_snow: false }
+    } else {
+        MapPrefs {
+            anim: settings.map_anim,
+            weather: settings.map_weather,
+            living: settings.map_living,
+            snowfall: settings.map_snowfall,
+            look_snow: true,
+        }
+    }
 }
 
 /// A dev switch in the environment: `Some(on)` when the variable is set (on only for `1`), `None` when it is not.
@@ -1735,6 +1768,44 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_battery_saver_stills_the_map_and_the_player_values_return_when_it_is_off() {
+        let mut s = crate::ui::audio::Settings {
+            map_anim: crate::ui::map_anim::Mode::Near,
+            map_weather: true,
+            map_living: true,
+            map_snowfall: true,
+            ..Default::default()
+        };
+        let before = s.clone();
+        let off = map_prefs(&s);
+        assert_eq!(
+            off,
+            MapPrefs { anim: crate::ui::map_anim::Mode::Near, weather: true, living: true, snowfall: true, look_snow: true },
+            "saver off: the player's values, and the package looks snow"
+        );
+        s.battery_saver = true;
+        let on = map_prefs(&s);
+        assert_eq!(
+            on,
+            MapPrefs { anim: crate::ui::map_anim::Mode::Off, weather: false, living: false, snowfall: false, look_snow: false },
+            "saver on: all still"
+        );
+        assert_eq!(s.map_snowfall, before.map_snowfall, "the settings struct is not changed");
+        assert_eq!(s.map_weather, before.map_weather);
+        assert_eq!(s.map_anim, before.map_anim);
+        s.battery_saver = false;
+        assert_eq!(map_prefs(&s), off, "turning the saver off restores the player's values");
+    }
+
+    #[test]
+    fn the_battery_saver_default_leaves_the_map_as_the_setting_says() {
+        let s = crate::ui::audio::Settings::default();
+        assert!(!s.battery_saver);
+        assert_eq!(map_prefs(&s).anim, s.map_anim);
+        assert_eq!(map_prefs(&s).snowfall, s.map_snowfall);
+    }
 
     #[test]
     fn the_bar_size_picks_main_halfway_or_the_large_scale() {
