@@ -1331,7 +1331,7 @@ mod job_and_size_tests {
         assert!(n > 0 && n <= REPORT_MAX, "the worst case is {n} bytes, the buffer is {REPORT_MAX}");
         let text = String::from_utf8(out[..n].to_vec()).unwrap();
         assert_eq!(text.matches("razdor+0x").count(), FRAMES_MAX + STACK_SCAN_MAX, "every frame and scan entry is labelled");
-        assert!(text.contains(r"\njobs: cloud, hub, music, session\n"));
+        assert!(text.contains(r"\njobs: cloud, hub, music, session, effect\n"));
         println!("worst-case report: {n} bytes of {REPORT_MAX}");
     }
 }
