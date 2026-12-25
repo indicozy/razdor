@@ -509,6 +509,9 @@ async fn main() {
         }
         // The performance reports' frame time: the work and the drawing, without the wait for the next frame (`ui::perf_analytics`).
         ui::perf_analytics::frame(&app, started.elapsed());
+        // The frame's end for the crash report's ages (`telemetry::native::note_frame`, Android).
+        #[cfg(target_os = "android")]
+        razdor::telemetry::native::note_frame();
         next_frame().await;
         // Razdor's own: an unfocused or minimised window draws at most `IDLE_FPS` a second (`frame_cap::background_cap`).
         // The frames that measure or show the game (a snapshot, an off-screen scene, a running performance test, the trailer) keep their cap.

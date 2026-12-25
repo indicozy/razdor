@@ -8,12 +8,19 @@
 //! `CreateFileW`/`WriteFile`/`CloseHandle`), then hands the signal back to the old action. The
 //! frames come from `backtrace::trace_unsynchronized`, which is best effort: a broken stack gives
 //! fewer frames.
+//!
+//! Three writes, in order. The first has no frames and comes before anything that enters the dynamic
+//! linker. The second adds the frames: the unwinder finds its tables through the linker. The third
+//! adds the library names (Linux, Android): one `dl_iterate_phdr`, which takes the loader's lock. A
+//! fault in the unwinder or in the name pass so leaves the write before it. Every write has the
+//! lifecycle line (the app's last pause, resume and surface events, `note_lifecycle`, and the end of
+//! the last frame, `note_frame`), when there is one.
 
 #![cfg_attr(not(any(unix, windows)), allow(dead_code))]
 
 use std::cell::UnsafeCell;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 
 /// The most frames a report carries.
 const FRAMES_MAX: usize = 48;
@@ -30,6 +37,12 @@ const PATH_MAX: usize = 1024;
 pub(crate) const SCREEN_MAX: usize = 63;
 /// The longest panic message of the panic hook's entry kept for the report (the rest is cut).
 const HOOK_MSG_MAX: usize = 200;
+/// The longest library file name a frame's label keeps (the rest is cut).
+const LIB_NAME_MAX: usize = 40;
+/// The lifecycle ring's slots: the last events kept for the report.
+const LIFE_SLOTS: usize = 8;
+/// The milliseconds a lifecycle slot keeps (the kind takes the top byte).
+const LIFE_MS_MASK: u64 = (1 << 56) - 1;
 
 /// What the handler saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +81,12 @@ pub struct Report<'a> {
     pub scan: Option<&'a [usize]>,
     /// The running background jobs of each kind (`jobs::running`), in the order of `jobs::Job`.
     pub jobs: [u32; crate::jobs::COUNT],
+    /// The monotonic ms when the handler entered (the lifecycle line's ages are measured from it).
+    pub now_ms: u64,
+    /// The lifecycle events, newest first (empty: no line).
+    pub life: &'a [LifeEntry],
+    /// The frames' library labels, by frame index (empty: the names were not looked up).
+    pub libs: &'a [LibLabel],
 }
 
 /// What the handler learns beyond the signal or exception itself. Unix passes the default (all
@@ -117,6 +136,223 @@ static HOOK_ENTRIES: AtomicUsize = AtomicUsize::new(0);
 static HOOK_MSG_CLAIMED: AtomicBool = AtomicBool::new(false);
 static HOOK_MSG_BUF: [AtomicU8; HOOK_MSG_MAX] = [const { AtomicU8::new(0) }; HOOK_MSG_MAX];
 static HOOK_MSG_LEN: AtomicUsize = AtomicUsize::new(0);
+/// The lifecycle ring: each slot is `(kind + 1) << 56 | ms` (0: empty). Claimed by `LIFE_NEXT`.
+static LIFE_RING: [AtomicU64; LIFE_SLOTS] = [const { AtomicU64::new(0) }; LIFE_SLOTS];
+static LIFE_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// The end of the last frame, in monotonic ms plus one (0: no frame was noted).
+static FRAME_END: AtomicU64 = AtomicU64::new(0);
+/// The library labels of the frames, written by the name pass (Linux, Android) in the handler.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+static LIB_LABELS: Shared<[LibLabel; FRAMES_MAX]> = Shared(UnsafeCell::new([NO_LIB; FRAMES_MAX]));
+
+/// The app's lifecycle and surface events, noted by `note_lifecycle` for the report's lifecycle line.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Life {
+    Pause = 0,
+    Resume = 1,
+    SurfaceCreated = 2,
+    SurfaceChanged = 3,
+    SurfaceDestroyed = 4,
+}
+
+const LIFE_ALL: [Life; 5] = [Life::Pause, Life::Resume, Life::SurfaceCreated, Life::SurfaceChanged, Life::SurfaceDestroyed];
+
+impl Life {
+    /// The kind of a JNI code (the Java side's `razdorLifecycle` argument); None for any other.
+    pub fn from_code(code: i32) -> Option<Life> {
+        LIFE_ALL.get(usize::try_from(code).ok()?).copied()
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Life::Pause => "pause",
+            Life::Resume => "resume",
+            Life::SurfaceCreated => "surface created",
+            Life::SurfaceChanged => "surface changed",
+            Life::SurfaceDestroyed => "surface destroyed",
+        }
+    }
+}
+
+/// The monotonic clock in milliseconds (0 where there is none: the ring is then never read).
+#[cfg(unix)]
+fn mono_ms() -> u64 {
+    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: a plain system call that fills `ts`; async-signal-safe.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    (ts.tv_sec.max(0) as u64) * 1000 + (ts.tv_nsec.max(0) as u64) / 1_000_000
+}
+
+#[cfg(not(unix))]
+fn mono_ms() -> u64 {
+    0
+}
+
+fn pack_life(kind: Life, ms: u64) -> u64 {
+    ((kind as u64 + 1) << 56) | (ms & LIFE_MS_MASK)
+}
+
+/// The event of a ring slot (None: an empty slot).
+fn unpack_life(slot: u64) -> Option<(Life, u64)> {
+    let kind = (slot >> 56).checked_sub(1)?;
+    Some((*LIFE_ALL.get(kind as usize)?, slot & LIFE_MS_MASK))
+}
+
+/// Records a lifecycle or surface event (the Android side calls it through JNI). Never blocks.
+pub fn note_lifecycle(kind: Life) {
+    let n = LIFE_NEXT.fetch_add(1, SeqCst);
+    LIFE_RING[n % LIFE_SLOTS].store(pack_life(kind, mono_ms()), Release);
+}
+
+/// Records the end of the frame that just finished (the frame loop calls it before waiting for the next).
+pub fn note_frame() {
+    FRAME_END.store(mono_ms() + 1, Relaxed);
+}
+
+/// One event of the lifecycle line: its name and the monotonic ms it was noted at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LifeEntry {
+    pub name: &'static str,
+    pub at_ms: u64,
+}
+
+/// The events for the lifecycle line, newest first: the ring's last `LIFE_SLOTS` claims (`next` is
+/// the claim count, `slots` the ring's values) and the frame end (`frame_end`: 0 when none). Pure.
+fn life_entries(next: usize, slots: &[u64; LIFE_SLOTS], frame_end: u64, out: &mut [LifeEntry; LIFE_SLOTS + 1]) -> usize {
+    let mut n = 0;
+    for k in 0..next.min(LIFE_SLOTS) {
+        if let Some((kind, ms)) = unpack_life(slots[(next - 1 - k) % LIFE_SLOTS]) {
+            out[n] = LifeEntry { name: kind.name(), at_ms: ms };
+            n += 1;
+        }
+    }
+    if frame_end != 0 {
+        out[n] = LifeEntry { name: "frame end", at_ms: frame_end - 1 };
+        n += 1;
+    }
+    // A small insertion sort, newest first (no allocation).
+    for i in 1..n {
+        let mut j = i;
+        while j > 0 && out[j - 1].at_ms < out[j].at_ms {
+            out.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    n
+}
+
+/// The label of one frame from the name pass: the offset in its library and the library's file name.
+/// `len` 0 means no name (the frame is unmatched, or its object has none).
+#[derive(Clone, Copy)]
+pub struct LibLabel {
+    pub offset: usize,
+    pub len: usize,
+    pub name: [u8; LIB_NAME_MAX],
+}
+
+const NO_LIB: LibLabel = LibLabel { offset: 0, len: 0, name: [0; LIB_NAME_MAX] };
+
+/// Whether `ip` is in Razdor's own range (`base` 0: unknown, so no address is).
+fn in_razdor(ip: usize, base: usize, end: usize) -> bool {
+    base != 0 && ip >= base && (end == 0 || ip < end)
+}
+
+/// The offset of `ip` in the object loaded at `addr`, when it lies in one of the object's loadable
+/// segments, given as `(p_vaddr, p_memsz)`. Pure.
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+fn module_offset(ip: usize, addr: usize, segments: impl IntoIterator<Item = (usize, usize)>) -> Option<usize> {
+    let inside = segments.into_iter().any(|(vaddr, memsz)| {
+        match addr.checked_add(vaddr).and_then(|start| Some((start, start.checked_add(memsz)?))) {
+            Some((start, end)) => ip >= start && ip < end,
+            None => false,
+        }
+    });
+    if inside && ip >= addr {
+        Some(ip - addr)
+    } else {
+        None
+    }
+}
+
+/// The name a label shows: the file name after the last '/', printable ASCII only (no `"` or `\`),
+/// cut to `LIB_NAME_MAX` bytes. Returns the length written. Pure.
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+fn lib_name(path: &[u8], out: &mut [u8; LIB_NAME_MAX]) -> usize {
+    let file = match path.iter().rposition(|&b| b == b'/') {
+        Some(i) => &path[i + 1..],
+        None => path,
+    };
+    let mut n = 0;
+    for &b in file {
+        if n == LIB_NAME_MAX {
+            break;
+        }
+        if (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\' {
+            out[n] = b;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The name pass's input: Razdor's range and the frames to name.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+struct NamePass<'a> {
+    base: usize,
+    end: usize,
+    frames: &'a [usize],
+}
+
+/// `dl_iterate_phdr` callback of the name pass: labels every frame outside Razdor's range that lies in
+/// this object's loadable segments. Stores into `LIB_LABELS` (the handler's only writer).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+unsafe extern "C" fn name_object(info: *mut libc::dl_phdr_info, _size: libc::size_t, data: *mut libc::c_void) -> libc::c_int {
+    // SAFETY: the loader passes a live `dl_phdr_info` and the `NamePass` that `name_frames` points to.
+    let (info, pass) = unsafe { (&*info, &*(data as *const NamePass)) };
+    let addr = info.dlpi_addr as usize;
+    let count = info.dlpi_phnum as usize;
+    for (i, &ip) in pass.frames.iter().enumerate() {
+        if in_razdor(ip, pass.base, pass.end) {
+            continue;
+        }
+        // SAFETY: the loader's program header table has `dlpi_phnum` entries.
+        let segments = (0..count).map(|k| unsafe { &*info.dlpi_phdr.add(k) }).filter(|ph| ph.p_type == libc::PT_LOAD).map(|ph| (ph.p_vaddr as usize, ph.p_memsz as usize));
+        if let Some(offset) = module_offset(ip, addr, segments) {
+            // SAFETY: only the handler's first run writes here (IN_HANDLER), and `i` is in the frames' range.
+            let slot = unsafe { &mut (*LIB_LABELS.0.get())[i] };
+            slot.offset = offset;
+            slot.len = if info.dlpi_name.is_null() {
+                0
+            } else {
+                // SAFETY: the loader's name is a NUL-terminated string that lives as long as the object.
+                lib_name(unsafe { std::ffi::CStr::from_ptr(info.dlpi_name) }.to_bytes(), &mut slot.name)
+            };
+        }
+    }
+    0
+}
+
+/// The library labels of `frames` (the third write's): one pass over the loaded objects, with the
+/// labels of the frames it names; the others have no name.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn name_frames(frames: &[usize], base: usize, end: usize) -> &'static [LibLabel] {
+    let labels = LIB_LABELS.0.get();
+    // SAFETY: only the handler's first run gets here (IN_HANDLER), so nothing else uses the labels.
+    unsafe {
+        for l in (*labels).iter_mut().take(frames.len()) {
+            *l = NO_LIB;
+        }
+        let mut pass = NamePass { base, end, frames };
+        libc::dl_iterate_phdr(Some(name_object), &mut pass as *mut NamePass as *mut libc::c_void);
+        &(&*labels)[..frames.len()]
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn name_frames(_frames: &[usize], _base: usize, _end: usize) -> &'static [LibLabel] {
+    &[]
+}
 
 /// Records that a Rust panic was reported: the handler then writes nothing (`crash::note_panic`).
 pub fn note_panicked() {
@@ -248,9 +484,20 @@ impl Out<'_> {
     /// The label after an address: its offset in Razdor's range, or its absolute address when it is
     /// another library's (or below the base), marked as not Razdor's.
     fn label(&mut self, ip: usize, r: &Report) {
-        if r.base != 0 && ip >= r.base && (r.end == 0 || ip < r.end) {
+        self.label_lib(ip, r, None);
+    }
+
+    /// As `label`, and for a frame outside Razdor's range the library's name and offset when the name
+    /// pass found one (`lib` with a name): `libX.so+0x<offset>`.
+    fn label_lib(&mut self, ip: usize, r: &Report, lib: Option<&LibLabel>) {
+        if in_razdor(ip, r.base, r.end) {
             self.str(" razdor+0x");
             self.hex_min((ip - r.base) as u64);
+        } else if let Some(l) = lib.filter(|l| l.len > 0) {
+            self.str(" ");
+            self.bytes(&l.name[..l.len]);
+            self.str("+0x");
+            self.hex_min(l.offset as u64);
         } else {
             self.str(" ?+0x");
             self.hex_min(ip as u64);
@@ -328,11 +575,29 @@ pub fn format_report(out: &mut [u8], r: &Report) -> usize {
         }
         w.nl();
     }
+    // The app's last lifecycle events, with their ages from the handler's entry. Only when there are some.
+    if !r.life.is_empty() {
+        w.str("lifecycle: ");
+        for (i, e) in r.life.iter().enumerate() {
+            if i > 0 {
+                w.str(", ");
+            }
+            w.str(e.name);
+            w.byte(b' ');
+            if e.at_ms > r.now_ms {
+                w.str("after");
+            } else {
+                w.dec(r.now_ms - e.at_ms);
+                w.str(" ms");
+            }
+        }
+        w.nl();
+    }
     w.str("frames:");
-    for &ip in r.frames {
+    for (i, &ip) in r.frames.iter().enumerate() {
         w.nl();
         w.addr(ip as u64);
-        w.label(ip, r);
+        w.label_lib(ip, r, r.libs.get(i));
     }
     if let Some(scan) = r.scan {
         w.nl();
@@ -384,6 +649,15 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
     for (dst, src) in screen.iter_mut().zip(SCREEN_BUF.iter()).take(len) {
         *dst = src.load(Relaxed);
     }
+    // The clock and the lifecycle ring are read on entry: the ages are measured from this moment.
+    let now_ms = mono_ms();
+    let mut slots = [0u64; LIFE_SLOTS];
+    for (dst, src) in slots.iter_mut().zip(LIFE_RING.iter()) {
+        *dst = src.load(Acquire);
+    }
+    let mut life_buf = [LifeEntry { name: "", at_ms: 0 }; LIFE_SLOTS + 1];
+    let life_len = life_entries(LIFE_NEXT.load(SeqCst), &slots, FRAME_END.load(Acquire), &mut life_buf);
+    let life = &life_buf[..life_len];
     let base = MODULE_BASE.load(Relaxed);
     let jobs = crate::jobs::running();
     let at = now_unix();
@@ -416,6 +690,9 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             arming_thread: detail.arming_thread,
             scan: None,
             jobs,
+            now_ms,
+            life,
+            libs: &[],
         },
     );
     if written > 0 {
@@ -443,6 +720,36 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             arming_thread: detail.arming_thread,
             scan: scan_len.map(|k| &scan[..k]),
             jobs,
+            now_ms,
+            life,
+            libs: &[],
+        },
+    );
+    if written > 0 {
+        write_file(&buf[..written]);
+    }
+    // The third write adds the library names (the linker's lock: see the module's header).
+    let libs = name_frames(&frames[..n], base, MODULE_END.load(Relaxed));
+    let written = format_report(
+        buf,
+        &Report {
+            kind,
+            fault,
+            base,
+            end: MODULE_END.load(Relaxed),
+            frames: &frames[..n],
+            screen: &screen[..len],
+            at,
+            hook_entries,
+            hook_message,
+            access: detail.access,
+            instruction: detail.instruction,
+            arming_thread: detail.arming_thread,
+            scan: scan_len.map(|k| &scan[..k]),
+            jobs,
+            now_ms,
+            life,
+            libs,
         },
     );
     if written > 0 {
@@ -896,6 +1203,9 @@ mod tests {
             instruction: None,
             arming_thread: None,
             scan: None,
+            now_ms: 0,
+            life: &[],
+            libs: &[],
             jobs: [0; crate::jobs::COUNT],
         };
         let mut out = vec![0u8; REPORT_MAX];
@@ -928,6 +1238,9 @@ mod tests {
             instruction: None,
             arming_thread: None,
             scan: None,
+            now_ms: 0,
+            life: &[],
+            libs: &[],
             jobs: [0; crate::jobs::COUNT],
         });
         assert!(n > 0, "the report fits");
@@ -1043,6 +1356,9 @@ mod tests {
             instruction: None,
             arming_thread: None,
             scan: None,
+            now_ms: 0,
+            life: &[],
+            libs: &[],
             jobs: [0; crate::jobs::COUNT],
         });
         assert_eq!(n, 0);
@@ -1078,6 +1394,9 @@ mod tests {
             instruction: Some(base + 0x9000),
             arming_thread: Some(true),
             scan: Some(&scan),
+            now_ms: 0,
+            life: &[],
+            libs: &[],
             jobs: [0; crate::jobs::COUNT],
         };
         let mut out = vec![0u8; REPORT_MAX];
@@ -1253,6 +1572,13 @@ mod tests {
         let p = parse(&bytes);
         assert!(p.panic_text.starts_with("native crash: SIGSEGV"), "{}", p.panic_text);
         assert!(p.panic_text.contains("frames:"));
+        // A frame outside the test binary (libc, the Rust runtime's shared objects) is named by its
+        // library when the stack has one; the frames inside the test binary keep `razdor+0x`.
+        let outside: Vec<&str> = p.panic_text.lines().filter(|l| l.starts_with("0x") && !l.contains("razdor+0x")).collect();
+        if !outside.is_empty() {
+            assert!(outside.iter().any(|l| l.contains(".so") && l.contains("+0x")), "no frame outside the binary has a library label: {outside:?}");
+        }
+        println!("native segfault labels: {:?}", p.panic_text.lines().filter(|l| l.starts_with("0x")).collect::<Vec<_>>());
     }
 }
 
@@ -1282,6 +1608,9 @@ mod job_and_size_tests {
             instruction: None,
             arming_thread: None,
             scan: None,
+            now_ms: 0,
+            life: &[],
+            libs: &[],
             jobs,
         }
     }
@@ -1324,6 +1653,9 @@ mod job_and_size_tests {
             instruction: Some(usize::MAX),
             arming_thread: Some(true),
             scan: Some(&scan),
+            now_ms: 0,
+            life: &[],
+            libs: &[],
             jobs: [1; crate::jobs::COUNT],
         };
         let mut out = vec![0u8; REPORT_MAX];
@@ -1333,5 +1665,180 @@ mod job_and_size_tests {
         assert_eq!(text.matches("razdor+0x").count(), FRAMES_MAX + STACK_SCAN_MAX, "every frame and scan entry is labelled");
         assert!(text.contains(r"\njobs: cloud, hub, music, session\n"));
         println!("worst-case report: {n} bytes of {REPORT_MAX}");
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_and_library_tests {
+    use super::*;
+
+    fn text_of(r: &Report) -> String {
+        let mut out = vec![0u8; REPORT_MAX];
+        let n = format_report(&mut out, r);
+        assert!(n > 0, "the report fits");
+        String::from_utf8(out[..n].to_vec()).unwrap()
+    }
+
+    fn plain<'a>(life: &'a [LifeEntry], now_ms: u64, frames: &'a [usize], libs: &'a [LibLabel]) -> Report<'a> {
+        Report {
+            kind: Kind::Signal("SIGSEGV"),
+            fault: 0x10,
+            base: 0x1000,
+            end: 0x2000,
+            frames,
+            screen: b"Menu",
+            at: 1_700_000_000,
+            hook_entries: 0,
+            hook_message: b"",
+            access: None,
+            instruction: None,
+            arming_thread: None,
+            scan: None,
+            jobs: [0; crate::jobs::COUNT],
+            now_ms,
+            life,
+            libs,
+        }
+    }
+
+    fn lib(name: &[u8], offset: usize) -> LibLabel {
+        let mut l = NO_LIB;
+        l.len = lib_name(name, &mut l.name);
+        l.offset = offset;
+        l
+    }
+
+    #[test]
+    fn a_frame_in_two_segments_is_matched_by_its_offset_and_the_gap_is_not() {
+        // A 32-bit address space: the object at 0x4000_0000, two loadable segments.
+        let segs = [(0x0usize, 0x1000usize), (0x2000, 0x800)];
+        let addr = 0x4000_0000usize;
+        assert_eq!(module_offset(0x4000_0800, addr, segs), Some(0x800));
+        assert_eq!(module_offset(0x4000_2400, addr, segs), Some(0x2400));
+        assert_eq!(module_offset(0x4000_1800, addr, segs), None, "the gap between the segments");
+        assert_eq!(module_offset(0x4000_2800, addr, segs), None, "the end is exclusive");
+        assert_eq!(module_offset(0x3FFF_FFFF, addr, segs), None, "below the object");
+        assert_eq!(module_offset(0x4000_0000, addr, [(usize::MAX, 2)]), None, "a segment past the address space");
+    }
+
+    #[test]
+    fn a_library_name_is_its_file_name_printable_and_cut() {
+        let mut out = [0u8; LIB_NAME_MAX];
+        let n = lib_name(b"/data/app/~~x==/io.github.indicozy.razdor-y==/base.apk!/lib/arm64-v8a/libfoo.so", &mut out);
+        assert_eq!(&out[..n], b"libfoo.so", "the apk path gives its library's file name");
+        let long = [b'a'; 60];
+        let n = lib_name(&long, &mut out);
+        assert_eq!(n, LIB_NAME_MAX, "a long name is cut to 40 bytes");
+        let n = lib_name("lib\u{e9}x\u{4e2d}.so".as_bytes(), &mut out);
+        assert_eq!(&out[..n], b"libx.so", "non-ASCII bytes are dropped");
+        let n = lib_name(b"lib\"a\\b\n.so", &mut out);
+        assert_eq!(&out[..n], b"libab.so", "quotes, backslashes and control characters are dropped");
+        assert_eq!(lib_name(b"", &mut out), 0, "an empty name stays empty");
+        assert_eq!(lib_name(b"/data/x/", &mut out), 0, "a path ending in '/' has no file name");
+    }
+
+    #[test]
+    fn a_frame_with_a_library_label_shows_the_name_and_offset_and_others_do_not() {
+        let frames = [0x7000usize, 0x9000, 0x1500];
+        let libs = [lib(b"libfoo.so", 0x123), NO_LIB, lib(b"libbar.so", 0x40)];
+        let text = text_of(&plain(&[], 0, &frames, &libs));
+        assert!(text.contains(r"frames:\n0x0000000000007000 libfoo.so+0x123\n0x0000000000009000 ?+0x9000\n0x0000000000001500 razdor+0x500"), "{text}");
+        // An empty name stays `?` even when the frame is matched.
+        let text = text_of(&plain(&[], 0, &[0x7000], &[lib(b"", 0x9)]));
+        assert!(text.contains("0x0000000000007000 ?+0x7000"), "{text}");
+    }
+
+    #[test]
+    fn the_ring_keeps_the_last_events_newest_first_and_wraps() {
+        let mut slots = [0u64; LIFE_SLOTS];
+        slots[0] = pack_life(Life::Pause, 10);
+        slots[1] = pack_life(Life::Resume, 20);
+        slots[2] = pack_life(Life::SurfaceCreated, 30);
+        let mut out = [LifeEntry { name: "", at_ms: 0 }; LIFE_SLOTS + 1];
+        let n = life_entries(3, &slots, 0, &mut out);
+        let names: Vec<(&str, u64)> = out[..n].iter().map(|e| (e.name, e.at_ms)).collect();
+        assert_eq!(names, [("surface created", 30), ("resume", 20), ("pause", 10)]);
+
+        // Ten events into eight slots: the first two are gone, the order is still newest first.
+        let mut slots = [0u64; LIFE_SLOTS];
+        for i in 0..10usize {
+            slots[i % LIFE_SLOTS] = pack_life(Life::SurfaceChanged, i as u64 * 10);
+        }
+        let n = life_entries(10, &slots, 0, &mut out);
+        let ms: Vec<u64> = out[..n].iter().map(|e| e.at_ms).collect();
+        assert_eq!(ms, [90, 80, 70, 60, 50, 40, 30, 20]);
+    }
+
+    #[test]
+    fn the_frame_end_sits_among_the_events_by_time_and_an_empty_ring_gives_nothing() {
+        let mut slots = [0u64; LIFE_SLOTS];
+        slots[0] = pack_life(Life::Pause, 240);
+        slots[1] = pack_life(Life::SurfaceDestroyed, 999);
+        let mut out = [LifeEntry { name: "", at_ms: 0 }; LIFE_SLOTS + 1];
+        let n = life_entries(2, &slots, 997 + 1, &mut out);
+        let names: Vec<&str> = out[..n].iter().map(|e| e.name).collect();
+        assert_eq!(names, ["surface destroyed", "frame end", "pause"]);
+        assert_eq!(life_entries(0, &[0; LIFE_SLOTS], 0, &mut out), 0);
+        assert_eq!(unpack_life(0), None);
+        assert_eq!(unpack_life(pack_life(Life::SurfaceDestroyed, 5)), Some((Life::SurfaceDestroyed, 5)));
+        assert_eq!(Life::from_code(4), Some(Life::SurfaceDestroyed));
+        assert_eq!(Life::from_code(5), None);
+        assert_eq!(Life::from_code(-1), None);
+    }
+
+    #[test]
+    fn the_lifecycle_line_gives_ages_before_the_frames_and_after_for_newer_events() {
+        let life = [
+            LifeEntry { name: "frame end", at_ms: 997 },
+            LifeEntry { name: "surface destroyed", at_ms: 999 },
+            LifeEntry { name: "pause", at_ms: 760 },
+        ];
+        let text = text_of(&plain(&life, 1000, &[0x1500], &[]));
+        assert!(text.contains(r"\nlifecycle: frame end 3 ms, surface destroyed 1 ms, pause 240 ms\nframes:"), "{text}");
+        let late = [LifeEntry { name: "frame end", at_ms: 1005 }];
+        let text = text_of(&plain(&late, 1000, &[], &[]));
+        assert!(text.contains(r"\nlifecycle: frame end after\nframes:"), "{text}");
+    }
+
+    #[test]
+    fn an_empty_ring_gives_no_lifecycle_line() {
+        let text = text_of(&plain(&[], 1000, &[0x1500], &[]));
+        assert!(!text.contains("lifecycle:"), "{text}");
+    }
+
+    #[test]
+    fn a_worst_case_report_with_library_names_and_a_full_lifecycle_line_fits_the_buffer() {
+        // 48 frames, each named by a 40-byte file name and a 16-digit offset, nine lifecycle events
+        // (the ring and the frame end) with the longest name and the largest ages, and all jobs.
+        let frames: Vec<usize> = (0..FRAMES_MAX).map(|i| 0x7f00_0000_0000 + i * 0x1000).collect();
+        let libs: Vec<LibLabel> = (0..FRAMES_MAX).map(|_| lib(&[b'a'; 35].iter().chain(b".so").copied().collect::<Vec<u8>>(), usize::MAX)).collect();
+        let life: Vec<LifeEntry> = (0..=LIFE_SLOTS).map(|_| LifeEntry { name: "surface destroyed", at_ms: 0 }).collect();
+        let hook = [b'\\'; HOOK_MSG_MAX];
+        let r = Report {
+            kind: Kind::Signal("SIGSEGV"),
+            fault: usize::MAX,
+            base: 1,
+            end: 2,
+            frames: &frames,
+            screen: &[b'"'; SCREEN_MAX],
+            at: u64::MAX,
+            hook_entries: usize::MAX,
+            hook_message: &hook,
+            access: None,
+            instruction: Some(usize::MAX),
+            arming_thread: None,
+            scan: None,
+            jobs: [1; crate::jobs::COUNT],
+            now_ms: u64::MAX,
+            life: &life,
+            libs: &libs,
+        };
+        let mut out = vec![0u8; REPORT_MAX];
+        let n = format_report(&mut out, &r);
+        assert!(n > 0 && n <= REPORT_MAX, "the worst case is {n} bytes, the buffer is {REPORT_MAX}");
+        let text = String::from_utf8(out[..n].to_vec()).unwrap();
+        assert_eq!(text.matches(".so+0x").count(), FRAMES_MAX, "every frame is named");
+        assert!(text.contains(r"\nlifecycle: surface destroyed 18446744073709551615 ms,"), "{text}");
+        println!("worst-case library report: {n} bytes of {REPORT_MAX}");
     }
 }

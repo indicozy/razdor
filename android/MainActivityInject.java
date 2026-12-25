@@ -46,6 +46,45 @@ import java.net.URL;
 // (MAIN_ACTIVITY_ON_PAUSE below). Runs on the activity's UI thread; no game work is done here.
 private static native void razdorOnPause();
 
+// The Rust side of the crash report's lifecycle line (src/ui/android.rs, razdorLifecycle). The codes
+// are the order of `Life` in src/telemetry/native.rs: 0 pause, 1 resume, 2 surface created,
+// 3 surface changed, 4 surface destroyed. Called only through razdorNoteLifecycle: a build whose
+// library lacks the export (UnsatisfiedLinkError) must not crash the app; the line is then missing.
+private static native void razdorLifecycle(int kind);
+
+private static void razdorNoteLifecycle(int kind) {
+    try {
+        razdorLifecycle(kind);
+    } catch (UnsatisfiedLinkError e) {
+        // Not fatal: the report's lifecycle line stays empty.
+    }
+}
+
+// The surface's created, changed and destroyed events, for the lifecycle line on every API level.
+// Separate from razdorWatchSurfaceFrameRate (which votes the frame rate). Never fatal.
+private void razdorWatchSurfaceLifecycle() {
+    try {
+        view.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                razdorNoteLifecycle(2);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                razdorNoteLifecycle(3);
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                razdorNoteLifecycle(4);
+            }
+        });
+    } catch (Throwable t) {
+        // Not fatal: the lifecycle line lacks the surface events.
+    }
+}
+
 // Android 16 (API 36) and newer: the system no longer sends KEYCODE_BACK to the view for an app that
 // targets SDK 36; BACK finishes the activity instead. So from API 36 the back gesture is registered
 // here and sent to the game as the Esc key (QuadSurface.onKey does this below API 36, where the key
@@ -1465,9 +1504,16 @@ if (Build.VERSION.SDK_INT >= 30) {
 setVolumeControlStream(AudioManager.STREAM_MUSIC);
 razdorPreferTopRefreshRate();
 razdorWatchSurfaceFrameRate();
+razdorWatchSurfaceLifecycle();
 if (Build.VERSION.SDK_INT >= 36) {
     razdorTakeBack();
 }
+
+//% END
+
+//% MAIN_ACTIVITY_ON_RESUME
+
+razdorNoteLifecycle(1);
 
 //% END
 
@@ -1479,6 +1525,7 @@ razdorOnActivityResult(requestCode, resultCode, data);
 
 //% MAIN_ACTIVITY_ON_PAUSE
 
+razdorNoteLifecycle(0);
 // The session slot is written now, while the activity still runs: the frame loop stops in the
 // background, so the Rust side (src/ui/android.rs, razdorOnPause) cannot write it on a frame.
 razdorOnPause();
