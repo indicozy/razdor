@@ -1289,7 +1289,7 @@ mod job_and_size_tests {
     #[test]
     fn a_report_names_the_running_jobs_on_one_line_before_the_frames() {
         let frames = [0x5100];
-        let text = text_of(&plain(&frames, [1, 0, 1, 0]));
+        let text = text_of(&plain(&frames, [1, 0, 1, 0, 0]));
         assert!(text.contains(r"\njobs: cloud, music\nframes:"), "{text}");
     }
 
@@ -1298,7 +1298,7 @@ mod job_and_size_tests {
         let frames = [0x5100];
         let text = text_of(&plain(&frames, [0; crate::jobs::COUNT]));
         assert!(!text.contains("jobs:"), "{text}");
-        let all = text_of(&plain(&frames, [1, 1, 1, 1]));
+        let all = text_of(&plain(&frames, [1, 1, 1, 1, 0]));
         assert!(all.contains(r"\njobs: cloud, hub, music, session\n"), "{all}");
     }
 
