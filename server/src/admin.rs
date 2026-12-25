@@ -623,7 +623,7 @@ pub fn render(sm: &Summary) -> String {
     }
     b.push_str("</tbody></table></div>");
     // The package maps (`pack:` names, listed apart): the players count the raw events' 180 days only.
-    b.push_str("<h3>Package maps</h3><p class=\"muted\">Last 180 days. Players: installs that started the map, over the raw events only (kept 180 days).</p>");
+    b.push_str("<h3>Package maps</h3><p class=\"muted\">Maps from .rzpack packages, all time. Players: installs that started the map in the last 180 days.</p>");
     let _ = write!(
         b,
         "<div class=\"scroll\"><table class=\"sortable wide\" id=\"package-maps-table\">{}<tbody>",
