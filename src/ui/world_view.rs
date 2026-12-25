@@ -5718,7 +5718,9 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
         cam: [cam.origin.x.to_bits(), cam.origin.y.to_bits(), cam.scale.to_bits(), cam.view.x.to_bits(), cam.view.y.to_bits(), cam.view.w.to_bits(), cam.view.h.to_bits(), cam.draw.x.to_bits(), cam.draw.y.to_bits(), cam.draw.w.to_bits(), cam.draw.h.to_bits()],
     };
     // The lab's static draws (`static_draw`, A′): the frame's key for them, read before `key` moves below.
-    let static_key = static_draw::enabled().then(|| static_draw_key(&key, &ctx, lit, art));
+    // The frame's key for the flat pass's quad cache (`flat_fast`) and, with the switch, the static draws.
+    let pass_key = static_draw_key(&key, &ctx, lit, art);
+    let static_key = static_draw::enabled().then(|| pass_key.clone());
     let hit = if tilted { None } else { OBJ_MEMO.with_borrow_mut(Option::take).filter(|m| m.key == key) };
     let reused = hit.is_some();
     let ObjMemo { key, rows, seen_row, mut entries } = hit.unwrap_or_else(|| {
@@ -5978,7 +5980,7 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
     }), tilted);
     super::replay_floor::sprites(replay_key, !game.moving(), || super::sharp::session_pass(!tilted, lit, || {
         // The flat view's objects on the fast path (`flat_fast`), when it is on; the old path draws the rest.
-        let mut fast = flat_fast::Pass::begin(map, art, cam, &ctx);
+        let mut fast = flat_fast::Pass::begin(map, art, cam, &ctx, &pass_key);
         // The 2.5D view's objects on its fast path (`depth_fast`); the flat view's and the 2.5D's are never both on.
         let mut deep = depth_fast::Pass::begin(map, art, cam, &ctx);
         let old_object = |o: &Decoration, foot: Vec2| {
@@ -5999,6 +6001,12 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
             }
         };
         for (k, d) in items.iter().map(|(_, d)| d).enumerate() {
+            // The flat fast path's gathered quads go out before anything that is not one of its objects draws.
+            if !matches!(d, Drawable::Object(..)) {
+                if let Some(fp) = fast.as_mut() {
+                    fp.flush();
+                }
+            }
             match d {
                 Drawable::Object(i, foot) => {
                     let candidate = (!(map.objects[*i as usize].class == object_class::TREES && ctx.anim != 0.0)).then_some(*i);

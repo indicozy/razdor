@@ -443,6 +443,11 @@ pub fn same_piece(p: &Piece, m: &Mesh) -> bool {
         && p.vertices.iter().zip(&m.vertices).all(|(a, b)| retain::vkey(a) == retain::vkey(b))
 }
 
+/// Whether two vertex lists are the same bytes in what reaches the GPU (`retain`'s comparison).
+pub fn same_vertices(a: &[Vertex], b: &[Vertex]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| retain::vkey(x) == retain::vkey(y))
+}
+
 static CAPTURING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 local! {
