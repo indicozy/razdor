@@ -64,6 +64,7 @@ fn map_totals(c: &Connection, from: i64) -> rusqlite::Result<Vec<(String, i64, i
                 SUM(kind = 'map_end' AND outcome = 'loss')
          FROM events
          WHERE quarantined = 0 AND day >= ?1 AND kind IN ('map_start', 'map_end') AND map <> ''
+           AND substr(map, 1, 5) <> 'pack:'
          GROUP BY map
          HAVING COUNT(DISTINCT CASE WHEN kind = 'map_start' THEN install_id END) >= ?2",
     )?
@@ -190,6 +191,17 @@ mod tests {
         let names: Vec<&str> = s.top_maps.iter().map(|m| m.map.as_str()).collect();
         assert_eq!(names, vec!["enough"]);
         assert!(s.hard_maps.is_empty(), "5 starts is below the hardest-maps minimum");
+    }
+
+    #[test]
+    fn a_package_map_is_left_out_of_the_public_board() {
+        let c = db();
+        played(&c, "pack:some-pack:some-map", 6, 6, NOW);
+        played(&c, "open", 5, 5, NOW);
+        let s = compute(&c, NOW).expect("computes");
+        let names: Vec<&str> = s.top_maps.iter().map(|m| m.map.as_str()).collect();
+        assert_eq!(names, vec!["open"]);
+        assert!(s.hard_maps.is_empty());
     }
 
     #[test]

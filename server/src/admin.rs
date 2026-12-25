@@ -622,6 +622,37 @@ pub fn render(sm: &Summary) -> String {
         );
     }
     b.push_str("</tbody></table></div>");
+    // The package maps (`pack:` names, listed apart): the players count the raw events' 180 days only.
+    b.push_str("<h3>Package maps</h3><p class=\"muted\">Last 180 days. Players: installs that started the map, over the raw events only (kept 180 days).</p>");
+    let _ = write!(
+        b,
+        "<div class=\"scroll\"><table class=\"sortable wide\" id=\"package-maps-table\">{}<tbody>",
+        head(&[
+            ("package map", false, true),
+            ("players", true, true),
+            ("starts", true, true),
+            ("wins", true, true),
+            ("losses", true, true),
+            ("abandoned", true, true),
+            ("win %", true, true),
+            ("abandon %", true, true),
+        ])
+    );
+    for m in &sm.package_maps {
+        let _ = write!(
+            b,
+            "<tr><td>{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td></tr>",
+            esc(&m.map),
+            m.players,
+            m.starts,
+            m.wins,
+            m.losses,
+            m.abandoned,
+            pct(m.wins, m.starts),
+            pct(m.abandoned, m.starts),
+        );
+    }
+    b.push_str("</tbody></table></div>");
     b.push_str("<h3>Experiments (map starts with each switch on)</h3>");
     b.push_str(&named_table("experiment", &sm.experiments));
     b.push_str("</section>");
@@ -1037,7 +1068,7 @@ mod tests {
 
     fn sample(range: i64, map: &str, msg: &str) -> Summary {
         use crate::budget::Figures;
-        use crate::summary::{BanRow, CloudStats, CrashRate, CrashRow, MapRow, Overview, Release, Retention, VersionDay};
+        use crate::summary::{BanRow, CloudStats, CrashRate, CrashRow, MapRow, Overview, PackageMapRow, Release, Retention, VersionDay};
         let crash = |message: &str, is_new: bool| CrashRow {
             location: "battle.rs:10".into(),
             message: message.into(),
@@ -1074,6 +1105,7 @@ mod tests {
             week_by_game: vec![],
             retention: Retention { week1_cohort: 4, week1_returned: 1, week4_cohort: 0, week4_returned: 0 },
             maps: vec![MapRow { map: map.into(), starts: 4, wins: 1, losses: 1, abandoned: 2, abandoned_at: vec![] }],
+            package_maps: vec![PackageMapRow { map: map.into(), players: 3, starts: 4, wins: 1, losses: 1, abandoned: 2 }],
             crashes: vec![crash(msg, false), crash("fresh crash", true)],
             fps: vec![FpsRow { gpu: "gpu".into(), phone: "phone".into(), sessions: 3, median_ms: 40.0, p99_ms: 60.0 }],
             experiments: vec![],

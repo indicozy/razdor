@@ -1051,6 +1051,19 @@ impl App {
         }
     }
 
+    /// The game on screen is the studio's play (`play_package`): its saves start no map run and its
+    /// time is not counted as time in a map (`analytics`).
+    pub(crate) fn studio_play(&self) -> bool {
+        #[cfg(feature = "studio")]
+        {
+            self.studio_return.is_some()
+        }
+        #[cfg(not(feature = "studio"))]
+        {
+            false
+        }
+    }
+
     /// Razdor's package feature: opens the package in `folder` (its map `map`, else the first) as a
     /// game with its story and the hero `hero`, on the install's content plus the package's units and
     /// items. The package is kept in `self.pack` for the game's saves. Errors come back as text.
@@ -2410,9 +2423,18 @@ impl App {
         // «Продолжить игру?» tells its own.
         // Razdor's package feature: «Начать» in the class window of a package's map (`new_game::take_package_request`).
         if let Some(req) = new_game::take_package_request() {
-            if let Err(e) = self.start_package(&req.path, Some(&req.map), req.hero, &req.name, req.rules) {
-                self.screen = Screen::ScenarioSelect;
-                self.message = Some(e);
+            match self.start_package(&req.path, Some(&req.map), req.hero, &req.name, req.rules) {
+                // Only the class window's start counts: `start_package`'s other callers (the studio's play,
+                // the snapshots, `--pack`, a restart) start no run.
+                Ok(()) => {
+                    if let Some(game) = self.game.as_ref() {
+                        analytics::campaign_started(game);
+                    }
+                }
+                Err(e) => {
+                    self.screen = Screen::ScenarioSelect;
+                    self.message = Some(e);
+                }
             }
             return;
         }
