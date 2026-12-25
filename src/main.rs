@@ -253,6 +253,8 @@ impl Drop for ActivityGone {
 
 #[macroquad::main(conf)]
 async fn main() {
+    // The `local!` reads of this thread skip the table from now on (see `local::mark_main_thread`).
+    razdor::local::mark_main_thread();
     // Razdor's guard, 1728: the game's thread is marked, so its panic ends the game like the main thread's
     // (on Android the game's thread is unnamed).
     razdor::diag::mark_game_thread();
