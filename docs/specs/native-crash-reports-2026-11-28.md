@@ -142,9 +142,9 @@ symbol addresses of that library file (`llvm-addr2line` or `addr2line` with the 
 
 The report is written three times, in this order:
 
-1. no frames, no library names (the first write, so a crash in the unwinder still leaves a report);
-2. the frames, no library names (before anything enters the dynamic linker, which the unwinder and
-   the name pass both do);
+1. no frames, no library names, before anything enters the dynamic linker (a crash in the unwinder
+   still leaves this report);
+2. the frames, no library names (the unwinder has used the linker by now);
 3. the frames with the library labels (the name pass ran; a fault in it leaves writes 1 and 2).
 
 Each write replaces the pending file (`O_TRUNC`), so the file holds the last write that finished. The

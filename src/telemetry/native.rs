@@ -9,13 +9,12 @@
 //! frames come from `backtrace::trace_unsynchronized`, which is best effort: a broken stack gives
 //! fewer frames.
 //!
-//! Three writes, in order. The first has no frames and the second has them, both before anything
-//! that enters the dynamic linker: the unwinder finds its unwind tables through the linker, and the
-//! library-name pass (Linux, Android) is one `dl_iterate_phdr`, which takes the loader's lock. A
-//! fault inside either would otherwise leave no report, so the earlier writes come first; the third
-//! write adds the library names to the frames. Every write has the lifecycle line (the app's last
-//! pause, resume and surface events, `note_lifecycle`, and the end of the last frame, `note_frame`),
-//! when there is one.
+//! Three writes, in order. The first has no frames and comes before anything that enters the dynamic
+//! linker. The second adds the frames: the unwinder finds its tables through the linker. The third
+//! adds the library names (Linux, Android): one `dl_iterate_phdr`, which takes the loader's lock. A
+//! fault in the unwinder or in the name pass so leaves the write before it. Every write has the
+//! lifecycle line (the app's last pause, resume and surface events, `note_lifecycle`, and the end of
+//! the last frame, `note_frame`), when there is one.
 
 #![cfg_attr(not(any(unix, windows)), allow(dead_code))]
 
