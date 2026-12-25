@@ -269,7 +269,13 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   `catch_unwind`) are logged and reported but do not end the game.
 - The report's `settings` carry the last `settings:` line and the startup `device:`/`gl:` facts
   (`crash::set_facts`, fed by `ui::perf_log`), cut to the wire limits.
-- Native reports name each frame's module: frames outside Razdor's loaded range print `?+0x<address>`.
+- Native reports name each frame's module: frames outside Razdor's loaded range print `libX.so+0x<offset>`
+  (the library's file name and its offset from the load base), or `?+0x<address>` when no library is found.
+- Native reports carry a `lifecycle:` line when the app noted events: pause, resume and the surface
+  created, changed and destroyed (Android: `onPause` first, `onResume`, a surface callback on every API
+  level, via `MainActivity.razdorLifecycle`), plus `frame end` (the last finished frame). Each is shown
+  as its age before the crash in ms. The report is written three times (no frames; frames; frames with
+  library labels); the file holds the last one that finished. Details: the native crash spec, Part A4.
 - The server groups a crash by its first real panic: a secondary group ("panic in a function that cannot
   unwind", miniquad's `android.rs` SendError) takes the first other `PANIC in thread` line of the log
   (`analytics::crash_key`); old rows are re-keyed at start (`analytics::rekey_secondary`).
