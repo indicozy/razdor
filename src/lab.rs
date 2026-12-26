@@ -25,6 +25,9 @@ pub struct Flags {
     pub static_draw: bool,
     /// The flat view's sprite quads are built each frame and submitted one by one (no quad cache, no runs: `RAZDOR_QUAD_CACHE=0`).
     pub quad_cache_off: bool,
+    /// The flat view's trees and rocks are drawn from GPU buffers that are only shifted while the map moves zoomed out
+    /// (`RAZDOR_PAN_BUFFER=1`, the lab's `pan-buffer`; see `world_view::pan_buffer`).
+    pub pan_buffer: bool,
 }
 
 /// The swap interval's value a flag string gives (`0` or `1`); None for anything else.
@@ -52,6 +55,7 @@ impl Flags {
             swap_interval: swap_from(std::env::var("RAZDOR_SWAP_INTERVAL").ok().as_deref()),
             static_draw: on_from(std::env::var("RAZDOR_STATIC_DRAW").ok().as_deref()),
             quad_cache_off: std::env::var("RAZDOR_QUAD_CACHE").ok().as_deref().map(str::trim) == Some("0"),
+            pan_buffer: on_from(std::env::var("RAZDOR_PAN_BUFFER").ok().as_deref()),
         }
     }
 
@@ -76,6 +80,9 @@ impl Flags {
         if self.quad_cache_off {
             names.push("quad-cache-off".to_string());
         }
+        if self.pan_buffer {
+            names.push("pan-buffer".to_string());
+        }
         names.join(",")
     }
 }
@@ -88,6 +95,7 @@ static GPU_FINISH: AtomicBool = AtomicBool::new(false);
 static CLEAR_TARGETS: AtomicBool = AtomicBool::new(false);
 static STATIC_DRAW: AtomicBool = AtomicBool::new(false);
 static QUAD_CACHE_OFF: AtomicBool = AtomicBool::new(false);
+static PAN_BUFFER: AtomicBool = AtomicBool::new(false);
 /// The swap interval the switches ask for, and whether it changed since the window last took it ([`take_swap`]).
 static SWAP: AtomicI32 = AtomicI32::new(DEFAULT_SWAP);
 static SWAP_CHANGED: AtomicBool = AtomicBool::new(false);
@@ -100,6 +108,7 @@ pub fn set(flags: Flags) {
     CLEAR_TARGETS.store(flags.clear_targets, Ordering::Relaxed);
     STATIC_DRAW.store(flags.static_draw, Ordering::Relaxed);
     QUAD_CACHE_OFF.store(flags.quad_cache_off, Ordering::Relaxed);
+    PAN_BUFFER.store(flags.pan_buffer, Ordering::Relaxed);
     let want = flags.swap_interval.unwrap_or(DEFAULT_SWAP);
     if SWAP.swap(want, Ordering::Relaxed) != want {
         SWAP_CHANGED.store(true, Ordering::Relaxed);
@@ -115,6 +124,7 @@ pub fn current() -> Flags {
         swap_interval: Some(SWAP.load(Ordering::Relaxed)).filter(|&i| i != DEFAULT_SWAP),
         static_draw: static_draw(),
         quad_cache_off: quad_cache_off(),
+        pan_buffer: pan_buffer(),
     }
 }
 
@@ -143,6 +153,11 @@ pub fn quad_cache_off() -> bool {
     QUAD_CACHE_OFF.load(Ordering::Relaxed)
 }
 
+/// The flat view's pan buffer is on (see [`Flags::pan_buffer`]).
+pub fn pan_buffer() -> bool {
+    PAN_BUFFER.load(Ordering::Relaxed)
+}
+
 /// The swap interval changed since the last call: the new value, once (the window applies it).
 pub fn take_swap() -> Option<i32> {
     SWAP_CHANGED.swap(false, Ordering::Relaxed).then(|| SWAP.load(Ordering::Relaxed))
@@ -164,8 +179,8 @@ mod tests {
 
     #[test]
     fn the_names_of_the_switches_are_the_trigger_lines() {
-        let all = Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: true, quad_cache_off: true };
-        assert_eq!(all.describe(), "replay-floor,gpu-finish,swap-interval0,clear-targets,static-draw,quad-cache-off");
+        let all = Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: true, quad_cache_off: true, pan_buffer: true };
+        assert_eq!(all.describe(), "replay-floor,gpu-finish,swap-interval0,clear-targets,static-draw,quad-cache-off,pan-buffer");
         assert_eq!(Flags { quad_cache_off: true, ..Flags::default() }.describe(), "quad-cache-off");
         assert_eq!(Flags { static_draw: true, ..Flags::default() }.describe(), "static-draw");
         assert_eq!(Flags::default().describe(), "");
