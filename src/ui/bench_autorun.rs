@@ -98,6 +98,7 @@ pub fn parse(text: &str) -> Result<Trigger, String> {
             "static-draw" => lab.static_draw = true,
             "quad-cache-off" => lab.quad_cache_off = true,
             "pan-buffer-off" => lab.pan_buffer_off = true,
+            "pan-patch-off" => lab.pan_patch_off = true,
             _ => {
                 if let Some(value) = line.strip_prefix("swap-interval ") {
                     lab.swap_interval = Some(match value.trim() {
@@ -274,13 +275,15 @@ mod tests {
     #[test]
     fn the_lab_lines_set_the_run_switches() {
         let t = parse("all\nreplay-floor\ngpu-finish\nclear-targets\nswap-interval 0\n").unwrap();
-        assert_eq!(t.lab, Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: false, quad_cache_off: false, pan_buffer_off: false });
+        assert_eq!(t.lab, Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: false, quad_cache_off: false, pan_buffer_off: false, pan_patch_off: false });
         assert_eq!(parse("mine\nswap-interval 1").unwrap().lab.swap_interval, Some(1));
         assert!(parse("all\nstatic-draw\n").unwrap().lab.static_draw, "the static-draw line is the switch");
         assert!(parse("all\nquad-cache-off\n").unwrap().lab.quad_cache_off, "the quad-cache-off line is the switch");
         assert!(!parse("all\nstatic-draw\n").unwrap().lab.quad_cache_off, "no quad-cache line: the cache stays on");
         assert!(parse("all\npan-buffer-off\n").unwrap().lab.pan_buffer_off, "the pan-buffer-off line is the switch");
         assert!(!parse("all\nquad-cache-off\n").unwrap().lab.pan_buffer_off, "no pan-buffer line: the pan buffer stays on");
+        assert!(parse("all\npan-patch-off\n").unwrap().lab.pan_patch_off, "the pan-patch-off line is the switch");
+        assert!(!parse("all\n").unwrap().lab.pan_patch_off, "no line: the patch stays on");
         assert_eq!(parse("all\nmap=X").unwrap().lab, Flags::default(), "no line: no switch");
         assert!(parse("all\nswap-interval 2\n").is_err(), "only the two intervals the lab compares");
         assert!(parse("all\nswap-interval\n").is_err(), "the interval needs its value");

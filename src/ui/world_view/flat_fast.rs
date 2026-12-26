@@ -31,7 +31,7 @@ use razdor::rules::map::TileMap;
 use super::super::dt_art::{Atlas, DtArt};
 use super::super::sharp;
 use super::super::static_draw;
-use super::object_records::{self, copy_index, plain_quad, tree_quad, Records};
+use super::object_records::{self, copy_index, plain_quad, tree_quad, tree_span, Records, TreeSpan};
 use super::{detail_visibility, sprite_lod_divisor, Camera, FrameCtx, PX, SPRITE_VIS};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,6 +174,8 @@ pub struct Pass<'a> {
     /// The sprite size and the lean bits of the quad `build` made last.
     sprite_px: Vec2,
     lean_bits: u32,
+    /// The tree the quad `build` made last: its sway phase and its span (`pan_buffer`'s patch).
+    tree: Option<(i32, TreeSpan)>,
     checked: u32,
     differ: u32,
     quad_checked: u32,
@@ -227,6 +229,7 @@ impl<'a> Pass<'a> {
             run: Mesh { vertices: Vec::with_capacity(4 * RUN_QUADS), indices: Vec::with_capacity(6 * RUN_QUADS), texture: Some(tex) },
             sprite_px: Vec2::ZERO,
             lean_bits: 0,
+            tree: None,
             checked: 0,
             differ: 0,
             quad_checked: 0,
@@ -380,13 +383,18 @@ impl<'a> Pass<'a> {
         &self.mesh.vertices
     }
 
+    /// The tree the quad built last is (its sway phase and span), or None for another object.
+    pub fn tree(&self) -> Option<(i32, TreeSpan)> {
+        self.tree
+    }
+
     /// What the pass's quads are drawn with: the session's material, the atlas and its texel size.
     pub fn source(&self) -> (&Material, &Texture2D, Vec2) {
         (&self.mat, &self.tex, self.tex_size)
     }
 
     /// A tree's lean at this frame (`draw_leaning`'s: the sway times the zoom and the animation's level).
-    fn lean_of(&self, phase: i32) -> f32 {
+    pub(super) fn lean_of(&self, phase: i32) -> f32 {
         razdor::rules::rng::tree_sway(self.clock, phase) * self.zoom * self.anim
     }
 
@@ -396,6 +404,7 @@ impl<'a> Pass<'a> {
         let Some(Some(rec)) = self.recs.get(i as usize) else { return Built::Old };
         let zoom = self.zoom;
         self.lean_bits = 0;
+        self.tree = None;
         // `object_picture` and `draw_object`: the corner, the origin of the whole sprite, its picture and fade.
         let origin = self.cam.to_screen(rec.corner) + rec.offset * zoom;
         let full = rec.pics[0].plain.slot.full;
@@ -413,6 +422,7 @@ impl<'a> Pass<'a> {
             // `draw_leaning`: the top corners lean by the sway, the bottom stays; drawn by `draw_mesh_sharp`.
             let lean = self.lean_of(phase);
             self.lean_bits = lean.to_bits();
+            self.tree = Some((phase, tree_span(&pic.tree, origin, zoom)));
             // The flat view's sprites take no fog: the normals' fog cell is zero.
             tree_quad(&mut self.mesh, &pic.tree, origin, zoom, lean, color, Vec2::ZERO);
             return Built::Quad;
