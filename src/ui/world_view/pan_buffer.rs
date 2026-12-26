@@ -7,8 +7,10 @@
 //! shift as the GPU's model matrix, and makes no object list. The rest of the painter's list (buildings, figures, ...) is
 //! drawn as before, each at its sorted place: the quads up to its key first.
 //!
-//! The key is the static draws' key without the camera's place and the drawn rectangle. A new key takes one frame of the
-//! old way, which builds the buffer at its end; a new sway step (the trees' lean) rebuilds it inside the moving frame.
+//! The key is the static draws' key without the camera's place and the drawn rectangle. A new key takes the old way for
+//! its first moving frames, and the buffer is built at the end of the [`SETTLE_FRAMES`]th (a walk changes the fog at
+//! every step, so a key that changes often never builds); a new sway step (the trees' lean) rebuilds it inside the
+//! moving frame.
 //! Not used: on a frame whose camera did not move, close up ([`MAX_SCALE`]), in the 2.5D view, with the sun's shading,
 //! lights or decorations on the map, or with the lab's other ways of keeping the batch.
 
@@ -27,6 +29,10 @@ use super::{cell_pass_key, Camera, FrameCtx};
 
 /// The screen pixels a cell takes from which the buffer is not used (close up the old way draws few objects).
 const MAX_SCALE: f32 = 12.0;
+/// The moving frames one key must hold before its buffer is built. The key includes the fog, which changes at every
+/// step of a walking hero (0.15 s a step by default, 0.4 s at the slowest): a buffer built per step is wasted, so a
+/// walk is drawn the old way until the fog stays.
+const SETTLE_FRAMES: u32 = 30;
 /// The quads of one geometry: four vertices each, and the indices are u16.
 const CHUNK_QUADS: usize = 16_384;
 /// The column every row's keys start from ([`cell_pass_key`] takes columns from -64 on).
@@ -64,6 +70,8 @@ struct Store {
     buffer: Option<Buffer>,
     /// The last key that cannot be buffered: one of its objects needs the old path.
     refused: Option<Stable>,
+    /// The key the last moving frames wanted, and how many frames it has held.
+    waiting: Option<(Stable, u32)>,
     /// The last frame's camera: the screen place of the world's origin, and the scale.
     last: Option<(Vec2, f32)>,
     /// Geometry no draw uses any more, with the submission count at its retirement (as `static_draw`'s).
@@ -123,7 +131,10 @@ pub fn begin(eligible: bool, cam: &Camera, rows: Range<i32>, stable: impl FnOnce
         let frame = match &s.buffer {
             Some(b) if b.stable == stable => Frame::Pan(Drawer::new(&b.keys, rows, here - b.anchor)),
             _ if s.refused.as_ref() == Some(&stable) => Frame::Normal,
-            _ => Frame::Build(stable),
+            _ => match settle(&mut s.waiting, stable) {
+                Some(stable) => Frame::Build(stable),
+                None => Frame::Normal,
+            },
         };
         if matches!(frame, Frame::Pan(_)) {
             s.stats.pan += 1;
@@ -137,6 +148,21 @@ pub fn begin(eligible: bool, cam: &Camera, rows: Range<i32>, stable: impl FnOnce
     }
     report();
     frame
+}
+
+/// Counts a moving frame for its key: the same key as `waiting` counts one more, another key restarts at 1. Returns the
+/// key when it has held [`SETTLE_FRAMES`] frames (then `waiting` is clear), else `None`.
+fn settle<K: PartialEq>(waiting: &mut Option<(K, u32)>, key: K) -> Option<K> {
+    let count = match waiting.take() {
+        Some((held, n)) if held == key => n + 1,
+        _ => 1,
+    };
+    if count >= SETTLE_FRAMES {
+        Some(key)
+    } else {
+        *waiting = Some((key, count));
+        None
+    }
 }
 
 /// The buffer's hills, in the map's order.
@@ -376,6 +402,39 @@ mod tests {
         assert_eq!(parts(2..5), [(0, 12..30)]);
         assert_eq!(parts(CHUNK_QUADS - 1..CHUNK_QUADS + 2), [(0, 6 * (CHUNK_QUADS - 1)..6 * CHUNK_QUADS), (1, 0..12)]);
         assert_eq!(parts(0..CHUNK_QUADS), [(0, 0..6 * CHUNK_QUADS)]);
+    }
+
+    #[test]
+    fn a_key_builds_on_its_settle_frame() {
+        let mut waiting = None;
+        for frame in 1..=SETTLE_FRAMES {
+            let built = settle(&mut waiting, 'a');
+            assert_eq!(built.is_some(), frame == SETTLE_FRAMES, "frame {frame}");
+        }
+        assert!(waiting.is_none(), "cleared at the build");
+    }
+
+    #[test]
+    fn a_new_key_restarts_the_count() {
+        let mut waiting = None;
+        for _ in 1..SETTLE_FRAMES {
+            assert!(settle(&mut waiting, 'a').is_none());
+        }
+        assert!(settle(&mut waiting, 'b').is_none(), "the new key counts from 1");
+        for _ in 2..SETTLE_FRAMES {
+            assert!(settle(&mut waiting, 'b').is_none());
+        }
+        assert_eq!(settle(&mut waiting, 'b'), Some('b'));
+    }
+
+    #[test]
+    fn keys_that_change_every_24_frames_never_build() {
+        let mut waiting = None;
+        for block in 0..20 {
+            for _ in 0..24 {
+                assert!(settle(&mut waiting, block % 2).is_none(), "block {block}");
+            }
+        }
     }
 
     #[test]
