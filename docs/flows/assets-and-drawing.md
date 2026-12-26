@@ -1102,7 +1102,7 @@ All text goes through `widgets::measure` / `widgets::text` in the current face
   pixel down-right first (`dt_font::draw_shadow`). Glyphs a sheet lacks come from PT Sans
   (`widgets::measure_ttf`).
 - `Modern`: `widgets::face_font` gives the bundled TrueType face (`MODE_FILES`:
-  PT Serif, Becker, Kurale); `MODE_MISSING` swaps the few
+  PT Serif, Becker, Kurale), each parsed at its first use (`parse_face`, not at start); `MODE_MISSING` swaps the few
   characters a face lacks for look-alikes.
 - `RAZDOR_FONT*` files win in every mode.
 - Any script (Razdor's own, for maps translated by `razdor-translate`): `widgets::measure_ttf`

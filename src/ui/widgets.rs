@@ -15,8 +15,9 @@ local! {
     /// A TrueType font with Cyrillic, for text the built-in pixel font cannot draw (the
     /// original's names and descriptions).
     static FONT: RefCell<Option<Font>> = const { RefCell::new(None) };
-    /// The faces of the modern font mode: text, bold, titles, buttons and names.
-    static FACE_FONTS: RefCell<[[Option<Font>; 4]; 1]> = const { RefCell::new([[None, None, None, None]]) };
+    /// The faces of the modern font mode: text, bold, titles, buttons and names. Parsed at
+    /// their first use ([`face_font`]); `None` until then, then the font or `None` if it failed.
+    static FACE_FONTS: RefCell<[[Option<Option<Font>>; 4]; 1]> = const { RefCell::new([[None, None, None, None]]) };
     /// `RAZDOR_FONT*` files, which win in every mode.
     static OWN_FONTS: RefCell<[Option<Font>; 4]> = const { RefCell::new([None, None, None, None]) };
     /// The files of `OWN_FONTS` (`script_font` reads which characters they have).
@@ -60,12 +61,6 @@ pub async fn load_font() {
         OWN_DATA.with(|f| f.borrow_mut()[i] = own.as_ref().and(data));
         OWN_FONTS.with(|f| f.borrow_mut()[i] = own);
     }
-    for (m, files) in MODE_FILES.iter().enumerate() {
-        for (i, bytes) in files.iter().enumerate() {
-            let font = load_ttf_font_from_bytes(bytes).map_err(|e| razdor::diag!("bundled font {m}/{i}: {e}")).ok();
-            FACE_FONTS.with(|f| f.borrow_mut()[m][i] = font);
-        }
-    }
     let text = OWN_FONTS.with(|f| f.borrow()[0].clone()).or_else(|| load_ttf_font_from_bytes(FALLBACK_FILE).map_err(|e| razdor::diag!("bundled fallback font: {e}")).ok());
     if text.is_none() {
         razdor::diag!("no TrueType font could be loaded; transliterating");
@@ -83,7 +78,26 @@ pub fn face_font(i: usize, mode: super::dt_font::FontMode) -> Option<Font> {
         super::dt_font::FontMode::Original => return None,
         super::dt_font::FontMode::Modern => 0,
     };
-    FACE_FONTS.with(|f| f.borrow()[m].get(i).cloned().flatten())
+    // Outside the index range: no face, as before.
+    let slot = FACE_FONTS.with(|f| f.borrow()[m].get(i).cloned())?;
+    if let Some(font) = slot {
+        return font;
+    }
+    // Parsed without the borrow held. A face that fails is kept as `None`, so it is logged once.
+    let font = parse_face(m, i);
+    FACE_FONTS.with(|f| f.borrow_mut()[m][i] = Some(font.clone()));
+    font
+}
+
+/// Parses the bundled face `i` of mode `m` (the first use of [`face_font`]); logs its time with
+/// profiling on.
+fn parse_face(m: usize, i: usize) -> Option<Font> {
+    let start = std::time::Instant::now();
+    let font = load_ttf_font_from_bytes(MODE_FILES[m][i]).map_err(|e| razdor::diag!("bundled font {m}/{i}: {e}")).ok();
+    if razdor::diag::profiling() {
+        razdor::diag!("bundled font {m}/{i} parsed in {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+    }
+    font
 }
 
 /// Characters a bundled font maps to the wrong glyph: Becker's Latin-1 letters (Ä, ö, ß…)
