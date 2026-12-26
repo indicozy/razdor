@@ -1246,11 +1246,12 @@ impl TerrainLayer {
             }
         };
         let (biome_bytes, lowland_bytes) = super::weather::mask_texels(codes, holiday);
-        // Nearest: the shader blends the four cells itself (`weather::mask4`).
+        // Linear: the old shader's `mask4` reads at texel centres, where linear and nearest give the same texel, so it is
+        // unchanged; the snow quads take one linear tap.
         let weather = Texture2D::from_rgba8(w as u16, h as u16, &biome_bytes);
-        weather.set_filter(FilterMode::Nearest);
+        weather.set_filter(FilterMode::Linear);
         let lowland = Texture2D::from_rgba8(w as u16, h as u16, &lowland_bytes);
-        lowland.set_filter(FilterMode::Nearest);
+        lowland.set_filter(FilterMode::Linear);
         let weather_boxes = super::weather::mask_boxes(&biome_bytes, &lowland_bytes, w as usize);
         razdor::mem_probe::set_texture("terrain layers", 5 * razdor::mem_probe::texture_bytes(w, h, 4) + razdor::mem_probe::texture_bytes(w + 2, h + 2, 4) + paths_bytes);
         let weather_seed = super::weather::map_seed(w, h, codes);
