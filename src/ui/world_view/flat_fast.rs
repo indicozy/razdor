@@ -12,7 +12,8 @@
 //! the camera, zoom, DPI, animation, light, art, fog and map, and the records and the sprite visibility) are kept, per object,
 //! and a repeated key takes them. A tree's quad is rebuilt only when its lean changes (the sway steps). A new key clears the
 //! cache, and fills it only from its first repeat on (a moving camera fills nothing). `check` builds the quad again on a hit
-//! and compares the vertices.
+//! and compares the vertices. A hit in the normal mode is appended to the run from its slot, its tree's lean read from the
+//! pass's table of the 51 leans (`RAZDOR_QUAD_FAST=0`, the lab's `quad-fast-off`: the hit goes through the mesh as before).
 //!
 //! Runs: the quads are gathered into a run mesh and submitted with one `sharp::draw_quad` per [`RUN_QUADS`] quads, and before
 //! anything else draws (an object on the old path, a drawable of another kind, the pass's end). Off with the cache, and with
@@ -31,7 +32,7 @@ use razdor::rules::map::TileMap;
 use super::super::dt_art::{Atlas, DtArt};
 use super::super::sharp;
 use super::super::static_draw;
-use super::object_records::{self, copy_index, plain_quad, tree_quad, Records};
+use super::object_records::{self, copy_index, plain_quad, tree_quad, tree_span, Records, TreeSpan};
 use super::{detail_visibility, sprite_lod_divisor, Camera, FrameCtx, PX, SPRITE_VIS};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,7 +78,7 @@ fn quads() -> Quads {
 }
 
 /// What the pass does with object `i`: nothing (too small to see), a quad in the pass's run, or the old path.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Built {
     Old,
     Skip,
@@ -96,13 +97,14 @@ fn push_quad(run: &mut Mesh, quad: &[Vertex]) -> bool {
 }
 
 /// What the cache keeps of an object: nothing yet, the old path's, nothing drawn, or the quad with its tree's lean bits
-/// (0 for another sprite) and the sprite's size in screen pixels (its count for `frame_probe`).
+/// (0 for another sprite), the tree's sway phase (None for another sprite) and the sprite's size in screen pixels (its count
+/// for `frame_probe`).
 #[derive(Clone, Copy)]
 enum Entry {
     Empty,
     Old,
     Skip,
-    Quad { verts: [Vertex; 4], lean: u32, sprite: Vec2 },
+    Quad { verts: [Vertex; 4], lean: u32, phase: Option<i32>, sprite: Vec2 },
 }
 
 /// The quads of the last key, per object index. `key` holds the static draws' key and the sprite visibility's, the
@@ -144,6 +146,57 @@ fn lean_changed(stored: u32, lean: Option<f32>) -> bool {
     lean.is_some_and(|l| l.to_bits() != stored)
 }
 
+/// The sway steps a tree's lean takes: `tree_sway`'s period in 70 ms steps.
+const LEANS: usize = 51;
+
+/// A tree's lean at a clock, as `draw_leaning` takes it: the sway times the zoom and the animation's level.
+fn lean_at(clock: i64, phase: i32, zoom: f32, anim: f32) -> f32 {
+    razdor::rules::rng::tree_sway(clock, phase) * zoom * anim
+}
+
+/// The pass's leans: entry k is the lean at step k (`tree_sway(70 * k, 0)`), with the same operations as [`lean_at`].
+fn lean_table(zoom: f32, anim: f32) -> [f32; LEANS] {
+    std::array::from_fn(|k| lean_at(70 * k as i64, 0, zoom, anim))
+}
+
+/// The table's entry for a tree's phase at a clock: the step `tree_sway` takes for them.
+fn lean_slot(clock: i64, phase: i32) -> usize {
+    (clock.div_euclid(70) + phase as i64).rem_euclid(LEANS as i64) as usize
+}
+
+/// Whether a quad cache hit is appended from its slot: on, unless `RAZDOR_QUAD_FAST=0` or the lab's `quad-fast-off`.
+fn fast_hits() -> bool {
+    if razdor::lab::quad_fast_off() {
+        return false;
+    }
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*OFF.get_or_init(|| std::env::var("RAZDOR_QUAD_FAST").ok().as_deref().map(str::trim) == Some("0"))
+}
+
+/// A quad cache hit on the normal mode, read from its slot by reference: a stored quad is appended to `run` (a tree's with
+/// the lean of `leans` at `clock`), an old or skipped object is answered. None when the slot is empty or a tree's quad is
+/// stale: the cached route takes those. No record is read.
+fn take_hit(run: &mut Mesh, slot: &Entry, leans: &[f32; LEANS], clock: i64) -> Option<Built> {
+    match slot {
+        Entry::Empty => None,
+        Entry::Old => Some(Built::Old),
+        Entry::Skip => Some(Built::Skip),
+        Entry::Quad { verts, lean, phase, sprite } => {
+            match phase {
+                Some(p) => {
+                    if lean_changed(*lean, Some(leans[lean_slot(clock, *p)])) {
+                        return None;
+                    }
+                }
+                // The sprite's count, as `build` counts it (a tree's quad is not counted).
+                None => frame_probe::sprite(sprite.x, sprite.y),
+            }
+            push_quad(run, verts);
+            Some(Built::Quad)
+        }
+    }
+}
+
 /// The flat pass's sprite state, read once for the pass (`FrameCtx`, the scale factors, the session's material).
 pub struct Pass<'a> {
     cam: &'a Camera,
@@ -174,6 +227,12 @@ pub struct Pass<'a> {
     /// The sprite size and the lean bits of the quad `build` made last.
     sprite_px: Vec2,
     lean_bits: u32,
+    /// A tree's lean for each of the pass's sway steps (see [`lean_table`]).
+    leans: [f32; LEANS],
+    /// A quad cache hit is appended from its slot (the normal mode, and not `RAZDOR_QUAD_FAST=0`).
+    quad_hits: bool,
+    /// The tree the quad `build` made last: its sway phase and its span (`pan_buffer`'s patch).
+    tree: Option<(i32, TreeSpan)>,
     checked: u32,
     differ: u32,
     quad_checked: u32,
@@ -198,6 +257,7 @@ impl<'a> Pass<'a> {
         let factors = sharp::pass_factors();
         // The check mode, the static draws and the sprite retain keep the old submits: no runs and no cache.
         let quads = if mode == Mode::Check || static_draw::enabled() || sharp::sprite_retain_enabled() { Quads::Off } else { quads() };
+        let zoom = cam.scale / PX;
         let (cache, fill) = if quads == Quads::Off {
             (Cache::default(), false)
         } else {
@@ -215,7 +275,7 @@ impl<'a> Pass<'a> {
             mat,
             tex: tex.clone(),
             tex_size,
-            zoom: cam.scale / PX,
+            zoom,
             dpi: ctx.dpi,
             night: ctx.night,
             clock: ctx.clock,
@@ -227,6 +287,9 @@ impl<'a> Pass<'a> {
             run: Mesh { vertices: Vec::with_capacity(4 * RUN_QUADS), indices: Vec::with_capacity(6 * RUN_QUADS), texture: Some(tex) },
             sprite_px: Vec2::ZERO,
             lean_bits: 0,
+            leans: lean_table(zoom, ctx.anim),
+            quad_hits: quads == Quads::On && fast_hits(),
+            tree: None,
             checked: 0,
             differ: 0,
             quad_checked: 0,
@@ -241,6 +304,22 @@ impl<'a> Pass<'a> {
 
     /// Draws object `i` on the fast path. False when the old path must draw it (the run is submitted first).
     pub fn draw(&mut self, i: u32) -> bool {
+        if self.quad_hits {
+            match self.hit(i as usize) {
+                Some(Built::Old) => {
+                    self.flush();
+                    return false;
+                }
+                Some(Built::Skip) => return true,
+                Some(Built::Quad) => {
+                    if self.run.vertices.len() >= 4 * RUN_QUADS {
+                        self.flush();
+                    }
+                    return true;
+                }
+                None => {}
+            }
+        }
         let built = if self.quads == Quads::Off { self.build(i) } else { self.build_cached(i) };
         match built {
             Built::Old => {
@@ -257,6 +336,12 @@ impl<'a> Pass<'a> {
                 true
             }
         }
+    }
+
+    /// A quad cache hit on the normal mode, from the slot (see [`take_hit`]); None when the cached route takes object `idx`.
+    fn hit(&mut self, idx: usize) -> Option<Built> {
+        let slot = self.cache.slots.get(idx)?;
+        take_hit(&mut self.run, slot, &self.leans, self.clock)
     }
 
     /// Submits the run gathered so far (one `draw_quad`), before anything else draws.
@@ -334,7 +419,7 @@ impl<'a> Pass<'a> {
             }
             Entry::Old => Built::Old,
             Entry::Skip => Built::Skip,
-            Entry::Quad { verts, lean, sprite } => {
+            Entry::Quad { verts, lean, sprite, .. } => {
                 let lean_now = phase.map(|p| self.lean_of(p));
                 if lean_changed(lean, lean_now) {
                     let built = self.build(i);
@@ -361,7 +446,8 @@ impl<'a> Pass<'a> {
             Built::Skip => Entry::Skip,
             Built::Quad => {
                 let Ok(verts) = <[Vertex; 4]>::try_from(self.mesh.vertices.as_slice()) else { return };
-                Entry::Quad { verts, lean: self.lean_bits, sprite: self.sprite_px }
+                let phase = self.recs.get(idx).and_then(|r| r.as_ref()).and_then(|r| r.tree);
+                Entry::Quad { verts, lean: self.lean_bits, phase, sprite: self.sprite_px }
             }
         };
         if let Some(slot) = self.cache.slots.get_mut(idx) {
@@ -380,14 +466,19 @@ impl<'a> Pass<'a> {
         &self.mesh.vertices
     }
 
+    /// The tree the quad built last is (its sway phase and span), or None for another object.
+    pub fn tree(&self) -> Option<(i32, TreeSpan)> {
+        self.tree
+    }
+
     /// What the pass's quads are drawn with: the session's material, the atlas and its texel size.
     pub fn source(&self) -> (&Material, &Texture2D, Vec2) {
         (&self.mat, &self.tex, self.tex_size)
     }
 
     /// A tree's lean at this frame (`draw_leaning`'s: the sway times the zoom and the animation's level).
-    fn lean_of(&self, phase: i32) -> f32 {
-        razdor::rules::rng::tree_sway(self.clock, phase) * self.zoom * self.anim
+    pub(super) fn lean_of(&self, phase: i32) -> f32 {
+        lean_at(self.clock, phase, self.zoom, self.anim)
     }
 
     /// The quad of object `i` (the arithmetic of `draw_object`, `draw_picture_form` and `sharp::draw`, in their order).
@@ -396,6 +487,7 @@ impl<'a> Pass<'a> {
         let Some(Some(rec)) = self.recs.get(i as usize) else { return Built::Old };
         let zoom = self.zoom;
         self.lean_bits = 0;
+        self.tree = None;
         // `object_picture` and `draw_object`: the corner, the origin of the whole sprite, its picture and fade.
         let origin = self.cam.to_screen(rec.corner) + rec.offset * zoom;
         let full = rec.pics[0].plain.slot.full;
@@ -413,6 +505,7 @@ impl<'a> Pass<'a> {
             // `draw_leaning`: the top corners lean by the sway, the bottom stays; drawn by `draw_mesh_sharp`.
             let lean = self.lean_of(phase);
             self.lean_bits = lean.to_bits();
+            self.tree = Some((phase, tree_span(&pic.tree, origin, zoom)));
             // The flat view's sprites take no fog: the normals' fog cell is zero.
             tree_quad(&mut self.mesh, &pic.tree, origin, zoom, lean, color, Vec2::ZERO);
             return Built::Quad;
@@ -524,5 +617,102 @@ mod tests {
         assert_eq!(run.indices.len(), 6 * (150 - 128));
         assert_eq!(&run.indices[..6], &[0, 1, 2, 0, 2, 3], "the indices restart at each quad's own four vertices");
         assert_eq!(&run.indices[6..12], &[4, 5, 6, 4, 6, 7]);
+    }
+
+    /// Clocks for the lean tests: negative and positive, around the steps, and far apart.
+    fn clocks() -> Vec<i64> {
+        let mut v: Vec<i64> = (-3000i64..3000).step_by(17).collect();
+        v.extend([-9_999_999i64, -71, -70, -1, 0, 1, 69, 70, 3569, 3570, 3571, 123_456_789]);
+        v
+    }
+
+    #[test]
+    fn the_lean_table_has_the_bits_of_lean_at() {
+        for zoom in [0.5f32, 1.0, 1.7] {
+            for anim in [0.0f32, 0.3, 1.0] {
+                let table = lean_table(zoom, anim);
+                for clock in clocks() {
+                    for phase in (-2..=60).chain([-120, 500]) {
+                        let want = lean_at(clock, phase, zoom, anim).to_bits();
+                        assert_eq!(table[lean_slot(clock, phase)].to_bits(), want, "clock {clock}, phase {phase}, zoom {zoom}, anim {anim}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn shape() -> super::super::object_records::Shape {
+        let slot = crate::ui::dt_art::Slot {
+            rect: Rect::new(0.0, 0.0, 40.0, 60.0),
+            off: vec2(3.0, 5.0),
+            size: vec2(20.0, 30.0),
+            base: vec2(0.0, 0.0),
+            full: vec2(30.0, 50.0),
+            tex: vec2(256.0, 256.0),
+        };
+        super::super::object_records::Shape { slot, uv: [0.0, 0.0, 0.5, 0.5] }
+    }
+
+    fn empty_mesh() -> Mesh {
+        Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None }
+    }
+
+    fn stored(mesh: &Mesh) -> [Vertex; 4] {
+        <[Vertex; 4]>::try_from(mesh.vertices.as_slice()).expect("four vertices")
+    }
+
+    #[test]
+    fn a_tree_hit_appends_what_a_fresh_tree_quad_makes() {
+        let sh = shape();
+        let (origin, zoom, anim, phase) = (vec2(40.0, 30.0), 1.5f32, 0.8f32, 7);
+        let color = WHITE;
+        let leans = lean_table(zoom, anim);
+        for clock in clocks() {
+            let lean = lean_at(clock, phase, zoom, anim);
+            let mut built = empty_mesh();
+            tree_quad(&mut built, &sh, origin, zoom, lean, color, Vec2::ZERO);
+            let slot = Entry::Quad { verts: stored(&built), lean: lean.to_bits(), phase: Some(phase), sprite: Vec2::ZERO };
+            // The same step at a clock 51 steps later: the stored quad is still right.
+            for at in [clock, clock + 70 * 51 * 3] {
+                let mut run = empty_mesh();
+                assert_eq!(take_hit(&mut run, &slot, &leans, at), Some(Built::Quad));
+                let mut fresh = empty_mesh();
+                tree_quad(&mut fresh, &sh, origin, zoom, lean_at(at, phase, zoom, anim), color, Vec2::ZERO);
+                assert!(sharp::same_vertices(&run.vertices, &fresh.vertices), "clock {at}: the hit is the fresh quad");
+                assert_eq!(run.vertices.len(), 4);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rock_hit_appends_what_a_fresh_plain_quad_makes() {
+        let sh = shape();
+        let (origin, zoom) = (vec2(12.0, 9.0), 2.0f32);
+        let factors = (1.0f32, 1.0f32);
+        let mut built = empty_mesh();
+        plain_quad(&mut built, &sh, origin, zoom, WHITE, Vec2::ZERO, factors);
+        let slot = Entry::Quad { verts: stored(&built), lean: 0, phase: None, sprite: vec2(20.0 * zoom, 30.0 * zoom) };
+        let mut run = empty_mesh();
+        assert_eq!(take_hit(&mut run, &slot, &[0.0; LEANS], 0), Some(Built::Quad));
+        let mut fresh = empty_mesh();
+        plain_quad(&mut fresh, &sh, origin, zoom, WHITE, Vec2::ZERO, factors);
+        assert!(sharp::same_vertices(&run.vertices, &fresh.vertices));
+    }
+
+    #[test]
+    fn a_stale_tree_and_an_empty_slot_take_the_cached_route() {
+        let sh = shape();
+        let leans = lean_table(1.0, 1.0);
+        let mut built = empty_mesh();
+        tree_quad(&mut built, &sh, vec2(0.0, 0.0), 1.0, lean_at(0, 7, 1.0, 1.0), WHITE, Vec2::ZERO);
+        let slot = Entry::Quad { verts: stored(&built), lean: lean_at(0, 7, 1.0, 1.0).to_bits(), phase: Some(7), sprite: Vec2::ZERO };
+        let mut run = empty_mesh();
+        // A step later the tree's lean moved: the stored quad is out of date and nothing is appended.
+        assert_eq!(take_hit(&mut run, &slot, &leans, 70), None);
+        assert!(run.vertices.is_empty());
+        assert_eq!(take_hit(&mut run, &Entry::Empty, &leans, 0), None);
+        assert_eq!(take_hit(&mut run, &Entry::Old, &leans, 0), Some(Built::Old));
+        assert_eq!(take_hit(&mut run, &Entry::Skip, &leans, 0), Some(Built::Skip));
+        assert!(run.vertices.is_empty());
     }
 }

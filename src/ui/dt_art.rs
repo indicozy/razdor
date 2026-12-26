@@ -160,29 +160,45 @@ impl Living {
     }
 }
 
-/// The atlas's rectangles as a dense table over the two sections and the 8-bit category and index
-/// that [`Atlas::decoration`] and [`Atlas::building`] look up (a `HashMap` cost a hash per sprite a
-/// frame). A sprite key outside them can never be asked for, so it is not kept.
-struct RectTable<T: Copy>(Vec<Option<T>>);
+/// The atlas's rectangles, looked up by the two sections and the 8-bit category and index that [`Atlas::decoration`]
+/// and [`Atlas::building`] ask for. A dense table of the rectangles took 23 MB on a phone (131,072 keys, a few hundred
+/// used), so the table is an index of 2-byte places into the items (256 KiB): a lookup is one read of the index and one
+/// of the items, and no hash. A sprite key outside the index can never be asked for, so it is not kept.
+struct RectTable<T: Copy> {
+    /// Per key: 0 for none, else the item's place + 1.
+    index: Vec<u16>,
+    items: Vec<T>,
+}
 
 impl<T: Copy> RectTable<T> {
     fn index(section: u32, cat: u32, idx: u32) -> Option<usize> {
         (section < 2 && cat < 256 && idx < 256).then_some(((section << 16) | (cat << 8) | idx) as usize)
     }
 
-    /// The table of `entries`; a later entry with the same key replaces an earlier one.
+    /// The table of `entries`; a later entry with the same key replaces an earlier one. The places must fit the 2-byte
+    /// index, so an entry past 65,535 items is not kept, and logged once, rather than wrapping onto another item.
     fn from_entries(entries: impl IntoIterator<Item = ((u32, u32, u32), T)>) -> RectTable<T> {
-        let mut table = vec![None; 2 << 16];
+        let mut index = vec![0u16; 2 << 16];
+        let mut items = Vec::new();
+        let mut full_logged = false;
         for ((section, cat, idx), r) in entries {
-            if let Some(k) = Self::index(section, cat, idx) {
-                table[k] = Some(r);
+            let Some(k) = Self::index(section, cat, idx) else { continue };
+            if index[k] != 0 {
+                items[usize::from(index[k]) - 1] = r;
+            } else if items.len() < usize::from(u16::MAX) {
+                items.push(r);
+                index[k] = items.len() as u16;
+            } else if !full_logged {
+                full_logged = true;
+                razdor::diag!("rect table: more than {} sprites, the rest are not kept", u16::MAX);
             }
         }
-        RectTable(table)
+        RectTable { index, items }
     }
 
     fn get(&self, section: u32, cat: u32, idx: u32) -> Option<T> {
-        Self::index(section, cat, idx).and_then(|k| self.0[k])
+        let k = Self::index(section, cat, idx)?;
+        self.index[k].checked_sub(1).map(|p| self.items[usize::from(p)])
     }
 }
 
@@ -260,7 +276,6 @@ const ATLAS_WIDTH: u32 = 2048;
 pub struct DtArt {
     pub install: DtInstall,
     portraits: OnceCell<std::sync::Arc<Vec<Image>>>,
-    figures: OnceCell<std::sync::Arc<Vec<Image>>>,
     items: OnceCell<std::sync::Arc<Vec<Image>>>,
     objects: OnceCell<ObjectSprites>,
     atlas: OnceCell<Option<Atlas>>,
@@ -421,7 +436,6 @@ impl DtArt {
         DtArt {
             install,
             portraits: OnceCell::new(),
-            figures: OnceCell::new(),
             items: OnceCell::new(),
             objects: OnceCell::new(),
             atlas: OnceCell::new(),
@@ -496,8 +510,16 @@ impl DtArt {
     /// Full-body sepia portrait of a unit, by `GlobalIndex`.
     pub fn unit_figure(&self, unit_id: u32) -> Option<Texture2D> {
         self.cached(Key::Figure(unit_id), || {
-            let sheet = self.figures.get_or_init(|| self.sheet("unit figures", UNIT_FIGURES));
-            texture(sheet.get(self.install.unit_picture_frame(unit_id)?)?)
+            // One frame of the sheet, read alone on the phones (`preload::decode_frame`).
+            let index = self.install.unit_picture_frame(unit_id)?;
+            let frame = match self.install.file(UNIT_FIGURES).and_then(|p| preload::decode_frame(&p, index)) {
+                Ok(frame) => frame?,
+                Err(e) => {
+                    razdor::diag!("Discord Times art: unit figures: {e}");
+                    return None;
+                }
+            };
+            texture(&frame)
         })
     }
 
@@ -935,6 +957,56 @@ mod rect_table_tests {
         assert_eq!(table.get(0, 3, 7), Some(r(3.0)));
         assert_eq!(table.get(0, 255, 255), Some(r(6.0)));
         assert_eq!(table.get(2, 0, 0), None, "a section the atlas never asks for");
+    }
+
+    #[test]
+    fn the_table_gives_what_a_map_gives_over_random_entries() {
+        // A small LCG (no RNG crate here): a few hundred entries over the atlas's keys, so repeats are common, and keys
+        // outside the table (a section past 1, a category or index past 8 bits) and an empty table too.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for round in 0..20u64 {
+            let count = if round == 0 { 0 } else { next(400) as usize };
+            let entries: Vec<((u32, u32, u32), Rect)> = (0..count)
+                .map(|i| {
+                    let key = (next(3) as u32, next(260) as u32, next(260) as u32);
+                    (key, r(i as f32))
+                })
+                .collect();
+            // The map keeps only the keys the table can hold, as the atlas never asks for the others.
+            let map: HashMap<(u32, u32, u32), Rect> = entries.iter().copied().filter(|&((s, c, i), _)| s < 2 && c < 256 && i < 256).collect();
+            let table = RectTable::from_entries(entries.iter().copied());
+            for section in 0..3 {
+                for cat in 0..260 {
+                    for idx in 0..260 {
+                        assert_eq!(table.get(section, cat, idx), map.get(&(section, cat, idx)).copied(), "round {round}: ({section}, {cat}, {idx})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_index_is_256_kib_and_the_items_are_only_the_kept_ones() {
+        let table = RectTable::from_entries([((0u32, 1u32, 2u32), r(1.0)), ((0, 1, 2), r(2.0)), ((1, 255, 255), r(3.0))]);
+        assert_eq!(table.index.len() * std::mem::size_of::<u16>(), 256 * 1024);
+        assert_eq!(table.items.len(), 2);
+        assert!(RectTable::<Rect>::from_entries([]).items.is_empty());
+    }
+
+    #[test]
+    fn past_65_535_items_an_entry_is_not_kept_rather_than_wrapping() {
+        // 65,546 distinct keys in the table's 131,072: the first 65,535 are kept, the rest are not, and no key takes
+        // another's place.
+        let keys = (0..2u32).flat_map(|s| (0..256u32).flat_map(move |c| (0..256u32).map(move |i| (s, c, i))));
+        let table = RectTable::from_entries(keys.take(65_546).enumerate().map(|(n, k)| (k, r(n as f32))));
+        assert_eq!(table.items.len(), 65_535);
+        assert_eq!(table.get(0, 0, 0), Some(r(0.0)));
+        assert_eq!(table.get(0, 255, 255), None, "the 65,536th key past the places is not kept");
+        assert_eq!(table.get(0, 0, 1), Some(r(1.0)));
     }
 }
 

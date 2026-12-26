@@ -10,8 +10,9 @@
 //!
 //! On the phones (and with the `RAZDOR_DROP_PICTURES=1` test switch) a picture leaves the store
 //! once nothing holds it and its cache entry exists: its pixels are then in the GPU's shared
-//! memory, and a later need re-reads the cache ([`kept`], [`hold`], [`release`]). The desktop
-//! keeps every picture, as before.
+//! memory, and a later need re-reads the cache ([`kept`], [`hold`], [`release`]). A single frame of
+//! a picture that is not in the store is read from its cache entry alone ([`decode_frame`]). The
+//! desktop keeps every picture, as before.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -189,6 +190,22 @@ pub fn decode_shared(path: &Path) -> Result<Arc<Vec<Image>>, DtError> {
         }
         finish(path, loaded, generation, false)
     })
+}
+
+/// Frame `index` of the picture at `path` alone. Where pictures leave the store (the phones), a picture not in it is
+/// not read whole for one frame: only that frame is unpacked from its cache entry. Otherwise as [`decode_shared`].
+pub fn decode_frame(path: &Path, index: usize) -> Result<Option<Image>, DtError> {
+    let alone = {
+        let s = lock();
+        s.drop_pictures && !s.ready.contains_key(path) && !s.pending.contains_key(path)
+    };
+    if alone {
+        let read = || picture_cache::read_frame(&picture_cache::cache_dir()?, picture_cache::source_key(path)?, index);
+        if let Some(img) = crate::diag::timed(|| format!("{} frame {index}", path.display()), read) {
+            return Ok(Some(img));
+        }
+    }
+    Ok(decode_shared(path)?.get(index).cloned())
 }
 
 /// Queues `paths` for the background workers, in order, skipping those already decoded or
@@ -689,6 +706,110 @@ mod tests {
             assert!(back == on_demand, "{} differs after the cache", path.display());
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Best of 5: the whole unit figures entry against one frame of it, read from the cache. Ignored:
+    /// run with `--ignored --nocapture`. Skipped without `RAZDOR_DT_DIR`.
+    #[test]
+    #[ignore]
+    fn unit_figure_frame_against_the_whole_entry() {
+        let Some(dir) = std::env::var_os(crate::dt::install::ENV_VAR).map(PathBuf::from) else { return };
+        let Ok(path) = crate::dt::stored::find_file(&dir, gfx::UNIT_FIGURES) else { return };
+        let frames = gfx::decode_uncached(&path).expect("decodes");
+        let key = picture_cache::source_key(&path).expect("key");
+        let dir_tmp = std::env::temp_dir().join(format!("razdor-df-time-{}", std::process::id()));
+        picture_cache::write(&dir_tmp, key, &frames);
+        let index = frames.len() / 2;
+        let (mut whole, mut one) = (f64::MAX, f64::MAX);
+        for _ in 0..5 {
+            let t = web_time::Instant::now();
+            let back = picture_cache::read(&dir_tmp, key).expect("reads");
+            whole = whole.min(t.elapsed().as_secs_f64() * 1000.0);
+            assert!(back.len() == frames.len());
+            let t = web_time::Instant::now();
+            let frame = picture_cache::read_frame(&dir_tmp, key, index).expect("reads one frame");
+            one = one.min(t.elapsed().as_secs_f64() * 1000.0);
+            assert!(frame == frames[index]);
+        }
+        let _ = std::fs::remove_dir_all(&dir_tmp);
+        println!("{} frames: whole entry {whole:.2} ms, one frame {one:.2} ms (best of 5)", frames.len());
+    }
+
+    /// A copy of the player's unit figures sheet in a folder of its own, so its cache entry is one
+    /// nothing has written yet. Skipped without `RAZDOR_DT_DIR`.
+    fn figures_copy(tag: &str) -> Option<PathBuf> {
+        let dir = PathBuf::from(std::env::var_os(crate::dt::install::ENV_VAR)?);
+        let src = crate::dt::stored::find_file(&dir, gfx::UNIT_FIGURES).ok()?;
+        let copy_dir = std::env::temp_dir().join(format!("razdor-df-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&copy_dir).ok()?;
+        let dst = copy_dir.join(src.file_name()?);
+        std::fs::copy(&src, &dst).ok()?;
+        Some(dst)
+    }
+
+    /// Waits for the background write of `path`'s cache entry (its mark, as the store sees it).
+    fn wait_for_entry(path: &Path) {
+        for _ in 0..200 {
+            if lock().cached.contains(path) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Removes a copy made by [`figures_copy`], with its cache entry.
+    fn remove_copy(path: &Path) {
+        if let Some((dir, key)) = picture_cache::cache_dir().zip(picture_cache::source_key(path)) {
+            let _ = std::fs::remove_file(picture_cache::entry_path(&dir, key));
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+    }
+
+    /// The frames `decode_frame` gives for a few indexes equal the sheet's, and the index past the
+    /// end gives none: with no cache entry yet, the first read is the decode (as before).
+    #[test]
+    fn a_figure_frame_alone_is_the_sheet_frame_before_the_cache_entry() {
+        let _mode = PhoneMode::on();
+        let Some(path) = figures_copy("before") else { return };
+        forget_ready();
+        let sheet = gfx::decode_uncached(&path).expect("decodes");
+        assert!(!picture_cache::cache_dir().zip(picture_cache::source_key(&path)).is_some_and(|(d, k)| picture_cache::entry_path(&d, k).exists()), "no entry yet");
+        for index in [0, 7, sheet.len() - 1] {
+            let alone = decode_frame(&path, index).expect("decodes");
+            assert!(alone.as_ref() == sheet.get(index), "frame {index} differs");
+        }
+        assert!(decode_frame(&path, sheet.len()).expect("decodes").is_none());
+        wait_for_entry(&path);
+        forget_ready();
+        remove_copy(&path);
+    }
+
+    /// After the picture was dropped (nothing holds it, its entry exists), `decode_frame` reads the
+    /// frame from the entry alone: the sheet's frame, and the store is left as it was.
+    #[test]
+    fn a_figure_frame_alone_is_the_sheet_frame_after_the_picture_is_dropped() {
+        let _mode = PhoneMode::on();
+        let Some(path) = figures_copy("after") else { return };
+        forget_ready();
+        let sheet = gfx::decode_uncached(&path).expect("decodes");
+        let first = decode_shared(&path).expect("decodes through the store");
+        assert!(*first == sheet);
+        wait_for_entry(&path);
+        assert!(lock().cached.contains(&path), "the cache entry is written");
+        drop(first);
+        release(&path);
+        assert!(!is_ready(&path), "nothing holds it and it is cached: dropped");
+        let before = stored();
+        for index in [0, 7, sheet.len() - 1] {
+            let alone = decode_frame(&path, index).expect("decodes");
+            assert!(alone.as_ref() == sheet.get(index), "frame {index} differs");
+        }
+        assert!(!is_ready(&path), "a frame read alone is not stored");
+        assert_eq!(stored(), before, "stored() is unchanged");
+        forget_ready();
+        remove_copy(&path);
     }
 
     /// Decode time against the cache read for the big pictures of the player's log (the

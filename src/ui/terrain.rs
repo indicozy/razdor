@@ -785,7 +785,12 @@ pub fn bank_texels(bank: &[u32], wide: &[bool], safe: &[u8]) -> Vec<u8> {
 /// The winding paths' distance as RGBA8 bytes (`road_bake::bake_for_map`): red the distance, one texel per texel of the
 /// bake (row by row), linear. Managed RGBA, as the other per-map textures (the single-channel formats are not managed).
 pub fn paths_texels(dist: &[u8]) -> Vec<u8> {
-    dist.iter().flat_map(|&d| [d, d, d, 255]).collect()
+    // Written in place: the alpha is 255 from the start, and the colour is the distance (2.56 million texels here).
+    let mut out = vec![255u8; 4 * dist.len()];
+    for (px, &d) in out.chunks_exact_mut(4).zip(dist) {
+        px[..3].fill(d);
+    }
+    out
 }
 
 /// Whether cell `i` (row by row) lies on the map's outer ring.
@@ -1220,11 +1225,11 @@ impl TerrainLayer {
         // The live water's per-cell texture: the flow (zero without the field: still water), the river's
         // drift speed and the water mask, baked once per map (the shader reads one texel per cell).
         let field = if flow.len() == codes.len() { flow } else { &[] };
-        let speed = if field.is_empty() { Vec::new() } else { super::water::river_speed(codes, (w, h), field) };
-        let flow_tex = Texture2D::from_rgba8(w as u16, h as u16, &flow_texels(codes, field, &speed));
-        flow_tex.set_filter(FilterMode::Linear);
         let bank = super::water::bank_distance(codes, (w, h));
         let wide = super::water::wide_water(&bank, (w, h));
+        let speed = if field.is_empty() { Vec::new() } else { super::water::river_speed_from(&bank, &wide, field) };
+        let flow_tex = Texture2D::from_rgba8(w as u16, h as u16, &flow_texels(codes, field, &speed));
+        flow_tex.set_filter(FilterMode::Linear);
         // The map's edge is not a shore: the water on the border is not wide here, so no wave runs along it (the
         // off-map land makes its bank distance, which the speed uses, but a wave there would be a seam).
         let wide_shore: Vec<bool> = wide.iter().enumerate().map(|(i, &wd)| wd && !is_map_edge(i, w, h)).collect();
@@ -1246,11 +1251,12 @@ impl TerrainLayer {
             }
         };
         let (biome_bytes, lowland_bytes) = super::weather::mask_texels(codes, holiday);
-        // Nearest: the shader blends the four cells itself (`weather::mask4`).
+        // Linear: the old shader's `mask4` reads at texel centres, where linear and nearest give the same texel, so it is
+        // unchanged; the snow quads take one linear tap.
         let weather = Texture2D::from_rgba8(w as u16, h as u16, &biome_bytes);
-        weather.set_filter(FilterMode::Nearest);
+        weather.set_filter(FilterMode::Linear);
         let lowland = Texture2D::from_rgba8(w as u16, h as u16, &lowland_bytes);
-        lowland.set_filter(FilterMode::Nearest);
+        lowland.set_filter(FilterMode::Linear);
         let weather_boxes = super::weather::mask_boxes(&biome_bytes, &lowland_bytes, w as usize);
         razdor::mem_probe::set_texture("terrain layers", 5 * razdor::mem_probe::texture_bytes(w, h, 4) + razdor::mem_probe::texture_bytes(w + 2, h + 2, 4) + paths_bytes);
         let weather_seed = super::weather::map_seed(w, h, codes);
@@ -2041,6 +2047,15 @@ mod tests {
     }
 
     #[test]
+    fn the_paths_texels_are_the_distance_in_rgb_and_opaque_alpha() {
+        // The old expression, one texel per distance: red, green and blue the distance, alpha 255.
+        let dist: Vec<u8> = (0..=255u8).chain([7, 0, 200]).collect();
+        let old: Vec<u8> = dist.iter().flat_map(|&d| [d, d, d, 255]).collect();
+        assert_eq!(paths_texels(&dist), old);
+        assert!(paths_texels(&[]).is_empty());
+    }
+
+    #[test]
     fn the_flow_texel_mask_is_255_on_the_water_codes_only() {
         // Codes 0-2 are water (shallows and fords, coastal water, deep sea); 3 (lava) and 5 are land.
         let texels = flow_texels(&[0, 3, 2, 5], &[], &[]);
@@ -2449,5 +2464,66 @@ mod holiday_tests {
             let a = snow_amount(c);
             assert!((0.0..=1.0).contains(&a), "code {c}: {a}");
         }
+    }
+}
+
+/// CPU time of each pure part of [`TerrainLayer::cells`] on the real map «Другой берег» (run with `RAZDOR_DT_DIR` set,
+/// `--ignored --nocapture`). The texture uploads need a GL context and are not timed.
+#[cfg(test)]
+mod cells_timing {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "timing only: RAZDOR_DT_DIR, cargo test --profile fasttest --lib ui::terrain::cells_timing -- --ignored --nocapture"]
+    fn cells_cpu_parts_timing_other_shore() {
+        use razdor::rules::content::{Content, HeroClass};
+        use razdor::rules::game::Game;
+        let Some(dir) = std::env::var_os(razdor::dt::install::ENV_VAR) else { return };
+        let dt = razdor::dt::install::DtInstall::load(std::path::Path::new(&dir)).unwrap();
+        let m = dt.maps.iter().find(|m| m.name == "Другой берег").expect("the map");
+        let s = m.load().unwrap();
+        let g = Game::from_scenario(std::sync::Arc::new(Content::from_dt(&dt)), &s, HeroClass::Knight);
+        let map = &g.world.map;
+        let codes = map.surface_codes();
+        let (w, h) = (map.w as u32, map.h as u32);
+        let flow = razdor::rules::flow::flow_field(map);
+        let field: &[(f32, f32)] = if flow.len() == codes.len() { &flow } else { &[] };
+        let reps = 5;
+        let time = |name: &str, f: &mut dyn FnMut()| {
+            let mut best = f64::MAX;
+            for _ in 0..reps {
+                let t = Instant::now();
+                f();
+                best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            eprintln!("{name}: {best:.2} ms (best of {reps})");
+        };
+        let speed = if field.is_empty() { Vec::new() } else { crate::ui::water::river_speed(codes, (w, h), field) };
+        let bank = crate::ui::water::bank_distance(codes, (w, h));
+        let wide = crate::ui::water::wide_water(&bank, (w, h));
+        let safe = road_bake::safe_cells(codes, w, h);
+        let baked = road_bake::bake_for_map(codes, w, h);
+        time("code texels (rgba)", &mut || { let _: Vec<u8> = codes.iter().flat_map(|&c| code_texel(c)).collect(); });
+        time("neighbour_texels", &mut || { let _ = neighbour_texels(codes, w, h); });
+        time("river_speed", &mut || { if !field.is_empty() { let _ = crate::ui::water::river_speed(codes, (w, h), field); } });
+        time("river_speed_from (bank and wide given)", &mut || { if !field.is_empty() { let _ = crate::ui::water::river_speed_from(&bank, &wide, field); } });
+        time("flow_texels", &mut || { let _ = flow_texels(codes, field, &speed); });
+        time("bank_distance", &mut || { let _ = crate::ui::water::bank_distance(codes, (w, h)); });
+        time("wide_water + map edge", &mut || {
+            let wide = crate::ui::water::wide_water(&bank, (w, h));
+            let _: Vec<bool> = wide.iter().enumerate().map(|(i, &wd)| wd && !is_map_edge(i, w, h)).collect();
+        });
+        time("safe_cells", &mut || { let _ = road_bake::safe_cells(codes, w, h); });
+        time("bank_texels", &mut || { let _ = bank_texels(&bank, &wide, &safe); });
+        time("bake_for_map", &mut || { let _ = road_bake::bake_for_map(codes, w, h); });
+        if let Some(b) = &baked {
+            time("paths_texels", &mut || { let _ = paths_texels(&b.dist); });
+        }
+        time("weather::mask_texels", &mut || { let _ = crate::ui::weather::mask_texels(codes, false); });
+        let (biome, lowland) = crate::ui::weather::mask_texels(codes, false);
+        time("weather::mask_boxes", &mut || { let _ = crate::ui::weather::mask_boxes(&biome, &lowland, w as usize); });
+        time("weather::map_seed", &mut || { let _ = crate::ui::weather::map_seed(w, h, codes); });
+        eprintln!("map {w}x{h}, flow field {}", if field.is_empty() { "none" } else { "on" });
     }
 }

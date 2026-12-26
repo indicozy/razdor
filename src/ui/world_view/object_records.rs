@@ -167,20 +167,46 @@ pub(super) fn plain_quad(mesh: &mut Mesh, sh: &Shape, origin: Vec2, zoom: f32, c
 pub(super) fn tree_quad(mesh: &mut Mesh, sh: &Shape, origin: Vec2, zoom: f32, lean: f32, color: Color, fog: Vec2) {
     let src = sh.slot.rect;
     let [u0, v0, u1, v1] = sh.uv;
-    let at = origin + sh.slot.off * zoom;
+    let span = tree_span(sh, origin, zoom);
+    let x = span.xs(lean);
     let size = sh.slot.size * zoom;
-    let share = |y: f32| lean * (1.0 - y / sh.slot.full.y);
-    let (top, bottom) = (share(sh.slot.off.y), share(sh.slot.off.y + sh.slot.size.y));
     // The scale in the vertices' normals (`draw_leaning`, then `draw_mesh_sharp`'s `abs`).
     let scale = vec2(size.x / src.w, size.y / src.h).abs();
     let normal = vec4(scale.x, scale.y, fog.x, fog.y);
     let c: [u8; 4] = color.into();
     let v = |x: f32, y: f32, u: f32, v: f32| Vertex { position: vec3(x, y, 0.0), uv: vec2(u, v), color: c, normal };
     mesh.vertices.clear();
-    mesh.vertices.extend([
-        v(at.x + top, at.y, u0, v0),
-        v(at.x + size.x + top, at.y, u1, v0),
-        v(at.x + size.x + bottom, at.y + size.y, u1, v1),
-        v(at.x + bottom, at.y + size.y, u0, v1),
-    ]);
+    mesh.vertices.extend([v(x[0], span.y[0], u0, v0), v(x[1], span.y[0], u1, v0), v(x[2], span.y[1], u1, v1), v(x[3], span.y[1], u0, v1)]);
+}
+
+/// A swaying tree's quad before its lean (see [`tree_quad`]): the corners' x at the origin, the edges' y, and each
+/// edge's share of the lean. A new sway step moves the top corners by the lean times the top share, the foot not.
+#[derive(Clone, Copy)]
+pub(super) struct TreeSpan {
+    /// The corners' x without the lean: top left, top right, foot right, foot left.
+    x: [f32; 4],
+    /// The top and the foot edge's shares of the lean: `1 - y / full.y` at each edge.
+    share: [f32; 2],
+    /// The top and the foot edge's y.
+    y: [f32; 2],
+}
+
+/// The span of a swaying tree at `origin` (the arithmetic of [`tree_quad`] before the lean).
+pub(super) fn tree_span(sh: &Shape, origin: Vec2, zoom: f32) -> TreeSpan {
+    let at = origin + sh.slot.off * zoom;
+    let size = sh.slot.size * zoom;
+    let share = |y: f32| 1.0 - y / sh.slot.full.y;
+    TreeSpan {
+        x: [at.x, at.x + size.x, at.x + size.x, at.x],
+        share: [share(sh.slot.off.y), share(sh.slot.off.y + sh.slot.size.y)],
+        y: [at.y, at.y + size.y],
+    }
+}
+
+impl TreeSpan {
+    /// The corners' x at `lean`, in the order of the quad's vertices.
+    pub(super) fn xs(&self, lean: f32) -> [f32; 4] {
+        let (top, foot) = (lean * self.share[0], lean * self.share[1]);
+        [self.x[0] + top, self.x[1] + top, self.x[2] + foot, self.x[3] + foot]
+    }
 }

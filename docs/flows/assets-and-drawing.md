@@ -173,9 +173,11 @@ sounds and the exe are not stored compressed and keep using `install::find_path`
   (`chrome::WARM`, `DtArt::warm`) holds its picture from the moment it is queued until its
   texture is made (`preload::hold` before the decodes start, `preload::release` after the
   upload). Every other consumer (`gfx::decode_file` and its owned copies, `chrome::art` and each
-  `Fx`, the sheets, the terrain and figure caches, the map atlas, the building mask, the sharp
+  `Fx`, the sheets, the terrain cache, the map atlas, the building mask, the sharp
   sessions) takes a copy or builds from a picture that is in the store only while its write to
-  the cache is pending, so nothing else needs a hold. The cache entry is marked when the
+  the cache is pending, so nothing else needs a hold. A unit's figure (`DtArt::unit_figure`) reads
+  its one frame alone (`preload::decode_frame`, `picture_cache::read_frame`): the 102-figure sheet
+  is not read whole for it on the phones. The cache entry is marked when the
   background write finishes (`mark_cached`, only if the file exists: a full or failed cache keeps
   the picture). A later need of a dropped picture is a re-read of its `.rzpc` (no decode), logged
   as `slow load: re-read … (dropped from the store)` with `RAZDOR_PROFILE=1`. `forget_ready`
@@ -966,7 +968,7 @@ with `weather::set_pref`; `RAZDOR_WEATHER=1` turns it on for snapshots, `RAZDOR_
 Style only; `src/ui/weather.rs`. Each cell's biome comes from its terrain code (`weights`: snow 14 and 15,
 swamp 8 and 9, lowland 5 to 7, desert 10 and 13, fire lands 3 and 11), written as two mask textures per map
 (`mask_texels`, from the terrain's cached cells: `TerrainLayer::weather_masks`, rebuilt only when the codes
-change). The masks are nearest-filtered and blended by four taps in the shader (`mask4`). Each game day's spell
+change). The masks are linear-filtered; the full shader still blends four taps at texel centres (`mask4`), the snow's quads take one. Each game day's spell
 per biome is `spell`, a hash of the map's seed (`map_seed`), the day and the biome: `Biome::chance` (snow 60 %,
 swamp rain 45 %, lowland rain 20 %, heat 80 %, ash 70 %), heavy on 40 % of those days. No clouds: Razdor's cloud shade
 is the separate «Тени облаков» pass (`cloud_shadow`, below), so the weather never draws it twice. `Schedule::level`
@@ -977,7 +979,7 @@ its ground cell (`Projection::matrix`: a homography, flat from the camera's scal
 `view25::ground_homography`, four corner picks by `TiltCamera::pick`), the
 fog's shown darkness masks the weather to explored ground (`minimap::fog_layer_lit`: the texels below alpha 255 are the
 explored box), and `weather::draw` draws only the window rectangle over the cells that can show (`weather::reach`: the
-explored box, cut to the boxes of the levels on, `Boxes` made with the masks; grown by two cells; `pixel_rect` maps it to the window; nothing is drawn when it is empty). The flakes visit only the 2x2 cells nearest the pixel (exact: a flake reaches at most 1.25 radius × Zoom, Zoom at most 2, and a skipped cell's centres lie at least 0.65 size − wob away; the test `the_nearest_2x2_cells_hold_every_flake_that_can_reach_a_pixel`). The main menu's snow (`draw_menu_snow`, `Pass::menu`, the shader's `Menu`) skips the fog and the mask taps. The pass
+explored box, cut to the boxes of the levels on, `Boxes` made with the masks; grown by two cells; `pixel_rect` maps it to the window; nothing is drawn when it is empty). The flakes visit only the 2x2 cells nearest the pixel (exact: a flake reaches at most 1.25 radius × Zoom, Zoom at most 2, and a skipped cell's centres lie at least 0.65 size − wob away; the test `the_nearest_2x2_cells_hold_every_flake_that_can_reach_a_pixel`). On the flat view with snow alone and at most two depths (a phone), `weather/quads.rs` draws the same flakes as one quad each: a haze pass, then a `StaticGeometry` per depth that drifts by a uniform and is made again when its window runs out; `RAZDOR_SNOW_QUADS=0` takes the full shader. The main menu's snow (`draw_menu_snow`, `Pass::menu`, the shader's `Menu`) skips the fog and the mask taps. The pass
 composes snow, rain, heat haze
 and ash in one fragment pass (the layers at level 0 are skipped; two particle depths on a phone,
 three on the desktop, `display::dp_px`; the flakes and streaks grow with the zoom). The cell coordinate is centred on whole numbers (cells span ±½), so a mask lookup is

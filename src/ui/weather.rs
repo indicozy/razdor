@@ -17,6 +17,8 @@ use razdor::local;
 
 use super::holiday;
 
+mod quads;
+
 /// The setting (`Settings::map_weather`), pushed every frame by `display::follow_settings`.
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -544,6 +546,8 @@ pub struct Pass<'a> {
     pub levels: Levels,
     /// Seconds modulo [`PERIOD`]: every particle loops exactly with it.
     pub phase: f32,
+    /// Seconds, not wrapped: the snow quads' drift.
+    pub time: f64,
     /// The daylight tint (white with the lighting off).
     pub tint: [f32; 3],
     /// Particle depths: 3 on the desktop, 2 on a phone.
@@ -922,6 +926,9 @@ pub fn draw(pass: &Pass) {
     let Some(cells) = reach(&pass.levels, pass.explored, &pass.boxes, map) else { return };
     let cut = pixel_rect(&pass.projection, pass.row_height, cells, pass.draw).map(|r| scissor_of(r, screen_dpi_scale()));
     let fog = pass.fog.cloned().unwrap_or_else(|| NO_FOG.with(|t| t.clone()));
+    if quads::draw(pass, cut) {
+        return;
+    }
     MATERIAL.with(|cell| {
         let mut cell = cell.borrow_mut();
         let Some(m) = cell.get_or_insert_with(load).as_ref() else { return };
@@ -992,6 +999,7 @@ pub fn draw_menu_snow(w: f32, h: f32, cheap: bool, t: f64) {
         projection: Projection::Flat { scale: 1.0, offset: [0.0, 0.0] },
         levels: Levels { snow: if cheap { MENU_SNOW_CHEAP } else { MENU_SNOW_LEVEL }, ..Default::default() },
         phase: (t.rem_euclid(PERIOD as f64)) as f32,
+        time: t,
         tint: [1.0, 1.0, 1.0],
         layers: if cheap { 1.0 } else { MENU_SNOW_LAYERS },
         zoom: 1.0,
