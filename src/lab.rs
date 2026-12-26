@@ -28,6 +28,14 @@ pub struct Flags {
     /// The flat view's trees and rocks are drawn from GPU buffers that are only shifted while the map moves zoomed out.
     /// On by default; off with `RAZDOR_PAN_BUFFER=0` or the lab's `pan-buffer-off` (see `world_view::pan_buffer`).
     pub pan_buffer_off: bool,
+    /// A quad cache hit is appended to the run from its slot (on by default); off with `RAZDOR_QUAD_FAST=0` or the lab's
+    /// `quad-fast-off`, which takes the old hit route (`world_view::flat_fast`) for an A/B in one build.
+    pub quad_fast_off: bool,
+    /// The pan buffer's trees are rebuilt whole at each sway step, not patched (`RAZDOR_PAN_PATCH=0`, `pan-patch-off`).
+    pub pan_patch_off: bool,
+    /// A still camera draws from the pan buffer too, once it is made at the camera (on by default; off with
+    /// `RAZDOR_PAN_STILL=0` or the lab's `pan-still-off`: a still frame is drawn the old way, as before).
+    pub pan_still_off: bool,
     /// The holiday snow's quad route (`ui/weather/quads.rs`). Off with `RAZDOR_SNOW_QUADS=0` or the lab's
     /// `snow-quads-off`: the old shader's route.
     pub snow_quads_off: bool,
@@ -59,6 +67,9 @@ impl Flags {
             static_draw: on_from(std::env::var("RAZDOR_STATIC_DRAW").ok().as_deref()),
             quad_cache_off: std::env::var("RAZDOR_QUAD_CACHE").ok().as_deref().map(str::trim) == Some("0"),
             pan_buffer_off: std::env::var("RAZDOR_PAN_BUFFER").ok().as_deref().map(str::trim) == Some("0"),
+            quad_fast_off: std::env::var("RAZDOR_QUAD_FAST").ok().as_deref().map(str::trim) == Some("0"),
+            pan_patch_off: std::env::var("RAZDOR_PAN_PATCH").ok().as_deref().map(str::trim) == Some("0"),
+            pan_still_off: std::env::var("RAZDOR_PAN_STILL").ok().as_deref().map(str::trim) == Some("0"),
             snow_quads_off: std::env::var("RAZDOR_SNOW_QUADS").ok().as_deref().map(str::trim) == Some("0"),
         }
     }
@@ -87,6 +98,15 @@ impl Flags {
         if self.pan_buffer_off {
             names.push("pan-buffer-off".to_string());
         }
+        if self.quad_fast_off {
+            names.push("quad-fast-off".to_string());
+        }
+        if self.pan_patch_off {
+            names.push("pan-patch-off".to_string());
+        }
+        if self.pan_still_off {
+            names.push("pan-still-off".to_string());
+        }
         if self.snow_quads_off {
             names.push("snow-quads-off".to_string());
         }
@@ -103,6 +123,9 @@ static CLEAR_TARGETS: AtomicBool = AtomicBool::new(false);
 static STATIC_DRAW: AtomicBool = AtomicBool::new(false);
 static QUAD_CACHE_OFF: AtomicBool = AtomicBool::new(false);
 static PAN_BUFFER_OFF: AtomicBool = AtomicBool::new(false);
+static QUAD_FAST_OFF: AtomicBool = AtomicBool::new(false);
+static PAN_PATCH_OFF: AtomicBool = AtomicBool::new(false);
+static PAN_STILL_OFF: AtomicBool = AtomicBool::new(false);
 static SNOW_QUADS_OFF: AtomicBool = AtomicBool::new(false);
 /// The swap interval the switches ask for, and whether it changed since the window last took it ([`take_swap`]).
 static SWAP: AtomicI32 = AtomicI32::new(DEFAULT_SWAP);
@@ -117,6 +140,9 @@ pub fn set(flags: Flags) {
     STATIC_DRAW.store(flags.static_draw, Ordering::Relaxed);
     QUAD_CACHE_OFF.store(flags.quad_cache_off, Ordering::Relaxed);
     PAN_BUFFER_OFF.store(flags.pan_buffer_off, Ordering::Relaxed);
+    QUAD_FAST_OFF.store(flags.quad_fast_off, Ordering::Relaxed);
+    PAN_PATCH_OFF.store(flags.pan_patch_off, Ordering::Relaxed);
+    PAN_STILL_OFF.store(flags.pan_still_off, Ordering::Relaxed);
     SNOW_QUADS_OFF.store(flags.snow_quads_off, Ordering::Relaxed);
     let want = flags.swap_interval.unwrap_or(DEFAULT_SWAP);
     if SWAP.swap(want, Ordering::Relaxed) != want {
@@ -134,6 +160,9 @@ pub fn current() -> Flags {
         static_draw: static_draw(),
         quad_cache_off: quad_cache_off(),
         pan_buffer_off: pan_buffer_off(),
+        quad_fast_off: quad_fast_off(),
+        pan_patch_off: pan_patch_off(),
+        pan_still_off: pan_still_off(),
         snow_quads_off: snow_quads_off(),
     }
 }
@@ -168,6 +197,21 @@ pub fn pan_buffer_off() -> bool {
     PAN_BUFFER_OFF.load(Ordering::Relaxed)
 }
 
+/// The flat view's quad cache hits take the old route (see [`Flags::quad_fast_off`]).
+pub fn quad_fast_off() -> bool {
+    QUAD_FAST_OFF.load(Ordering::Relaxed)
+}
+
+/// The pan buffer's trees are rebuilt, not patched, at a sway step (see [`Flags::pan_patch_off`]).
+pub fn pan_patch_off() -> bool {
+    PAN_PATCH_OFF.load(Ordering::Relaxed)
+}
+
+/// The pan buffer is not used by a still camera (see [`Flags::pan_still_off`]).
+pub fn pan_still_off() -> bool {
+    PAN_STILL_OFF.load(Ordering::Relaxed)
+}
+
 /// The holiday snow's quads are off (see [`Flags::snow_quads_off`]).
 pub fn snow_quads_off() -> bool {
     SNOW_QUADS_OFF.load(Ordering::Relaxed)
@@ -194,8 +238,9 @@ mod tests {
 
     #[test]
     fn the_names_of_the_switches_are_the_trigger_lines() {
-        let all = Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: true, quad_cache_off: true, pan_buffer_off: true, snow_quads_off: true };
-        assert_eq!(all.describe(), "replay-floor,gpu-finish,swap-interval0,clear-targets,static-draw,quad-cache-off,pan-buffer-off,snow-quads-off");
+        let all = Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: true, quad_cache_off: true, pan_buffer_off: true, quad_fast_off: true, pan_patch_off: true, pan_still_off: true, snow_quads_off: true };
+        assert_eq!(all.describe(), "replay-floor,gpu-finish,swap-interval0,clear-targets,static-draw,quad-cache-off,pan-buffer-off,quad-fast-off,pan-patch-off,pan-still-off,snow-quads-off");
+        assert_eq!(Flags { quad_fast_off: true, ..Flags::default() }.describe(), "quad-fast-off");
         assert_eq!(Flags { snow_quads_off: true, ..Flags::default() }.describe(), "snow-quads-off");
         assert_eq!(Flags { quad_cache_off: true, ..Flags::default() }.describe(), "quad-cache-off");
         assert_eq!(Flags { static_draw: true, ..Flags::default() }.describe(), "static-draw");

@@ -53,8 +53,8 @@ pub struct Trigger {
     pub map: Option<String>,
     /// The run profiles itself (a `profile` or `debug` line).
     pub profile: bool,
-    /// The lab's switches the run has (the lines `replay-floor`, `gpu-finish`, `clear-targets`, `static-draw`, `quad-cache-off`, `pan-buffer-off`,
-    /// `snow-quads-off`, `swap-interval 0|1`).
+    /// The lab's switches the run has (the lines `replay-floor`, `gpu-finish`, `clear-targets`, `static-draw`, `quad-cache-off`,
+    /// `pan-buffer-off`, `quad-fast-off`, `pan-patch-off`, `pan-still-off`, `snow-quads-off`, `swap-interval 0|1`).
     pub lab: Flags,
     /// The run adds the lab's pan cells (a `pan` line: `bench::pan_cells`, after the choice's cells).
     pub pan: bool,
@@ -98,6 +98,9 @@ pub fn parse(text: &str) -> Result<Trigger, String> {
             "static-draw" => lab.static_draw = true,
             "quad-cache-off" => lab.quad_cache_off = true,
             "pan-buffer-off" => lab.pan_buffer_off = true,
+            "quad-fast-off" => lab.quad_fast_off = true,
+            "pan-patch-off" => lab.pan_patch_off = true,
+            "pan-still-off" => lab.pan_still_off = true,
             "snow-quads-off" => lab.snow_quads_off = true,
             _ => {
                 if let Some(value) = line.strip_prefix("swap-interval ") {
@@ -275,13 +278,19 @@ mod tests {
     #[test]
     fn the_lab_lines_set_the_run_switches() {
         let t = parse("all\nreplay-floor\ngpu-finish\nclear-targets\nswap-interval 0\n").unwrap();
-        assert_eq!(t.lab, Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: false, quad_cache_off: false, pan_buffer_off: false, snow_quads_off: false });
+        assert_eq!(t.lab, Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: false, quad_cache_off: false, pan_buffer_off: false, quad_fast_off: false, pan_patch_off: false, pan_still_off: false, snow_quads_off: false });
         assert_eq!(parse("mine\nswap-interval 1").unwrap().lab.swap_interval, Some(1));
         assert!(parse("all\nstatic-draw\n").unwrap().lab.static_draw, "the static-draw line is the switch");
         assert!(parse("all\nquad-cache-off\n").unwrap().lab.quad_cache_off, "the quad-cache-off line is the switch");
         assert!(!parse("all\nstatic-draw\n").unwrap().lab.quad_cache_off, "no quad-cache line: the cache stays on");
         assert!(parse("all\npan-buffer-off\n").unwrap().lab.pan_buffer_off, "the pan-buffer-off line is the switch");
         assert!(!parse("all\nquad-cache-off\n").unwrap().lab.pan_buffer_off, "no pan-buffer line: the pan buffer stays on");
+        assert!(parse("all\nquad-fast-off\n").unwrap().lab.quad_fast_off, "the quad-fast-off line is the switch");
+        assert!(!parse("all\nquad-cache-off\n").unwrap().lab.quad_fast_off, "no quad-fast line: the new hit route stays on");
+        assert!(parse("all\npan-patch-off\n").unwrap().lab.pan_patch_off, "the pan-patch-off line is the switch");
+        assert!(!parse("all\n").unwrap().lab.pan_patch_off, "no line: the patch stays on");
+        assert!(parse("all\npan-still-off\n").unwrap().lab.pan_still_off, "the pan-still-off line is the switch");
+        assert!(!parse("all\n").unwrap().lab.pan_still_off, "no line: the still camera uses the buffer");
         assert!(parse("all\nsnow-quads-off\n").unwrap().lab.snow_quads_off, "the snow-quads-off line is the switch");
         assert!(!parse("all\npan-buffer-off\n").unwrap().lab.snow_quads_off, "no snow line: the snow quads stay on");
         assert_eq!(parse("all\nmap=X").unwrap().lab, Flags::default(), "no line: no switch");

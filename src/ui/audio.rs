@@ -1254,12 +1254,16 @@ impl Backend {
         let mut sfx = HashMap::new();
         for (key, file) in &table.effects {
             match sound::read_sound(dir, file, raw_rate) {
-                Ok(pcm) => match load_now(&pcm.resampled(OUTPUT_RATE).to_wav()) {
-                    Some(s) => {
-                        sfx.insert(key.to_ascii_lowercase(), s);
+                Ok(pcm) => {
+                    let at_rate = pcm.resampled(OUTPUT_RATE);
+                    drop(pcm);
+                    match load_now(&at_rate.to_wav()) {
+                        Some(s) => {
+                            sfx.insert(key.to_ascii_lowercase(), s);
+                        }
+                        None => razdor::diag!("{file}: cannot be played"),
                     }
-                    None => razdor::diag!("{file}: cannot be played"),
-                },
+                }
                 Err(e) => razdor::diag!("{key}={file}: {e}"),
             }
         }
@@ -1305,7 +1309,11 @@ impl Backend {
     fn holiday_bell(&mut self) -> Option<&Sound> {
         if self.bell.is_none() && !self.bell_failed {
             let path = holiday_hover_file()?;
-            let loaded = read_ogg_pcm(&path).map_err(|e| e.to_string()).and_then(|pcm| load_now(&pcm.resampled(OUTPUT_RATE).to_wav()).ok_or_else(|| "cannot be played".to_string()));
+            let loaded = read_ogg_pcm(&path).map_err(|e| e.to_string()).and_then(|pcm| {
+                let at_rate = pcm.resampled(OUTPUT_RATE);
+                drop(pcm);
+                load_now(&at_rate.to_wav()).ok_or_else(|| "cannot be played".to_string())
+            });
             match loaded {
                 Ok(sound) => self.bell = Some(sound),
                 Err(e) => {
@@ -1492,7 +1500,12 @@ fn read_track_pcm(dir: &Path, file: &str, raw_rate: u32, holiday: Option<&Path>)
 /// `apply` logs it, with whether a retry may help.
 fn wav_of(read: Result<Pcm, DtError>) -> Result<(Vec<u8>, f64), (String, bool)> {
     match read {
-        Ok(pcm) => Ok((pcm.resampled(OUTPUT_RATE).to_wav(), pcm.duration())),
+        Ok(pcm) => {
+            let secs = pcm.duration();
+            let at_rate = pcm.resampled(OUTPUT_RATE);
+            drop(pcm);
+            Ok((at_rate.to_wav(), secs))
+        }
         Err(e) => Err((e.to_string(), transient(&e))),
     }
 }
@@ -2438,5 +2451,45 @@ mod package_music_tests {
         assert!(decode_package(b"not an ogg file").is_err(), "garbage is refused");
         assert!(decode_package(&[]).is_err(), "an empty file is refused");
         assert!(razdor::dt::sound::parse_ogg(b"RIFF....WAVE").is_err(), "a WAV is not an Ogg Vorbis");
+    }
+}
+
+#[cfg(test)]
+mod real_install_bytes {
+    use super::*;
+
+    /// The bytes of the install's effects and music tracks, as stereo f32 (`frames() * 8`, what the
+    /// mixer kept before) and as kept now (`bytes()`). Skipped without `RAZDOR_DT_DIR`; run alone.
+    #[test]
+    #[ignore = "reads the real install; run alone with --ignored --nocapture"]
+    fn sizes_of_the_install_sounds() {
+        let Ok(dir) = std::env::var("RAZDOR_DT_DIR") else { return };
+        let dir = PathBuf::from(dir);
+        let table = sound::read_table(&dir).unwrap();
+        let raw_rate = sound::raw_rate_from_env();
+
+        let (mut fx_f32, mut fx_kept, mut fx_n) = (0usize, 0usize, 0usize);
+        for (_, file) in &table.effects {
+            if let Some((f32_bytes, kept)) = measure(&dir, file, raw_rate) {
+                fx_f32 += f32_bytes;
+                fx_kept += kept;
+                fx_n += 1;
+            }
+        }
+        eprintln!("effects: {fx_n} of {} read, stereo f32 {fx_f32} bytes, kept {fx_kept} bytes", table.effects.len());
+
+        for (key, file) in &table.backgrounds {
+            match measure(&dir, file, raw_rate) {
+                Some((f32_bytes, kept)) => eprintln!("music {key} ({file}): stereo f32 {f32_bytes} bytes, kept {kept} bytes"),
+                None => eprintln!("music {key} ({file}): not decoded"),
+            }
+        }
+    }
+
+    /// Reads, resamples and decodes one sound as the game does; its (stereo f32, kept) bytes.
+    fn measure(dir: &Path, file: &str, raw_rate: u32) -> Option<(usize, usize)> {
+        let (wav, _) = wav_of(sound::read_sound(dir, file, raw_rate)).ok()?;
+        let d = output::decode(&wav)?;
+        Some((d.frames() * 8, d.bytes()))
     }
 }

@@ -173,9 +173,11 @@ sounds and the exe are not stored compressed and keep using `install::find_path`
   (`chrome::WARM`, `DtArt::warm`) holds its picture from the moment it is queued until its
   texture is made (`preload::hold` before the decodes start, `preload::release` after the
   upload). Every other consumer (`gfx::decode_file` and its owned copies, `chrome::art` and each
-  `Fx`, the sheets, the terrain and figure caches, the map atlas, the building mask, the sharp
+  `Fx`, the sheets, the terrain cache, the map atlas, the building mask, the sharp
   sessions) takes a copy or builds from a picture that is in the store only while its write to
-  the cache is pending, so nothing else needs a hold. The cache entry is marked when the
+  the cache is pending, so nothing else needs a hold. A unit's figure (`DtArt::unit_figure`) reads
+  its one frame alone (`preload::decode_frame`, `picture_cache::read_frame`): the 102-figure sheet
+  is not read whole for it on the phones. The cache entry is marked when the
   background write finishes (`mark_cached`, only if the file exists: a full or failed cache keeps
   the picture). A later need of a dropped picture is a re-read of its `.rzpc` (no decode), logged
   as `slow load: re-read … (dropped from the store)` with `RAZDOR_PROFILE=1`. `forget_ready`
