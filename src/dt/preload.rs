@@ -72,7 +72,7 @@ struct Store {
 /// Whether pictures leave the store once their cache entry exists: on the phones, or with
 /// `RAZDOR_DROP_PICTURES=1`, the switch that runs the phone path on the desktop (for tests and
 /// measurements).
-fn drops_by_default() -> bool {
+pub fn drops_by_default() -> bool {
     platform::MOBILE || std::env::var_os("RAZDOR_DROP_PICTURES").is_some_and(|v| v.to_str() == Some("1"))
 }
 

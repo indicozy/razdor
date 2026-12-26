@@ -97,7 +97,9 @@ pub fn set_install(dir: PathBuf) {
     // a few per frame ([`warm`]) so that their first use finds the texture made.
     let paths: Vec<PathBuf> = ahead.iter().map(|(p, _)| p.clone()).collect();
     let mut warm: Vec<(PathBuf, String)> = ahead.into_iter().filter(|(_, n)| n.ends_with(".lit")).map(|(p, n)| (p, n.to_string())).collect();
-    warm.extend(other_lit_windows(&dir));
+    if warms_other_lit_windows(preload::drops_by_default()) {
+        warm.extend(other_lit_windows(&dir));
+    }
     // Each queued upload holds its picture until the texture is made ([`warm`]). Held before the
     // decodes start, so that none of them can leave the store first.
     let held: Vec<PathBuf> = warm.iter().map(|(p, _)| p.clone()).collect();
@@ -238,6 +240,13 @@ const WINDOWS_AHEAD: &[&str] = &[
     "Windows/TBd5_RUS.lit",
     "Windows/TBd6_RUS.lit",
 ];
+
+/// Whether [`set_install`] queues the install's other window pictures for [`warm`]. Not where
+/// pictures leave the store once cached (the phones, [`preload::drops_by_default`]): there
+/// [`art`] makes each one at its first use, so a picture nobody opens is never uploaded.
+fn warms_other_lit_windows(drop_pictures: bool) -> bool {
+    !drop_pictures
+}
 
 /// The install's other window pictures (`Graphics/Windows/*.lit`, not in [`WINDOWS_AHEAD`]): the
 /// building windows and the other screens draw some of them, so [`warm`] makes them too, after
@@ -3464,6 +3473,14 @@ pub fn effect(rel: &str, c: Vec2, size: f32, t: f32, color: Color) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The other window pictures are queued on the desktop and left to [`art`] on the phones
+    /// (and with `RAZDOR_DROP_PICTURES=1`), the same switch as the store's.
+    #[test]
+    fn other_lit_windows_are_queued_only_where_pictures_stay() {
+        assert!(warms_other_lit_windows(false));
+        assert!(!warms_other_lit_windows(true));
+    }
 
     /// The battle effect's recolour is the per-pixel loop it was before the split, and its first
     /// pixel is the value `BattleEffect::pixel` gives (5-bit alpha 1 becomes 8).

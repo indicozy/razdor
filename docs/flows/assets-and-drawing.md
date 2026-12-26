@@ -132,7 +132,7 @@ sounds and the exe are not stored compressed and keep using `install::find_path`
 - **Textures are made on the main thread** (macroquad/OpenGL): `chrome::warm(4.0)` runs each
   frame and uploads the lit pictures of `WINDOWS_AHEAD` (`WARM`), then the install's other
   `Graphics/Windows/*.lit` (`other_lit_windows`), that the store has ready, through
-  `chrome::art(rel, Fx::Plain)`; `DtArt::warm` then uploads the terrain textures and the unit
+  `chrome::art(rel, Fx::Plain)`; on the phones those are not queued at all, `chrome::art` makes each at its first use; `DtArt::warm` then uploads the terrain textures and the unit
   portrait and item icon textures queued by `preload_all`, both within one 4 ms budget per frame
   (`preload::upload_within_budget`; one upload per frame at least). Both calls share one
   `preload::WarmPacer` (the app's `warm_pacer`): an upload that ends over the budget leaves debt, and
