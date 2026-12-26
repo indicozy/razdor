@@ -40,6 +40,8 @@ without an Android or iOS file gets no offer on that system.
    this suite includes the io budget test (`tests/io_budget.rs`: no disk file touched more than once a second in a scene; needs `Xvfb` and `cc`);
    the lib failing stops cargo before the bins, so run `--bins` too if it does). Report any
    failure; a failure that also fails on the previous release's commit is pre-existing, say so.
+   Also run the release job's own test step, without the install: `cargo test --no-default-features` (no sound). CI and
+   the run above build with sound, so a test that needs it breaks only after the tag (1.7.7, 2026-12-26).
    Then the community map smoke test (`community_maps_smoke`, with `RAZDOR_COMMUNITY_DIR` from
    `CLAUDE.local.md`; the command is in `docs/flows/`): every map of every install must pass.
    Wiki: every `changelog/unreleased.md` line a player could look up has its wiki page (ru and

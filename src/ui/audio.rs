@@ -2454,7 +2454,7 @@ mod package_music_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "audio", not(target_arch = "wasm32")))]
 mod real_install_bytes {
     use super::*;
 
