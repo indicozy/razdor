@@ -10,7 +10,8 @@
 //! The key is the static draws' key without the camera's place and the drawn rectangle. A new key takes the old way for
 //! its first frames, moving or still, and the buffer is built at the end of the [`SETTLE_FRAMES`]th (a walk changes the
 //! fog at every step, so a key that changes often never builds). A still camera draws from the buffer once it is made
-//! at its place (the shift is then 0): a still frame at another place takes the old way and builds it there, once. A new sway step (the trees' lean) moves the buffer's
+//! at its place (the shift is then 0): a still frame at another place takes the old way until the camera has rested
+//! [`REST_FRAMES`] still frames in a row, then builds it there. A new sway step (the trees' lean) moves the buffer's
 //! trees in place inside the frame (`RAZDOR_PAN_PATCH=0`: the whole buffer is built again): the top corners' x, and
 //! the geometry of the chunks that hold a tree. The buffer keeps its anchor, so the shift stays.
 //! Not used: on a frame whose scale changed or on the first frame, close up ([`MAX_SCALE`]), in the 2.5D view, with the
@@ -36,6 +37,9 @@ const MAX_SCALE: f32 = 12.0;
 /// at every step of a walking hero (0.15 s a step by default, 0.4 s at the slowest): a buffer built per step is wasted,
 /// so a walk is drawn the old way until the fog stays.
 const SETTLE_FRAMES: u32 = 30;
+/// The still frames in a row before a buffer anchored elsewhere is rebuilt at the resting place. A slow drag often rests
+/// the finger for a frame or two between moves: a rebuild at each rest would redo the whole buffer again and again.
+const REST_FRAMES: u32 = 8;
 /// The quads of one geometry: four vertices each, and the indices are u16.
 const CHUNK_QUADS: usize = 16_384;
 /// The column every row's keys start from ([`cell_pass_key`] takes columns from -64 on).
@@ -89,6 +93,8 @@ struct Store {
     waiting: Option<(Stable, u32)>,
     /// The last frame's camera: the screen place of the world's origin, and the scale.
     last: Option<(Vec2, f32)>,
+    /// The still frames in a row up to the last frame (see [`count_rest`]).
+    rest: u32,
     /// Geometry no draw uses any more, with the submission count at its retirement (as `static_draw`'s).
     retired: Vec<(u64, StaticGeometry)>,
     stats: Stats,
@@ -132,16 +138,25 @@ pub fn motion_of(last: Option<(Vec2, f32)>, scale: f32, here: Vec2, still_on: bo
     }
 }
 
+/// Counts the still frames in a row: a still frame adds one, any other motion starts the count again (also when the
+/// frame is not in play). Returns whether this frame is at least the [`REST_FRAMES`]th still one in a row.
+fn count_rest(rest: &mut u32, motion: Motion) -> bool {
+    *rest = if motion == Motion::Still { rest.saturating_add(1) } else { 0 };
+    *rest >= REST_FRAMES
+}
+
 /// The frame's way. `eligible`: the switch and the view allow the buffer; `zoomed`: the scale is under [`MAX_SCALE`];
-/// `held`: the buffer for this frame's key; `refused`: this key cannot be buffered. `settled` counts the frame for the
-/// key and tells whether it has held [`SETTLE_FRAMES`]: it is asked only for a frame that would build.
-pub fn decide(eligible: bool, zoomed: bool, motion: Motion, held: Held, refused: bool, settled: impl FnOnce() -> bool) -> Way {
+/// `held`: the buffer for this frame's key; `refused`: this key cannot be buffered; `rested`: this frame is at least the
+/// [`REST_FRAMES`]th still one in a row. `settled` counts the frame for the key and tells whether it has held
+/// [`SETTLE_FRAMES`]: it is asked only for a frame that would build a buffer for a new key.
+pub fn decide(eligible: bool, zoomed: bool, motion: Motion, held: Held, refused: bool, rested: bool, settled: impl FnOnce() -> bool) -> Way {
     if !(eligible && zoomed && motion != Motion::Other) {
         return Way::Normal;
     }
     match (held, motion) {
         (Held::Here, _) | (Held::Elsewhere, Motion::Moved) => Way::Pan,
-        (Held::Elsewhere, _) => Way::Build,
+        (Held::Elsewhere, _) if rested => Way::Build,
+        (Held::Elsewhere, _) => Way::Normal,
         (Held::Nothing, _) if refused => Way::Normal,
         (Held::Nothing, _) if settled() => Way::Build,
         (Held::Nothing, _) => Way::Normal,
@@ -189,6 +204,7 @@ pub fn begin(eligible: bool, cam: &Camera, rows: Range<i32>, stable: impl FnOnce
         let last = s.last.replace((here, cam.scale));
         let zoomed = cam.scale < MAX_SCALE;
         let motion = motion_of(last, cam.scale, here, !razdor::lab::pan_still_off());
+        let rested = count_rest(&mut s.rest, motion);
         if !(eligible && zoomed && motion != Motion::Other) {
             s.stats.normal += 1;
             return (Frame::Normal, done);
@@ -199,7 +215,7 @@ pub fn begin(eligible: bool, cam: &Camera, rows: Range<i32>, stable: impl FnOnce
             _ => Held::Nothing,
         };
         let refused = s.refused.as_ref() == Some(&key);
-        let way = decide(eligible, zoomed, motion, held, refused, || settle(&mut s.waiting, key.clone()).is_some());
+        let way = decide(eligible, zoomed, motion, held, refused, rested, || settle(&mut s.waiting, key.clone()).is_some());
         let frame = match (way, &s.buffer) {
             (Way::Pan, Some(b)) => Frame::Pan(Drawer::new(&b.keys, rows, here - b.anchor)),
             (Way::Build, _) => Frame::Build(key),
@@ -571,30 +587,32 @@ mod tests {
         use Motion::*;
         use Way::*;
         let rows = [
-            (false, true, Moved, Nothing, false, true, Normal, false),
-            (true, false, Moved, Nothing, false, true, Normal, false),
-            (true, true, Other, Nothing, false, true, Normal, false),
-            (true, true, Other, Here, false, true, Normal, false),
-            (true, false, Still, Elsewhere, false, true, Normal, false),
-            (false, true, Still, Elsewhere, false, true, Normal, false),
-            (true, true, Moved, Here, false, false, Pan, false),
-            (true, true, Still, Here, false, false, Pan, false),
-            (true, true, Moved, Elsewhere, false, false, Pan, false),
-            (true, true, Still, Elsewhere, false, false, Build, false),
-            (true, true, Moved, Nothing, true, true, Normal, false),
-            (true, true, Still, Nothing, true, true, Normal, false),
-            (true, true, Moved, Nothing, false, true, Build, true),
-            (true, true, Still, Nothing, false, true, Build, true),
-            (true, true, Moved, Nothing, false, false, Normal, true),
-            (true, true, Still, Nothing, false, false, Normal, true),
+            (false, true, Moved, Nothing, false, true, false, Normal, false),
+            (true, false, Moved, Nothing, false, true, false, Normal, false),
+            (true, true, Other, Nothing, false, true, false, Normal, false),
+            (true, true, Other, Here, false, true, false, Normal, false),
+            (true, false, Still, Elsewhere, false, true, true, Normal, false),
+            (false, true, Still, Elsewhere, false, true, true, Normal, false),
+            (true, true, Moved, Here, false, false, false, Pan, false),
+            (true, true, Still, Here, false, false, false, Pan, false),
+            (true, true, Moved, Elsewhere, false, false, false, Pan, false),
+            (true, true, Still, Elsewhere, false, false, true, Build, false),
+            (true, true, Still, Elsewhere, false, false, false, Normal, false),
+            (true, true, Still, Elsewhere, false, true, false, Normal, false),
+            (true, true, Moved, Nothing, true, true, false, Normal, false),
+            (true, true, Still, Nothing, true, true, true, Normal, false),
+            (true, true, Moved, Nothing, false, true, false, Build, true),
+            (true, true, Still, Nothing, false, true, false, Build, true),
+            (true, true, Moved, Nothing, false, false, false, Normal, true),
+            (true, true, Still, Nothing, false, false, false, Normal, true),
         ];
-        for (eligible, zoomed, motion, held, refused, settled, want, asked) in rows {
+        for (eligible, zoomed, motion, held, refused, settled, rested, want, asked) in rows {
             let mut calls = 0;
-            let got = decide(eligible, zoomed, motion, held, refused, || {
+            let got = decide(eligible, zoomed, motion, held, refused, rested, || {
                 calls += 1;
                 settled
             });
-            let row = format!("{eligible} {zoomed} {motion:?} {held:?} refused {refused} settled {settled}");
+            let row = format!("{eligible} {zoomed} {motion:?} {held:?} refused {refused} settled {settled} rested {rested}");
             assert_eq!(got, want, "{row}");
             assert_eq!(calls == 1, asked, "settle asked: {row}");
         }
@@ -604,9 +622,11 @@ mod tests {
                 for motion in [Other, Moved, Still] {
                     for held in [Nothing, Here, Elsewhere] {
                         for refused in [false, true] {
-                            let way = decide(eligible, zoomed, motion, held, refused, || true);
-                            assert!(way != Pan || held != Nothing, "Pan without a buffer");
-                            assert!(way != Build || held != Here, "Build over a buffer at this place");
+                            for rested in [false, true] {
+                                let way = decide(eligible, zoomed, motion, held, refused, rested, || true);
+                                assert!(way != Pan || held != Nothing, "Pan without a buffer");
+                                assert!(way != Build || held != Here, "Build over a buffer at this place");
+                            }
                         }
                     }
                 }
@@ -629,16 +649,22 @@ mod tests {
     /// The frames of a run as `begin` would decide them, at one scale: each frame's place and key. The buffer is
     /// (key, anchor) once built; a Build anchors it at the frame's place, as the pass's build does.
     fn run(frames: &[(Vec2, u32)]) -> Vec<Way> {
-        let (mut last, mut waiting, mut buffer) = (None, None, None::<(u32, Vec2)>);
+        run_from(None, frames)
+    }
+
+    /// As [`run`], from a buffer that is already made (its key and anchor).
+    fn run_from(mut buffer: Option<(u32, Vec2)>, frames: &[(Vec2, u32)]) -> Vec<Way> {
+        let (mut last, mut waiting, mut rest) = (None, None, 0);
         let mut ways = Vec::new();
         for &(here, key) in frames {
             let motion = motion_of(last, 8.0, here, true);
             last = Some((here, 8.0));
+            let rested = count_rest(&mut rest, motion);
             let held = match buffer {
                 Some((k, at)) if k == key => if at == here { Held::Here } else { Held::Elsewhere },
                 _ => Held::Nothing,
             };
-            let way = decide(true, true, motion, held, false, || settle(&mut waiting, key).is_some());
+            let way = decide(true, true, motion, held, false, rested, || settle(&mut waiting, key).is_some());
             if way == Way::Build {
                 buffer = Some((key, here));
             }
@@ -660,6 +686,56 @@ mod tests {
         assert_eq!(ways[SETTLE_FRAMES as usize], Way::Build, "on the settle frame");
         assert!(ways[..SETTLE_FRAMES as usize].iter().all(|w| *w == Way::Normal), "the old way until then");
         assert!(ways[SETTLE_FRAMES as usize + 1..].iter().all(|w| *w == Way::Pan), "then a pan on every frame");
+    }
+
+    /// Pan, stop, stay on a buffer made earlier at the origin: the stop is the old way for 7 still frames, the 8th
+    /// builds at the stop, and the stay and the next pan draw from the buffer.
+    #[test]
+    fn pan_stop_stay_on_an_old_buffer_builds_on_the_8th_still_frame() {
+        let stop = vec2(95.0, 0.0);
+        let mut frames: Vec<(Vec2, u32)> = (0..20).map(|i| (vec2(i as f32 * 5.0, 0.0), 1)).collect();
+        frames.extend((0..40).map(|_| (stop, 1)));
+        frames.extend((1..=10).map(|i| (stop + vec2(i as f32 * 5.0, 0.0), 1)));
+        let ways = run_from(Some((1, vec2(0.0, 0.0))), &frames);
+        assert_eq!(ways[0], Way::Normal, "the first frame has no last place");
+        assert!(ways[1..20].iter().all(|w| *w == Way::Pan), "the pan draws from the old buffer");
+        assert!(ways[20..27].iter().all(|w| *w == Way::Normal), "the first 7 still frames are the old way");
+        assert_eq!(ways[27], Way::Build, "the 8th still frame builds");
+        assert_eq!(ways.iter().filter(|w| **w == Way::Build).count(), 1, "exactly one build");
+        assert!(ways[28..].iter().all(|w| *w == Way::Pan), "then a pan on every frame");
+    }
+
+    /// A slow drag over a buffer made earlier: a move, then the finger rests 1 to 3 frames, 200 times. No rest is long
+    /// enough to rebuild, and every moving frame pans.
+    #[test]
+    fn a_slow_drag_with_short_rests_never_builds() {
+        let mut frames: Vec<(Vec2, u32)> = Vec::new();
+        let mut x = 0.0;
+        for n in 0..200 {
+            x += 2.0;
+            frames.push((vec2(x, 0.0), 1));
+            frames.extend((0..1 + n % 3).map(|_| (vec2(x, 0.0), 1)));
+        }
+        let ways = run_from(Some((1, vec2(0.0, 0.0))), &frames);
+        assert!(ways.iter().all(|w| *w != Way::Build), "a rest of 1 to 3 frames never builds");
+        for i in 1..frames.len() {
+            if frames[i].0 != frames[i - 1].0 {
+                assert_eq!(ways[i], Way::Pan, "a moving frame at {i} pans");
+            }
+        }
+    }
+
+    #[test]
+    fn the_rest_counts_still_frames_in_a_row() {
+        let mut rest = 0;
+        for _ in 0..REST_FRAMES - 1 {
+            assert!(!count_rest(&mut rest, Motion::Still));
+        }
+        assert!(count_rest(&mut rest, Motion::Still), "the 8th still frame is rested");
+        assert!(count_rest(&mut rest, Motion::Still), "and the ones after it");
+        assert!(!count_rest(&mut rest, Motion::Moved), "a move starts the count again");
+        assert!(!count_rest(&mut rest, Motion::Still), "one still frame after a move");
+        assert!(!count_rest(&mut rest, Motion::Other), "another scale starts it again");
     }
 
     /// A walk: the key changes every 10 frames and the camera moves each frame; nothing is ever built.
