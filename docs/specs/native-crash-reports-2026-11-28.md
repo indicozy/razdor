@@ -112,6 +112,47 @@ job runs; the Unix report text does not change in that case.
 A report with every field filled, 48 frames, 48 scan entries, the longest screen name and hook
 message, and all jobs running is tested to fit the 8192-byte buffer (`a_worst_case_report_fits_the_buffer`).
 
+## Part A4: the lifecycle line, the library labels and the three writes
+
+`lifecycle:` is written after `jobs:` (the line is left out when no job runs) and before `frames:`,
+only when there is an event to show. It lists the last events, newest first, up to 8:
+
+```
+lifecycle: frame end 3 ms, surface changed 120 ms, resume 5210 ms, pause 9800 ms
+```
+
+- The events are `pause`, `resume`, `surface created`, `surface changed` and `surface destroyed`.
+  Android notes them through `MainActivity.razdorLifecycle` (`src/ui/android.rs`): `onPause` (first
+  statement), `onResume`, and a `SurfaceHolder.Callback` registered in `onCreate` on every API level.
+  Each is kept in a ring of 8 slots with its monotonic time (`note_lifecycle`).
+- `frame end` is the end of the last frame the main loop finished (`note_frame`, before its wait for
+  the next frame). It shows whether the loop was still running at the crash.
+- Each age is measured from the moment the handler entered: `N ms` means N ms before the crash.
+  `after` means the event's time is later than the handler's entry (a race with the crash: the
+  event came in while the handler ran). A missing line means no event was kept (an old build, or
+  no Android event yet). Ages are not wall-clock times; compare them with each other only.
+- The Java side calls the native method through a helper that catches `UnsatisfiedLinkError`: a
+  build without the export still runs, and the line is then missing.
+
+Library labels: a frame outside Razdor's range prints `libX.so+0x<offset>` when the library-name
+pass found the object that holds it (`dl_iterate_phdr`, Linux and Android), with the file name after
+the last `/`, printable ASCII only and cut to 40 bytes. Otherwise it stays `?+0x<absolute address>`.
+The offset is the address minus the object's load base (`dl_phdr_info.dlpi_addr`), so it matches the
+symbol addresses of that library file (`llvm-addr2line` or `addr2line` with the kept symbols).
+
+The report is written three times, in this order:
+
+1. no frames, no library names, before anything enters the dynamic linker (a crash in the unwinder
+   still leaves this report);
+2. the frames, no library names (the unwinder has used the linker by now);
+3. the frames with the library labels (the name pass ran; a fault in it leaves writes 1 and 2).
+
+Each write replaces the pending file (`O_TRUNC`), so the file holds the last write that finished. The
+third write is the complete report; a file with no library labels is the second, and one without
+frames is the first. Reading the ages: each age is the time before the crash, so the smallest ages
+are the latest events. A `frame end` age that is much larger than the `resume` age means the frame
+loop had not finished a frame since the resume.
+
 ## Part B: Android exit reasons
 
 New `src/telemetry/android_exit.rs` (`#[cfg(target_os = "android")]`), called in

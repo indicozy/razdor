@@ -647,6 +647,26 @@ pub extern "C" fn Java_io_github_indicozy_razdor_MainActivity_razdorOnPause(_env
     let _ = done_rx.recv_timeout(std::time::Duration::from_secs(2));
 }
 
+/// `MainActivity.razdorLifecycle` (the native method of `android/MainActivityInject.java`, called
+/// from `onPause`, `onResume` and the surface callback). Notes the event for the crash report's
+/// lifecycle line (`telemetry::native::note_lifecycle`). The codes are `Life::from_code`'s: an
+/// unknown code is ignored. Never panics and never blocks.
+#[no_mangle]
+pub extern "C" fn Java_io_github_indicozy_razdor_MainActivity_razdorLifecycle(_env: *mut sys::JNIEnv, _class: sys::jclass, kind: sys::jint) {
+    use razdor::telemetry::native::{note_lifecycle, Life};
+    let Some(life) = Life::from_code(kind) else {
+        return;
+    };
+    note_lifecycle(life);
+    match life {
+        Life::Pause => razdor::diag!("lifecycle: pause"),
+        Life::Resume => razdor::diag!("lifecycle: resume"),
+        Life::SurfaceCreated => razdor::diag!("lifecycle: surface created"),
+        Life::SurfaceChanged => razdor::diag!("lifecycle: surface changed"),
+        Life::SurfaceDestroyed => razdor::diag!("lifecycle: surface destroyed"),
+    }
+}
+
 /// Keeps the screen awake (`FLAG_KEEP_SCREEN_ON` on the activity's window, set and cleared on its UI thread by
 /// `razdorKeepAwake`): the performance test holds it for its run, so the screen does not dim mid-measure.
 pub fn keep_awake(on: bool) {
