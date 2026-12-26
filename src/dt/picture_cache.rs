@@ -343,6 +343,33 @@ mod tests {
         assert_eq!(encode(key, &back), bytes);
     }
 
+    /// One frame alone is the frame `decode` gives at its index, a 0x0 one included.
+    #[test]
+    fn a_frame_alone_is_the_decoded_frame() {
+        let frames = vec![picture(3, 2, 1), picture(0, 0, 2), picture(5, 4, 3)];
+        let bytes = encode(9, &frames);
+        let all = decode(9, &bytes).expect("decodes");
+        for (i, f) in all.iter().enumerate() {
+            assert!(frame(9, &bytes, i).as_ref() == Some(f), "frame {i} differs");
+        }
+        assert!(frame(9, &bytes, 1).is_some_and(|f| f.width == 0 && f.height == 0));
+    }
+
+    /// A truncated entry, one flipped byte, a stale key and an index past the end give no frame.
+    #[test]
+    fn a_frame_alone_is_rejected_like_the_whole_entry() {
+        let frames = vec![picture(3, 2, 1), picture(4, 4, 2)];
+        let bytes = encode(9, &frames);
+        assert!(frame(9, &bytes, 0).is_some());
+        assert!(frame(9, &bytes[..bytes.len() - 1], 0).is_none(), "truncated");
+        let mut flipped = bytes.clone();
+        let mid = flipped.len() / 2;
+        flipped[mid] ^= 0x01;
+        assert!(frame(9, &flipped, 1).is_none(), "one flipped byte");
+        assert!(frame(8, &bytes, 0).is_none(), "wrong key");
+        assert!(frame(9, &bytes, 2).is_none(), "index past the end");
+    }
+
     #[test]
     fn a_stale_key_misses() {
         let frames = vec![picture(4, 4, 9)];
