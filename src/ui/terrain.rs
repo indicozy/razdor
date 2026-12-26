@@ -2451,3 +2451,63 @@ mod holiday_tests {
         }
     }
 }
+
+/// CPU time of each pure part of [`TerrainLayer::cells`] on the real map «Другой берег» (run with `RAZDOR_DT_DIR` set,
+/// `--ignored --nocapture`). The texture uploads need a GL context and are not timed.
+#[cfg(test)]
+mod cells_timing {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "timing only: RAZDOR_DT_DIR, cargo test --profile fasttest --lib ui::terrain::cells_timing -- --ignored --nocapture"]
+    fn cells_cpu_parts_timing_other_shore() {
+        use razdor::rules::content::{Content, HeroClass};
+        use razdor::rules::game::Game;
+        let Some(dir) = std::env::var_os(razdor::dt::install::ENV_VAR) else { return };
+        let dt = razdor::dt::install::DtInstall::load(std::path::Path::new(&dir)).unwrap();
+        let m = dt.maps.iter().find(|m| m.name == "Другой берег").expect("the map");
+        let s = m.load().unwrap();
+        let g = Game::from_scenario(std::sync::Arc::new(Content::from_dt(&dt)), &s, HeroClass::Knight);
+        let map = &g.world.map;
+        let codes = map.surface_codes();
+        let (w, h) = (map.w as u32, map.h as u32);
+        let flow = razdor::rules::flow::flow_field(map);
+        let field: &[(f32, f32)] = if flow.len() == codes.len() { &flow } else { &[] };
+        let reps = 3;
+        let time = |name: &str, f: &mut dyn FnMut()| {
+            let mut best = f64::MAX;
+            for _ in 0..reps {
+                let t = Instant::now();
+                f();
+                best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            eprintln!("{name}: {best:.2} ms (best of {reps})");
+        };
+        let speed = if field.is_empty() { Vec::new() } else { crate::ui::water::river_speed(codes, (w, h), field) };
+        let bank = crate::ui::water::bank_distance(codes, (w, h));
+        let wide = crate::ui::water::wide_water(&bank, (w, h));
+        let safe = road_bake::safe_cells(codes, w, h);
+        let baked = road_bake::bake_for_map(codes, w, h);
+        time("code texels (rgba)", &mut || { let _: Vec<u8> = codes.iter().flat_map(|&c| code_texel(c)).collect(); });
+        time("neighbour_texels", &mut || { let _ = neighbour_texels(codes, w, h); });
+        time("river_speed", &mut || { if !field.is_empty() { let _ = crate::ui::water::river_speed(codes, (w, h), field); } });
+        time("flow_texels", &mut || { let _ = flow_texels(codes, field, &speed); });
+        time("bank_distance", &mut || { let _ = crate::ui::water::bank_distance(codes, (w, h)); });
+        time("wide_water + map edge", &mut || {
+            let wide = crate::ui::water::wide_water(&bank, (w, h));
+            let _: Vec<bool> = wide.iter().enumerate().map(|(i, &wd)| wd && !is_map_edge(i, w, h)).collect();
+        });
+        time("safe_cells", &mut || { let _ = road_bake::safe_cells(codes, w, h); });
+        time("bank_texels", &mut || { let _ = bank_texels(&bank, &wide, &safe); });
+        time("bake_for_map", &mut || { let _ = road_bake::bake_for_map(codes, w, h); });
+        if let Some(b) = &baked {
+            time("paths_texels", &mut || { let _ = paths_texels(&b.dist); });
+        }
+        time("weather::mask_texels", &mut || { let _ = crate::ui::weather::mask_texels(codes, false); });
+        let (biome, lowland) = crate::ui::weather::mask_texels(codes, false);
+        time("weather::mask_boxes", &mut || { let _ = crate::ui::weather::mask_boxes(&biome, &lowland, w as usize); });
+        time("weather::map_seed", &mut || { let _ = crate::ui::weather::map_seed(w, h, codes); });
+        eprintln!("map {w}x{h}, flow field {}", if field.is_empty() { "none" } else { "on" });
+    }
+}

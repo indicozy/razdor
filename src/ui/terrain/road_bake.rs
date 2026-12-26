@@ -108,21 +108,19 @@ impl PathBake {
     }
 }
 
-/// Bakes the winding paths of a `width`×`height` map.
-///
-/// `codes` is one surface code per cell, row by row; a missing code counts as not a path.
-/// `is_path` says which codes are road. `texels_per_cell` (at least 1) sets the texture's
-/// resolution: the texture is `width * texels_per_cell` by `height * texels_per_cell` texels.
-pub fn bake_paths(
-    codes: &[u8],
-    width: u32,
-    height: u32,
-    is_path: impl Fn(u8) -> bool,
-    texels_per_cell: u32,
-) -> PathBake {
+/// What [`bake_paths`] makes before its texels: the fill, the centrelines with their buckets, and the fill's edges.
+struct Shape {
+    fill: Vec<bool>,
+    near_fill: Vec<bool>,
+    segs: Vec<Seg>,
+    buckets: Vec<Vec<u32>>,
+    edge_buckets: Vec<Vec<Pt>>,
+    polylines: Vec<Polyline>,
+}
+
+fn shape(codes: &[u8], width: u32, height: u32, is_path: impl Fn(u8) -> bool) -> Shape {
     let (w, h) = (width as usize, height as usize);
     let n = w * h;
-    let tpc = texels_per_cell.max(1) as usize;
     let path: Vec<bool> = (0..n).map(|i| codes.get(i).is_some_and(|&c| is_path(c))).collect();
     let fill = fill_cells(&path, w, h);
     let links = links(&path, w, h);
@@ -248,41 +246,114 @@ pub fn bake_paths(
         }
     }
 
-    let (tw, th) = (w * tpc, h * tpc);
-    let tpcf = tpc as f32;
-    let mut dist = vec![0u8; tw * th];
-    let mut texel_fill = vec![false; tw * th];
-    for ty in 0..th {
-        for tx in 0..tw {
-            let cell = (ty / tpc) * w + tx / tpc;
-            let t = ty * tw + tx;
-            let p = ((tx as f32 + 0.5) / tpcf, (ty as f32 + 0.5) / tpcf);
-            // A fill is solid road: its texels take the fill's distance only (0 inside, a soft ramp at its edge). Any other
-            // texel takes its centreline's distance, and the fill's when a fill is near (the smaller one is the path's).
-            let best = if fill[cell] {
-                texel_fill[t] = true;
-                fill_distance(p, true, cell, w, h, &edge_buckets)
-            } else {
-                let mut b = buckets[cell].iter().fold(MAX_DIST, |b, &k| {
-                    let s = segs[k as usize];
-                    b.min(seg_dist(p, s.a, s.b))
-                });
-                if near_fill[cell] {
-                    b = b.min(fill_distance(p, false, cell, w, h, &edge_buckets));
-                }
-                b
-            };
-            dist[t] = (best.min(MAX_DIST) / MAX_DIST * 255.0).round() as u8;
-        }
-    }
+    Shape { fill, near_fill, segs, buckets, edge_buckets, polylines }
+}
 
+/// Bakes the winding paths of a `width`×`height` map.
+///
+/// `codes` is one surface code per cell, row by row; a missing code counts as not a path.
+/// `is_path` says which codes are road. `texels_per_cell` (at least 1) sets the texture's
+/// resolution: the texture is `width * texels_per_cell` by `height * texels_per_cell` texels.
+pub fn bake_paths(
+    codes: &[u8],
+    width: u32,
+    height: u32,
+    is_path: impl Fn(u8) -> bool,
+    texels_per_cell: u32,
+) -> PathBake {
+    let s = shape(codes, width, height, is_path);
+    let tpc = texels_per_cell.max(1) as usize;
+    let (dist, texel_fill) = texels(&s, width as usize, height as usize, tpc);
     PathBake {
         cells_w: width,
         cells_h: height,
         texels_per_cell: tpc as u32,
         dist,
         fill: texel_fill,
-        polylines,
+        polylines: s.polylines,
+    }
+}
+
+/// The distance and the fill flag of every texel (row by row, `tpc` texels to a cell side). A cell that is no fill, has
+/// no segment near it and is no fill's neighbour keeps 255 and no fill flag: its texels' best is the far `MAX_DIST`
+/// (255 after the scale), so they are not visited.
+fn texels(s: &Shape, w: usize, h: usize, tpc: usize) -> (Vec<u8>, Vec<bool>) {
+    let (tw, th) = (w * tpc, h * tpc);
+    let mut dist = vec![255u8; tw * th];
+    let mut texel_fill = vec![false; tw * th];
+    if dist.is_empty() {
+        return (dist, texel_fill);
+    }
+    // The cell rows split over up to 4 threads, each on its own band of texel rows. A band whose thread cannot start
+    // stays in its slot and is done in place once the threads have joined.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4).min(h).max(1);
+    let rows = h.div_ceil(threads).max(1);
+    let band = rows * tpc * tw;
+    let slots: Vec<std::sync::Mutex<Option<Band>>> = dist
+        .chunks_mut(band)
+        .zip(texel_fill.chunks_mut(band))
+        .enumerate()
+        .map(|(k, (d, f))| std::sync::Mutex::new(Some(Band { first_row: k * rows, dist: d, fill: f })))
+        .collect();
+    std::thread::scope(|scope| {
+        for slot in &slots {
+            let _ = std::thread::Builder::new().spawn_scoped(scope, move || texel_band(s, w, h, tpc, slot));
+        }
+    });
+    for slot in &slots {
+        texel_band(s, w, h, tpc, slot);
+    }
+    (dist, texel_fill)
+}
+
+/// One band of texel rows: the cell rows from `first_row` on, in the band's own `dist` and `fill` slices. Takes the band
+/// out of its slot, so a band runs once (a second call finds the slot empty).
+struct Band<'a> {
+    first_row: usize,
+    dist: &'a mut [u8],
+    fill: &'a mut [bool],
+}
+
+fn texel_band(s: &Shape, w: usize, h: usize, tpc: usize, slot: &std::sync::Mutex<Option<Band>>) {
+    let Some(Band { first_row, dist, fill: texel_fill }) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return;
+    };
+    let tw = w * tpc;
+    let tpcf = tpc as f32;
+    // The band's first texel, in the whole map's texel rows.
+    let base = first_row * tpc * tw;
+    let cell_rows = dist.len() / (tpc * tw);
+    for cy in first_row..(first_row + cell_rows).min(h) {
+        for cx in 0..w {
+            let cell = cy * w + cx;
+            // Such a cell keeps 255 and no fill flag: its texels' best is the far `MAX_DIST`.
+            if !s.fill[cell] && s.buckets[cell].is_empty() && !s.near_fill[cell] {
+                continue;
+            }
+            for ty in cy * tpc..(cy + 1) * tpc {
+                for tx in cx * tpc..(cx + 1) * tpc {
+                    let t = ty * tw + tx - base;
+                    let p = ((tx as f32 + 0.5) / tpcf, (ty as f32 + 0.5) / tpcf);
+                    // A fill is solid road: its texels take the fill's distance only (0 inside, a soft ramp at its edge).
+                    // Any other texel takes its centreline's distance, and the fill's when a fill is near (the smaller one
+                    // is the path's).
+                    let best = if s.fill[cell] {
+                        texel_fill[t] = true;
+                        fill_distance(p, true, cell, w, h, &s.edge_buckets)
+                    } else {
+                        let mut b = s.buckets[cell].iter().fold(MAX_DIST, |b, &k| {
+                            let seg = s.segs[k as usize];
+                            b.min(seg_dist(p, seg.a, seg.b))
+                        });
+                        if s.near_fill[cell] {
+                            b = b.min(fill_distance(p, false, cell, w, h, &s.edge_buckets));
+                        }
+                        b
+                    };
+                    dist[t] = (best.min(MAX_DIST) / MAX_DIST * 255.0).round() as u8;
+                }
+            }
+        }
     }
 }
 
@@ -871,6 +942,136 @@ mod tests {
         write_png(&dir.join(format!("{stem}-terrain.png")), tw as u32, th as u32, &colour);
         let grey: Vec<u8> = bake.dist.iter().flat_map(|&d| [d, d, d]).collect();
         write_png(&dir.join(format!("{stem}-distance.png")), tw as u32, th as u32, &grey);
+    }
+
+    /// The texel loop as it was before the skip: every texel is visited, from a zero-filled grid (the oracle of `texels`).
+    fn texels_reference(s: &Shape, w: usize, h: usize, tpc: usize) -> (Vec<u8>, Vec<bool>) {
+        let (tw, th) = (w * tpc, h * tpc);
+        let tpcf = tpc as f32;
+        let mut dist = vec![0u8; tw * th];
+        let mut texel_fill = vec![false; tw * th];
+        for ty in 0..th {
+            for tx in 0..tw {
+                let cell = (ty / tpc) * w + tx / tpc;
+                let t = ty * tw + tx;
+                let p = ((tx as f32 + 0.5) / tpcf, (ty as f32 + 0.5) / tpcf);
+                let best = if s.fill[cell] {
+                    texel_fill[t] = true;
+                    fill_distance(p, true, cell, w, h, &s.edge_buckets)
+                } else {
+                    let mut b = s.buckets[cell].iter().fold(MAX_DIST, |b, &k| {
+                        let seg = s.segs[k as usize];
+                        b.min(seg_dist(p, seg.a, seg.b))
+                    });
+                    if s.near_fill[cell] {
+                        b = b.min(fill_distance(p, false, cell, w, h, &s.edge_buckets));
+                    }
+                    b
+                };
+                dist[t] = (best.min(MAX_DIST) / MAX_DIST * 255.0).round() as u8;
+            }
+        }
+        (dist, texel_fill)
+    }
+
+    /// Random codes of a `w`×`h` map: road at `density` per mille, a few square road blocks (fills) and, on big maps, a
+    /// road ring (a loop), so the cases of the bake all come up: roads, fills, junctions, loops and the map's edges.
+    fn random_codes(seed: &mut u64, w: usize, h: usize, density: u64) -> Vec<u8> {
+        let mut codes: Vec<u8> = (0..w * h).map(|_| if lcg(seed) % 1000 < density { ROAD } else { GRASS }).collect();
+        for _ in 0..3 {
+            let (bx, by) = (lcg(seed) as usize % w, lcg(seed) as usize % h);
+            let (bw, bh) = (1 + lcg(seed) as usize % 5, 1 + lcg(seed) as usize % 5);
+            for y in by..(by + bh).min(h) {
+                for x in bx..(bx + bw).min(w) {
+                    codes[y * w + x] = ROAD;
+                }
+            }
+        }
+        if w >= 5 && h >= 5 && lcg(seed).is_multiple_of(2) {
+            for x in 2..w - 2 {
+                codes[2 * w + x] = ROAD;
+                codes[(h - 3) * w + x] = ROAD;
+            }
+            for y in 2..h - 2 {
+                codes[y * w + 2] = ROAD;
+                codes[y * w + w - 3] = ROAD;
+            }
+        }
+        codes
+    }
+
+    /// The new texels are the reference's, byte for byte (`dist` and the fill flags), on one map at `tpc` texels a side.
+    fn assert_texels_match(codes: &[u8], w: u32, h: u32, tpc: usize) {
+        let s = shape(codes, w, h, |c| c == ROAD);
+        let (new_dist, new_fill) = texels(&s, w as usize, h as usize, tpc);
+        let (old_dist, old_fill) = texels_reference(&s, w as usize, h as usize, tpc);
+        assert!(new_dist == old_dist, "dist differs on {w}x{h} at {tpc} texels per cell");
+        assert!(new_fill == old_fill, "fill flags differ on {w}x{h} at {tpc} texels per cell");
+    }
+
+    #[test]
+    fn texels_match_the_reference_on_random_maps() {
+        let mut seed = 0x5EED_0042u64;
+        let mut cases = 0;
+        for round in 0..400 {
+            let (w, h) = match round % 8 {
+                0 => (1, 1 + lcg(&mut seed) as usize % 40),
+                1 => (1 + lcg(&mut seed) as usize % 40, 1),
+                _ => (1 + lcg(&mut seed) as usize % 26, 1 + lcg(&mut seed) as usize % 26),
+            };
+            let density = [0, 60, 250, 450, 700, 1000][round % 6];
+            let codes = random_codes(&mut seed, w, h, density);
+            for tpc in [4, 8] {
+                assert_texels_match(&codes, w as u32, h as u32, tpc);
+                cases += 1;
+            }
+        }
+        assert!(cases > 0);
+    }
+
+    /// The real maps of the `RAZDOR_DT_DIR` install: «Другой берег» and four more (skipped unless it is set), at the
+    /// map's own texel size: the texels are the reference's, byte for byte.
+    #[test]
+    fn texels_match_the_reference_on_real_maps() {
+        use razdor::dt::install::{DtInstall, ENV_VAR};
+        let Some(dir) = std::env::var_os(ENV_VAR) else { return };
+        let dt = DtInstall::load(std::path::Path::new(&dir)).expect("the install loads");
+        let mut picked: Vec<&razdor::dt::install::MapEntry> = dt.maps.iter().filter(|m| m.name == "Другой берег").collect();
+        picked.extend(dt.maps.iter().filter(|m| m.name != "Другой берег").take(4));
+        assert!(!picked.is_empty(), "the install has no maps");
+        for m in picked {
+            let s = m.load().expect("the map loads");
+            let (w, h) = (s.header.width, s.header.height);
+            let tpc = texels_per_cell_for(w, h) as usize;
+            assert_texels_match(&s.terrain, w, h, tpc);
+        }
+    }
+
+    /// The bake's texel loop before and after the skip, on «Другой берег» (skipped unless `RAZDOR_DT_DIR` is set; run with
+    /// `--ignored --nocapture`). Best of 5. The shape (the fill, the segments, the buckets) is built once and not timed.
+    #[test]
+    #[ignore = "timing only: RAZDOR_DT_DIR, cargo test --profile fasttest --bins ui::terrain::road_bake::texel_timing -- --ignored --nocapture"]
+    fn texel_timing() {
+        use razdor::dt::install::{DtInstall, ENV_VAR};
+        let Some(dir) = std::env::var_os(ENV_VAR) else { return };
+        let dt = DtInstall::load(std::path::Path::new(&dir)).expect("the install loads");
+        let m = dt.maps.iter().find(|m| m.name == "Другой берег").expect("the map");
+        let s = m.load().expect("the map loads");
+        let (w, h) = (s.header.width as usize, s.header.height as usize);
+        let tpc = texels_per_cell_for(s.header.width, s.header.height) as usize;
+        let sh = shape(&s.terrain, s.header.width, s.header.height, |c| c == ROAD);
+        let best = |f: &dyn Fn() -> (Vec<u8>, Vec<bool>)| {
+            (0..5)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    let _ = f();
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        let before = best(&|| texels_reference(&sh, w, h, tpc));
+        let after = best(&|| texels(&sh, w, h, tpc));
+        eprintln!("texel loop {w}x{h} at {tpc} per cell: before {before:.2} ms, after {after:.2} ms (best of 5)");
     }
 
     /// The real maps (skipped unless `RAZDOR_DT_DIR` is set; the maps are read at runtime and never
