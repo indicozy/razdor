@@ -38,6 +38,7 @@
 //! `RAZDOR_SCENE_EVO=line|web` opens the «Дерево развития» window over the `army:` scene's member n, on its
 //! line or at the whole tree.
 //! `RAZDOR_SCENE_PAN=dx,dy` holds the interface's pan at that offset (windows larger than the screen).
+//! `RAZDOR_SCENE_MAP_PAN=<cells>` moves the map's camera east by that many cells a frame, half the map's width in the view.
 //! `RAZDOR_SCENE_SAVE=<file.rzsave>` takes the game of a map scene (`walk`, `map`, …) from that
 //! save, loaded as the Load screen loads one, instead of a fresh scenario; the scene's map name is
 //! then not used (only `classes` needs it). A save that does not load is logged with its reason.
@@ -277,6 +278,16 @@ fn pan_offset() -> Option<(f32, f32)> {
     let s = std::env::var("RAZDOR_SCENE_PAN").ok()?;
     let (x, y) = s.split_once(',')?;
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// `RAZDOR_SCENE_MAP_PAN=<cells>`: the map's camera moves east by that many cells every frame, on the explored map, half
+/// the map's width in the view (`world_view::world_frame`). Snapshots only.
+pub fn map_pan() -> Option<f32> {
+    static STEP: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *STEP.get_or_init(|| {
+        std::env::var_os("RAZDOR_SNAPSHOT")?;
+        std::env::var("RAZDOR_SCENE_MAP_PAN").ok()?.trim().parse().ok()
+    })
 }
 
 /// `replay:<step>`: the action list `RAZDOR_REPLAY` (the diff test's, `razdor --replay`)

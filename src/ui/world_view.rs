@@ -7541,6 +7541,18 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
     if let Some(z) = bench_zoom() {
         view.zoom = z.clamp(lo, ZOOM_WHEEL_MAX);
     }
+    // A snapshot's moving camera (`RAZDOR_SCENE_MAP_PAN`): the far pan cell's zoom on the explored map, a step a frame.
+    if let Some(step) = super::snapshot::map_pan() {
+        for y in 0..game.fog.h {
+            for x in 0..game.fog.w {
+                game.fog.mark((x, y));
+            }
+        }
+        view.zoom = bench_far_pan_zoom(game).clamp(lo, ZOOM_WHEEL_MAX);
+        let path = bench_pan_path(game, view.zoom);
+        let from = view.look.map_or(path.from, |l| l.0.max(path.from));
+        view.look = Some(Camera::looking_at(game, view.zoom, (from + step, path.row)).centre());
+    }
     // PageUp and PageDown tilt the 2.5D view, 5° a press; Q and E turn it 45° (the flat view
     // ignores them). The shown yaw eases toward its target every frame.
     // The eyes view turns with the hero's walk first, so the easing carries it.
