@@ -115,48 +115,77 @@ fn word(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
-/// The frames of an entry, if it is whole, has the format and key asked for and its checksum
-/// holds. Anything else (a stale key, a truncated file, a flipped byte) is `None`.
-pub fn decode(key: u64, bytes: &[u8]) -> Option<Vec<Image>> {
+/// The body of an entry (everything but its checksum), if it is whole and has the format and key
+/// asked for. The checksum comes first: a corrupt entry's size fields are never trusted.
+fn whole_body(key: u64, bytes: &[u8]) -> Option<&[u8]> {
     if bytes.len() < HEADER + 8 || &bytes[..4] != MAGIC {
         return None;
     }
     let (body, tail) = bytes.split_at(bytes.len() - 8);
-    // The checksum comes first: a corrupt entry's size fields are never trusted for an allocation.
     if checksum(body) != u64::from_le_bytes(tail.try_into().ok()?) {
         return None;
     }
     if word(body, 4)? != FORMAT || u64::from_le_bytes(body.get(8..16)?.try_into().ok()?) != key {
         return None;
     }
+    Some(body)
+}
+
+/// The header of the frame at `at` of `body` and its stored bytes; also the offset of the next frame.
+fn frame_at(body: &[u8], at: usize) -> Option<(u32, u32, &[u8], usize)> {
+    let (w, h, stored) = (word(body, at)?, word(body, at + 4)?, word(body, at + 8)? as usize);
+    let start = at + 12;
+    let packed = body.get(start..start.checked_add(stored)?)?;
+    Some((w, h, packed, start + stored))
+}
+
+/// The RGBA of a frame's stored bytes, if they expand to exactly its size.
+fn unpack(w: u32, h: u32, packed: &[u8]) -> Option<Vec<u8>> {
+    let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if len == 0 {
+        return packed.is_empty().then(Vec::new);
+    }
+    // LZ4 expands at most about 255 times: a declared size past that is not allocated.
+    if len > packed.len().saturating_mul(256).saturating_add(64) {
+        return None;
+    }
+    let mut rgba = vec![0u8; len];
+    (lz4_flex::decompress_into(packed, &mut rgba).ok()? == len).then_some(rgba)
+}
+
+/// The frames of an entry, if it is whole, has the format and key asked for and its checksum
+/// holds. Anything else (a stale key, a truncated file, a flipped byte) is `None`.
+pub fn decode(key: u64, bytes: &[u8]) -> Option<Vec<Image>> {
+    let body = whole_body(key, bytes)?;
     let count = word(body, 16)? as usize;
     let mut at = HEADER;
     let mut frames = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
-        let (w, h, stored) = (word(body, at)?, word(body, at + 4)?, word(body, at + 8)? as usize);
-        at += 12;
-        let packed = body.get(at..at.checked_add(stored)?)?;
-        at += stored;
-        let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-        let rgba = if len == 0 {
-            if stored != 0 {
-                return None;
-            }
-            Vec::new()
-        } else {
-            // LZ4 expands at most about 255 times: a declared size past that is not allocated.
-            if len > stored.saturating_mul(256).saturating_add(64) {
-                return None;
-            }
-            let mut rgba = vec![0u8; len];
-            if lz4_flex::decompress_into(packed, &mut rgba).ok()? != len {
-                return None;
-            }
-            rgba
-        };
-        frames.push(Image { width: w, height: h, rgba });
+        let (width, height, packed, next) = frame_at(body, at)?;
+        frames.push(Image { width, height, rgba: unpack(width, height, packed)? });
+        at = next;
     }
     (at == body.len()).then_some(frames)
+}
+
+/// Frame `index` of an entry: as [`decode`] checks the whole entry, but only this frame is unpacked.
+pub fn frame(key: u64, bytes: &[u8], index: usize) -> Option<Image> {
+    let body = whole_body(key, bytes)?;
+    let count = word(body, 16)? as usize;
+    let mut at = HEADER;
+    let mut chosen = None;
+    for i in 0..count {
+        let (width, height, packed, next) = frame_at(body, at)?;
+        if i == index {
+            chosen = Some((width, height, packed));
+        }
+        at = next;
+    }
+    if at != body.len() {
+        return None;
+    }
+    let (width, height, packed) = chosen?;
+    Some(Image { width, height, rgba: unpack(width, height, packed)? })
 }
 
 /// The name of the current release's folder in the cache: `1.1.3-f1` (Razdor's version and the
@@ -262,6 +291,11 @@ static BUDGET: Budget = Budget::new();
 /// The frames stored under `key` in `dir`, if the entry is whole and current.
 pub fn read(dir: &Path, key: u64) -> Option<Vec<Image>> {
     decode(key, &std::fs::read(entry_path(dir, key)).ok()?)
+}
+
+/// Frame `index` of the entry under `key` in `dir`, if the entry is whole and current (see [`frame`]).
+pub fn read_frame(dir: &Path, key: u64, index: usize) -> Option<Image> {
+    frame(key, &std::fs::read(entry_path(dir, key)).ok()?, index)
 }
 
 /// Stores the frames under `key` in `dir`: a temporary file renamed into place. Best effort: a
