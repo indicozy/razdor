@@ -19,6 +19,8 @@ local! {
     static LIVING: std::cell::Cell<bool> = std::cell::Cell::new(false);
     /// `RAZDOR_LIVING=1` turns the map alive whatever the setting says (read once).
     static ENV_ON: bool = std::env::var("RAZDOR_LIVING").is_ok_and(|v| v.trim() == "1");
+    /// The battery saver is on (`set_calm`): the map is still, the holiday look's living map too.
+    static CALM: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
 
 /// Takes the setting «Живая карта» in (every frame, from `display::follow_settings`).
@@ -26,9 +28,15 @@ pub fn set_prefs(on: bool) {
     LIVING.set(on || ENV_ON.with(|e| *e));
 }
 
-/// Whether the map is alive this frame (the setting, `RAZDOR_LIVING=1`, or the holiday look).
+/// Takes the battery saver in (every frame, from `display::follow_settings`): on, the map is still whatever the
+/// setting and the holiday look say.
+pub fn set_calm(on: bool) {
+    CALM.set(on);
+}
+
+/// Whether the map is alive this frame (the setting, `RAZDOR_LIVING=1`, or the holiday look), never under the battery saver.
 pub fn on() -> bool {
-    LIVING.get() || super::holiday::on()
+    !CALM.get() && (LIVING.get() || super::holiday::on())
 }
 
 // ----- Smoke -----

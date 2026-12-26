@@ -36,6 +36,8 @@ local! {
     static GENERATION: Cell<u64> = Cell::new(0);
     /// «Снегопад» (`Settings::map_snowfall`), taken in every frame (`set_snowfall`): on by default.
     static SNOWFALL: Cell<bool> = Cell::new(true);
+    /// The map's falling snow (`set_map_snowfall`): «Снегопад» and not the battery saver. Read by the map's weather only.
+    static MAP_SNOWFALL: Cell<bool> = Cell::new(true);
 }
 
 /// Whether `RAZDOR_HOLIDAY=1` forces the setting on (test builds and screenshots).
@@ -63,14 +65,26 @@ pub fn setting() -> bool {
 }
 
 /// Takes «Снегопад» (`Settings::map_snowfall`) in, every frame (from `display::follow_settings`). Off: no falling
-/// snow on the map or in the main menu, the holiday's or the weather's; the snow on the land stays.
+/// snow in the main menu; the map follows it too (`set_map_snowfall`, which the battery saver also turns off).
+/// The snow on the land stays.
 pub fn set_snowfall(on: bool) {
     SNOWFALL.set(on);
 }
 
-/// Whether falling snow is shown (`set_snowfall`, on by default). Read by the map's weather and the menu's snow.
+/// Whether falling snow is shown (`set_snowfall`, on by default). Read by the menu's snow.
 pub fn snowfall() -> bool {
     SNOWFALL.get()
+}
+
+/// Takes the map's falling snow in, every frame (from `display::follow_settings`): «Снегопад», and off under the
+/// battery saver. The main menu's snow still follows `set_snowfall` alone.
+pub fn set_map_snowfall(on: bool) {
+    MAP_SNOWFALL.set(on);
+}
+
+/// Whether the map draws falling snow (`set_map_snowfall`, on by default). Read by the map's weather.
+pub fn map_snowfall() -> bool {
+    MAP_SNOWFALL.get()
 }
 
 /// The look is on this frame: the setting is on and the Christmas mod is the game played (`look_active`).

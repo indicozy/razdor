@@ -1091,7 +1091,8 @@ On Android `set_setting` writes the cap to `frame-cap` in the app folder when it
 from `apply_options`). `world_view::note_idle_frame` (after each map frame, from `frame`) sets the idle flag: no dialog,
 no walk or wait, no showing, glide, turn or toast, no press, key, wheel or pointer move this frame, and the camera and
 pointer where the last frame left them. `frame_cap::current()` then gives `battery_cap`: the idle frame rate
-`IDLE_FPS` (10) instead of the cap after an idle frame, so the map's animations tick slowly and the frames in between are
+`IDLE_FPS` (10) instead of the cap after an idle frame. The map itself stands still under the saver (2026-12-26, since
+`display::map_prefs`: `map_anim` Off, no weather, living map or falling snow, `holiday::set_map_snowfall`), so the frames in between are
 not drawn. Other screens never set the flag, so they keep their cap. The ui-regression and the mobile checks show the row.
 «Анимация карты» Выкл does not pace the idle frames (the owner's request 2026-11-15: a still map keeps the cap, so it
 renders at the set rate, not 10 fps); only the saver's flag does.

@@ -1618,7 +1618,7 @@ mod job_and_size_tests {
     #[test]
     fn a_report_names_the_running_jobs_on_one_line_before_the_frames() {
         let frames = [0x5100];
-        let text = text_of(&plain(&frames, [1, 0, 1, 0]));
+        let text = text_of(&plain(&frames, [1, 0, 1, 0, 0]));
         assert!(text.contains(r"\njobs: cloud, music\nframes:"), "{text}");
     }
 
@@ -1627,7 +1627,7 @@ mod job_and_size_tests {
         let frames = [0x5100];
         let text = text_of(&plain(&frames, [0; crate::jobs::COUNT]));
         assert!(!text.contains("jobs:"), "{text}");
-        let all = text_of(&plain(&frames, [1, 1, 1, 1]));
+        let all = text_of(&plain(&frames, [1, 1, 1, 1, 0]));
         assert!(all.contains(r"\njobs: cloud, hub, music, session\n"), "{all}");
     }
 
@@ -1663,7 +1663,7 @@ mod job_and_size_tests {
         assert!(n > 0 && n <= REPORT_MAX, "the worst case is {n} bytes, the buffer is {REPORT_MAX}");
         let text = String::from_utf8(out[..n].to_vec()).unwrap();
         assert_eq!(text.matches("razdor+0x").count(), FRAMES_MAX + STACK_SCAN_MAX, "every frame and scan entry is labelled");
-        assert!(text.contains(r"\njobs: cloud, hub, music, session\n"));
+        assert!(text.contains(r"\njobs: cloud, hub, music, session, effect\n"));
         println!("worst-case report: {n} bytes of {REPORT_MAX}");
     }
 }

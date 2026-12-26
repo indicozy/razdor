@@ -687,6 +687,23 @@ fn effect_number(battle: &Battle, actor: usize, kind: ActionKind) -> usize {
     }
 }
 
+/// The numbers of the battle effects this battle's fighters can cause, sorted and without
+/// duplicates: every action kind of every fighter present ([`effect_number`]). Only these are warmed.
+fn battle_effect_numbers(battle: &Battle) -> Vec<usize> {
+    const KINDS: [ActionKind; 7] = [ActionKind::Melee, ActionKind::LongStrike, ActionKind::Shot, ActionKind::Strike, ActionKind::Curse, ActionKind::Heal, ActionKind::Bless];
+    let mut out: Vec<usize> = Vec::new();
+    for actor in 0..battle.fighters.len() {
+        for kind in KINDS {
+            let n = effect_number(battle, actor, kind);
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// Draws battle effect `n` over the card `sq` at `t` (0..1 of its 350 ms): its 25 frames
 /// (`elapsed × 24 / 350`) of 220 × 110 drawn at double height, 220 × 220 original pixels,
 /// centred on the card and moved down by the effect's own `y` (0x4afe7c); blended as the
@@ -740,6 +757,9 @@ impl BattleView {
 
     /// The view of a battle as it stands (begun or not): the screen's state at its start.
     fn unbegun(battle: Battle) -> Self {
+        // The battle's effects are decoded in the background, so that their first use does not stall.
+        let effects: Vec<_> = battle_effect_numbers(&battle).into_iter().filter_map(|n| battle.content().options.battle_effects.get(n).cloned()).collect();
+        chrome::warm_battle_effects(&effects);
         let begun = Self::moment(&battle);
         let start_code = battle_code(&battle);
         BattleView {
@@ -2401,6 +2421,19 @@ mod tests {
         assert!(!promotable_after(1, true));
         assert!(promotable_after(2, true));
         assert!(!promotable_after(3, false));
+    }
+
+    /// The effects warmed are the ones the fighters can cause: the numbers are sorted, unique and
+    /// in range, and a battle with fighters includes the melee effect.
+    #[test]
+    fn the_warmed_battle_effects_are_the_fighters_numbers() {
+        let mut g = Game::new(Arc::new(Content::builtin()), HeroClass::Knight);
+        g.foe = Some(Foe::Garrison(g.world.index_of("Bandit camp")));
+        let battle = g.start_battle();
+        let numbers = battle_effect_numbers(&battle);
+        assert!(numbers.contains(&1), "melee is among the fighters' effects");
+        assert!(numbers.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
+        assert!(numbers.iter().all(|&n| n < 7), "in range of the seven battle effects");
     }
 
     #[test]

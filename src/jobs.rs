@@ -24,14 +24,16 @@ pub enum Job {
     Music,
     /// The session writer's flush.
     Session,
+    /// A battle effect's decode, on the `battle-effects` thread.
+    Effect,
 }
 
 /// How many kinds of job there are.
-pub const COUNT: usize = 4;
+pub const COUNT: usize = 5;
 
 impl Job {
     /// Every kind, in the order of the counters.
-    pub const ALL: [Job; COUNT] = [Job::Cloud, Job::Hub, Job::Music, Job::Session];
+    pub const ALL: [Job; COUNT] = [Job::Cloud, Job::Hub, Job::Music, Job::Session, Job::Effect];
 
     /// The name of the job kind, as it appears in the log and in the crash report.
     pub fn name(self) -> &'static str {
@@ -40,6 +42,7 @@ impl Job {
             Job::Hub => "hub",
             Job::Music => "music",
             Job::Session => "session",
+            Job::Effect => "effect",
         }
     }
 
@@ -154,8 +157,8 @@ mod tests {
 
     #[test]
     fn the_job_names_are_fixed() {
-        let names: Vec<&str> = [Job::Cloud, Job::Hub, Job::Music, Job::Session].iter().map(|j| j.name()).collect();
-        assert_eq!(names, ["cloud", "hub", "music", "session"]);
+        let names: Vec<&str> = [Job::Cloud, Job::Hub, Job::Music, Job::Session, Job::Effect].iter().map(|j| j.name()).collect();
+        assert_eq!(names, ["cloud", "hub", "music", "session", "effect"]);
     }
 
     #[test]

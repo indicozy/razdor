@@ -9,6 +9,10 @@
 //! A `pan` line adds the lab's pan cells after the choice's (`bench::pan_cells`: «Оригинал» in 2.5D and flat, the camera
 //! panning and holding still in turn, cell ids `original-25d.pan` and `original-flat.pan`). The player's menu has none.
 //!
+//! A `far-pan` line adds one more lab cell, last (`bench::far_pan_cells`, id `mine.far-pan`): the player's own settings, flat or
+//! 2.5D as they are set, the view showing about half the map's width, the camera panning at a quarter of the view's width a
+//! second with no hold (every measured frame moves). A far pan cell whose map does not pan is an error, not measured.
+//!
 //! A `profile` line (or `debug`, the same) turns profiling on for that run only: each cell then logs its
 //! stage breakdown (`RazdorBenchStages`), and the debug mode's GPU samples run (`diag::set_forced_profile`).
 //!
@@ -49,10 +53,13 @@ pub struct Trigger {
     pub map: Option<String>,
     /// The run profiles itself (a `profile` or `debug` line).
     pub profile: bool,
-    /// The lab's switches the run has (the lines `replay-floor`, `gpu-finish`, `clear-targets`, `static-draw`, `swap-interval 0|1`).
+    /// The lab's switches the run has (the lines `replay-floor`, `gpu-finish`, `clear-targets`, `static-draw`, `quad-cache-off`, `pan-buffer-off`,
+    /// `swap-interval 0|1`).
     pub lab: Flags,
     /// The run adds the lab's pan cells (a `pan` line: `bench::pan_cells`, after the choice's cells).
     pub pan: bool,
+    /// The run adds the lab's far pan cell (a `far-pan` line: `bench::far_pan_cells`, last).
+    pub far_pan: bool,
 }
 
 /// Reads a trigger file's text: the choice on the first line, then optional `map=<name>` and `profile` lines.
@@ -70,6 +77,7 @@ pub fn parse(text: &str) -> Result<Trigger, String> {
     let mut profile = false;
     let mut lab = Flags::default();
     let mut pan = false;
+    let mut far_pan = false;
     for line in lines {
         if line == "profile" || line == "debug" {
             profile = true;
@@ -79,11 +87,17 @@ pub fn parse(text: &str) -> Result<Trigger, String> {
             pan = true;
             continue;
         }
+        if line == "far-pan" {
+            far_pan = true;
+            continue;
+        }
         match line {
             "replay-floor" => lab.replay_floor = true,
             "gpu-finish" => lab.gpu_finish = true,
             "clear-targets" => lab.clear_targets = true,
             "static-draw" => lab.static_draw = true,
+            "quad-cache-off" => lab.quad_cache_off = true,
+            "pan-buffer-off" => lab.pan_buffer_off = true,
             _ => {
                 if let Some(value) = line.strip_prefix("swap-interval ") {
                     lab.swap_interval = Some(match value.trim() {
@@ -103,7 +117,7 @@ pub fn parse(text: &str) -> Result<Trigger, String> {
             }
         }
     }
-    Ok(Trigger { choice, map, profile, lab, pan })
+    Ok(Trigger { choice, map, profile, lab, pan, far_pan })
 }
 
 local! {
@@ -175,11 +189,12 @@ fn start_from(app: &mut App, dir: &Path, path: &Path) {
     let map = trigger.map.as_deref().map(|m| format!(" map={m}")).unwrap_or_default();
     let profile = if trigger.profile { " profile" } else { "" };
     let pan = if trigger.pan { " pan" } else { "" };
+    let far_pan = if trigger.far_pan { " far-pan" } else { "" };
     let switches = trigger.lab.describe();
     let switches = if switches.is_empty() { String::new() } else { format!(" lab={switches}") };
-    razdor::diag::log(&format!("bench autorun: {choice}{map}{profile}{pan}{switches}"));
+    razdor::diag::log(&format!("bench autorun: {choice}{map}{profile}{pan}{far_pan}{switches}"));
     lab::set(trigger.lab);
-    match bench::start_run(app, trigger.choice, trigger.map.as_deref(), trigger.profile, trigger.pan) {
+    match bench::start_run(app, trigger.choice, trigger.map.as_deref(), trigger.profile, trigger.pan, trigger.far_pan) {
         Ok(()) => FROM_FILE.with(|f| f.set(true)),
         Err(e) => refuse(dir, &e),
     }
@@ -228,29 +243,29 @@ mod tests {
 
     #[test]
     fn the_choice_is_the_first_line() {
-        assert_eq!(parse("all\n").unwrap(), Trigger { choice: Choice::All, map: None, profile: false, lab: Flags::default(), pan: false });
-        assert_eq!(parse("mine").unwrap(), Trigger { choice: Choice::Mine, map: None, profile: false, lab: Flags::default(), pan: false });
+        assert_eq!(parse("all\n").unwrap(), Trigger { choice: Choice::All, map: None, profile: false, lab: Flags::default(), pan: false, far_pan: false });
+        assert_eq!(parse("mine").unwrap(), Trigger { choice: Choice::Mine, map: None, profile: false, lab: Flags::default(), pan: false, far_pan: false });
     }
 
     #[test]
     fn a_map_line_names_the_map_and_crlf_is_fine() {
         let t = parse("all\r\nmap=Другой берег\r\n").unwrap();
-        assert_eq!(t, Trigger { choice: Choice::All, map: Some("Другой берег".into()), profile: false, lab: Flags::default(), pan: false });
+        assert_eq!(t, Trigger { choice: Choice::All, map: Some("Другой берег".into()), profile: false, lab: Flags::default(), pan: false, far_pan: false });
         assert_eq!(parse("mine\nmap=  \n").unwrap().map, None);
     }
 
     #[test]
     fn a_byte_order_mark_and_notes_are_skipped() {
         let t = parse("\u{feff}# the lab's run\n\nall\n# twice\nmap=РК1-Начало пути\n").unwrap();
-        assert_eq!(t, Trigger { choice: Choice::All, map: Some("РК1-Начало пути".into()), profile: false, lab: Flags::default(), pan: false });
+        assert_eq!(t, Trigger { choice: Choice::All, map: Some("РК1-Начало пути".into()), profile: false, lab: Flags::default(), pan: false, far_pan: false });
     }
 
     #[test]
     fn a_profile_line_turns_the_profiling_on_for_the_run_in_any_place() {
         let t = parse("all\nprofile\nmap=Другой берег\n").unwrap();
-        assert_eq!(t, Trigger { choice: Choice::All, map: Some("Другой берег".into()), profile: true, lab: Flags::default(), pan: false });
+        assert_eq!(t, Trigger { choice: Choice::All, map: Some("Другой берег".into()), profile: true, lab: Flags::default(), pan: false, far_pan: false });
         // `debug` is the same line; the order of the lines does not matter.
-        assert_eq!(parse("mine\ndebug").unwrap(), Trigger { choice: Choice::Mine, map: None, profile: true, lab: Flags::default(), pan: false });
+        assert_eq!(parse("mine\ndebug").unwrap(), Trigger { choice: Choice::Mine, map: None, profile: true, lab: Flags::default(), pan: false, far_pan: false });
         assert!(parse("# the lab's run, with stages\n\nall\r\nprofile \r\n").unwrap().profile, "a note, a blank line and spaces are fine");
         assert!(!parse("all\nmap=X").unwrap().profile, "no profile line: no profiling");
         assert!(parse("all\nprofile=1\n").is_err(), "the line is `profile`, with no value");
@@ -259,9 +274,13 @@ mod tests {
     #[test]
     fn the_lab_lines_set_the_run_switches() {
         let t = parse("all\nreplay-floor\ngpu-finish\nclear-targets\nswap-interval 0\n").unwrap();
-        assert_eq!(t.lab, Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: false });
+        assert_eq!(t.lab, Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: false, quad_cache_off: false, pan_buffer_off: false });
         assert_eq!(parse("mine\nswap-interval 1").unwrap().lab.swap_interval, Some(1));
         assert!(parse("all\nstatic-draw\n").unwrap().lab.static_draw, "the static-draw line is the switch");
+        assert!(parse("all\nquad-cache-off\n").unwrap().lab.quad_cache_off, "the quad-cache-off line is the switch");
+        assert!(!parse("all\nstatic-draw\n").unwrap().lab.quad_cache_off, "no quad-cache line: the cache stays on");
+        assert!(parse("all\npan-buffer-off\n").unwrap().lab.pan_buffer_off, "the pan-buffer-off line is the switch");
+        assert!(!parse("all\nquad-cache-off\n").unwrap().lab.pan_buffer_off, "no pan-buffer line: the pan buffer stays on");
         assert_eq!(parse("all\nmap=X").unwrap().lab, Flags::default(), "no line: no switch");
         assert!(parse("all\nswap-interval 2\n").is_err(), "only the two intervals the lab compares");
         assert!(parse("all\nswap-interval\n").is_err(), "the interval needs its value");
@@ -269,10 +288,18 @@ mod tests {
     }
 
     #[test]
+    fn a_far_pan_line_is_the_switch_for_the_far_pan_cell() {
+        assert!(parse("mine\nfar-pan\n").unwrap().far_pan, "the far-pan line is the switch");
+        assert!(!parse("mine\npan\n").unwrap().far_pan, "the pan line is not the far pan");
+        assert!(parse("mine\npan\nfar-pan\n").unwrap().pan, "both lines together");
+        assert!(parse("all\nfar-pan=1\n").is_err(), "the line is `far-pan`, with no value");
+    }
+
+    #[test]
     fn a_pan_line_adds_the_pan_cells_and_takes_no_value() {
         assert!(parse("all\npan\n").unwrap().pan, "the pan line is the switch");
         let t = parse("mine\r\nmap=Другой берег\r\npan\r\nprofile\r\n").unwrap();
-        assert_eq!(t, Trigger { choice: Choice::Mine, map: Some("Другой берег".into()), profile: true, lab: Flags::default(), pan: true });
+        assert_eq!(t, Trigger { choice: Choice::Mine, map: Some("Другой берег".into()), profile: true, lab: Flags::default(), pan: true, far_pan: false });
         assert!(!parse("all\nmap=X").unwrap().pan, "no pan line: no pan cells");
         assert!(parse("all\npan=1\n").is_err(), "the line is `pan`, with no value");
     }

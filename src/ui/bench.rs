@@ -43,6 +43,9 @@ pub const MEASURE_SECS: f64 = 12.0;
 pub const PAN_MOVE_SECS: f64 = 3.0;
 pub const PAN_HOLD_SECS: f64 = 0.5;
 pub const PAN_CELLS_PER_SEC: f64 = 19.2;
+/// The far pan cell (`Pos::FarPan`, the trigger file's `far-pan` line): its zoom shows about half the map's width
+/// (`world_view::far_pan_zoom`), and the camera moves at a quarter of that view's width a second, with no hold.
+pub const FAR_PAN_VIEWS_PER_SEC: f64 = 0.25;
 /// A frame longer than this is a slow one (a 30 fps frame, with a margin).
 pub const SLOW_MS: f32 = 33.0;
 /// The bench maps, the first the install has: the campaign's base map, then the first campaign map.
@@ -64,6 +67,15 @@ pub enum Pos {
     Far,
     /// The default zoom with the camera panning (the lab's `pan` line only: [`pan_cells`]).
     Pan,
+    /// About half the map's width in the view, the camera panning with no hold (the lab's `far-pan` line only: [`far_pan_cells`]).
+    FarPan,
+}
+
+impl Pos {
+    /// A cell whose camera pans (`pan_frame`): the pan cells and the far pan cell.
+    pub fn is_pan(self) -> bool {
+        matches!(self, Pos::Pan | Pos::FarPan)
+    }
 }
 
 /// One configuration of the settings: a preset (None: the player's own), and the view (None: the player's own).
@@ -102,6 +114,7 @@ impl Slot {
             Pos::Near => "near",
             Pos::Far => "far",
             Pos::Pan => "pan",
+            Pos::FarPan => "far-pan",
         };
         format!("{}.{pos}", self.config.key)
     }
@@ -111,7 +124,7 @@ impl Slot {
         let pos = match self.pos {
             Pos::Near => tr("near"),
             Pos::Far => tr("whole map"),
-            Pos::Pan => tr("panning"),
+            Pos::Pan | Pos::FarPan => tr("panning"),
         };
         format!("{} · {pos}", tr(self.config.label))
     }
@@ -131,13 +144,42 @@ pub fn pan_cells() -> Vec<Slot> {
     ALL.iter().filter(|c| c.key == "original-25d" || c.key == "original-flat").map(|&config| Slot { config, pos: Pos::Pan }).collect()
 }
 
-/// The cells of a run: the choice's cells, then the pan cells when the run asks for them.
-pub fn cells_for(choice: Choice, pan: bool) -> Vec<Slot> {
+/// The lab's far pan cell (the trigger file's `far-pan` line, never the player's menu): the player's own settings, flat or
+/// 2.5D as they are set, panning at about half the map's width.
+pub fn far_pan_cells() -> Vec<Slot> {
+    vec![Slot { config: MINE, pos: Pos::FarPan }]
+}
+
+/// The cells of a run: the choice's cells, then the pan cells when the run asks for them, then the far pan cell.
+pub fn cells_for(choice: Choice, pan: bool, far_pan: bool) -> Vec<Slot> {
     let mut cells = plan(choice);
     if pan {
         cells.extend(pan_cells());
     }
+    if far_pan {
+        cells.extend(far_pan_cells());
+    }
     cells
+}
+
+/// The camera's moved seconds for a pan cell at `t` seconds from its settle's start: [`pan_moved_secs`] for the pan cells, and
+/// `t` itself for the far pan cell (it never holds).
+pub fn moved_secs(pos: Pos, t: f64) -> f64 {
+    if pos == Pos::FarPan {
+        t
+    } else {
+        pan_moved_secs(t)
+    }
+}
+
+/// The camera's speed in map cells a second for a pan cell whose view is `view_cells` wide: [`PAN_CELLS_PER_SEC`], and a quarter
+/// of the view's width for the far pan cell.
+pub fn pan_speed(pos: Pos, view_cells: f32) -> f64 {
+    if pos == Pos::FarPan {
+        f64::from(view_cells) * FAR_PAN_VIEWS_PER_SEC
+    } else {
+        PAN_CELLS_PER_SEC
+    }
 }
 
 /// The pan's position in time: the seconds the camera has moved after `t` seconds from the settle's start. It moves for
@@ -646,13 +688,14 @@ pub fn start(app: &mut App, choice: Choice) -> Result<(), String> {
 /// [`start`] on the named map (its file name in the game: `bench_autorun`'s `map=` line), or on the
 /// default one when None.
 pub fn start_on(app: &mut App, choice: Choice, map: Option<&str>) -> Result<(), String> {
-    start_run(app, choice, map, false, false)
+    start_run(app, choice, map, false, false, false)
 }
 
 /// [`start_on`] with the run's profiling and its pan cells: `profile` turns profiling on for this run only (its frames' stage
 /// lines, `RazdorBenchStages`, and the debug mode's GPU samples), as the trigger file's `profile` line asks; `pan` adds the
-/// lab's pan cells after the choice's (`pan_cells`), as its `pan` line asks.
-pub fn start_run(app: &mut App, choice: Choice, map: Option<&str>, profile: bool, pan: bool) -> Result<(), String> {
+/// lab's pan cells after the choice's (`pan_cells`), as its `pan` line asks; `far_pan` adds the far pan cell last
+/// (`far_pan_cells`, the `far-pan` line).
+pub fn start_run(app: &mut App, choice: Choice, map: Option<&str>, profile: bool, pan: bool, far_pan: bool) -> Result<(), String> {
     let Some(_) = app.dt_content.clone() else {
         return Err(tr("The test needs the game: the Discord Times folder.").to_string());
     };
@@ -660,7 +703,7 @@ pub fn start_run(app: &mut App, choice: Choice, map: Option<&str>, profile: bool
         Some(name) => app.scenarios.iter().position(|e| e.file == name).ok_or_else(|| format!("no map {name} in the game"))?,
         None => map_index(app).ok_or_else(|| tr("No map of the game was found.").to_string())?,
     };
-    let cells = cells_for(choice, pan);
+    let cells = cells_for(choice, pan, far_pan);
     let map = app.scenarios[map_index].file.clone();
     let saved = Saved {
         settings: app.audio.settings.clone(),
@@ -672,6 +715,7 @@ pub fn start_run(app: &mut App, choice: Choice, map: Option<&str>, profile: bool
     razdor::diag::set_forced_profile(profile);
     let profiled = if profile { " profile" } else { "" };
     let panned = if pan { " pan" } else { "" };
+    let panned = if far_pan { format!("{panned} far-pan") } else { panned.to_string() };
     let switches = razdor::lab::current().describe();
     let switches = if switches.is_empty() { String::new() } else { format!(" lab={switches}") };
     log_line(&format!("RazdorBench START choice={} cells={} map={}{profiled}{panned}{switches}", if choice == Choice::Mine { "mine" } else { "all" }, cells.len(), quoted(&map)));
@@ -711,6 +755,7 @@ fn keep_awake(on: bool) {
 /// to the settings window.
 fn restore(app: &mut App, saved: Option<Saved>) {
     super::world_view::set_bench_fit(false);
+    super::world_view::set_bench_zoom(None);
     keep_awake(false);
     razdor::diag::set_forced_profile(false);
     // The lab's switches go back to the environment's (a run's trigger file set them for this run only).
@@ -737,11 +782,14 @@ fn setup(app: &mut App, run: &mut Run) {
     let content = Arc::new(content.with_experimental(super::new_game::experimental_rules()));
     let mut game = Game::from_scenario(content, &app.scenarios[run.map_index].scenario, HeroClass::Knight);
     game.seed_events(0x5EED);
+    // Every cell's map is fully explored (the far pan cell too: the same loop for all cells).
     for y in 0..game.world.map.h {
         for x in 0..game.world.map.w {
             game.fog.mark((x, y));
         }
     }
+    // The far pan cell's zoom: about half the map's width in the view (the wheel's limits apply, `world_view`).
+    super::world_view::set_bench_zoom((cell.pos == Pos::FarPan).then(|| super::world_view::bench_far_pan_zoom(&game)));
     app.map_view.open_around_hero(&game);
     app.map_view.reset();
     app.map_view.forget_map();
@@ -768,37 +816,67 @@ pub fn before_frame(app: &mut App) {
                 }
             }
         }
-        pan_frame(app, &mut run);
+        if let Err(e) = pan_frame(app, &mut run) {
+            fail(app, run, &e);
+            return;
+        }
     }
     put_run(run);
 }
 
+/// The run stops with an error: the player's state comes back, nothing is kept, and the trigger file's run
+/// (if it is one) writes its error file.
+fn fail(app: &mut App, mut run: Box<Run>, why: &str) {
+    log_line(&format!("RazdorBench ERROR {why}"));
+    restore(app, run.saved.take());
+    super::bench_autorun::finished(Err(why.to_string()));
+    PHASE.with_borrow_mut(|p| *p = Phase::Closed);
+}
+
 /// Each frame of a pan cell's settle and measure: the camera is set to where the pan path has it after the time since the
-/// settle began (`pan_moved_secs`, `pan_offset`). The path's ends and the speed are logged once per cell.
-fn pan_frame(app: &mut App, run: &mut Run) {
-    let Some(cell) = run.cells.get(run.index).copied() else { return };
-    if cell.pos != Pos::Pan || !matches!(run.stage, Stage::Settle(_) | Stage::Measure { .. }) {
-        return;
+/// settle began (`moved_secs`, `pan_offset`). The path's ends and the speed are logged once per cell. A far pan cell whose
+/// path has no motion is an error (`Err`: the run stops, nothing is measured on a still map).
+fn pan_frame(app: &mut App, run: &mut Run) -> Result<(), String> {
+    let Some(cell) = run.cells.get(run.index).copied() else { return Ok(()) };
+    if !cell.pos.is_pan() || !matches!(run.stage, Stage::Settle(_) | Stage::Measure { .. }) {
+        return Ok(());
     }
-    let Some(game) = app.game.as_ref() else { return };
+    let Some(game) = app.game.as_ref() else { return Ok(()) };
     let now = Instant::now();
     let origin = *run.pan_origin.get_or_insert(now);
-    let path = *run.pan_path.get_or_insert_with(|| {
-        let path = super::world_view::bench_pan_path(game, app.map_view.zoom);
-        razdor::diag::log(&format!(
-            "bench pan: cell={} from={:.2} to={:.2} row={:.2} view_cells={:.2} speed={PAN_CELLS_PER_SEC} cells/s move={PAN_MOVE_SECS}s hold={PAN_HOLD_SECS}s",
-            cell.id(),
-            path.from,
-            path.to,
-            path.row,
-            path.view_cells
-        ));
-        path
-    });
+    let path = match run.pan_path {
+        Some(path) => path,
+        None => {
+            let path = super::world_view::bench_pan_path(game, app.map_view.zoom);
+            if cell.pos == Pos::FarPan && path.to - path.from == 0.0 {
+                let msg = format!("bench pan: cell={} error=no motion from={:.2} to={:.2}, the cell is not measured", cell.id(), path.from, path.to);
+                razdor::diag::log(&msg);
+                return Err(msg);
+            }
+            let speed = pan_speed(cell.pos, path.view_cells);
+            let (speed_txt, move_txt, hold_txt) = if cell.pos == Pos::FarPan {
+                (format!("{speed:.2}"), "continuous".to_string(), "0s".to_string())
+            } else {
+                (format!("{speed}"), format!("{PAN_MOVE_SECS}s"), format!("{PAN_HOLD_SECS}s"))
+            };
+            razdor::diag::log(&format!(
+                "bench pan: cell={} from={:.2} to={:.2} row={:.2} view_cells={:.2} speed={speed_txt} cells/s move={move_txt} hold={hold_txt}",
+                cell.id(),
+                path.from,
+                path.to,
+                path.row,
+                path.view_cells
+            ));
+            run.pan_path = Some(path);
+            path
+        }
+    };
     let t = now.duration_since(origin).as_secs_f64();
     let range = f64::from(path.to - path.from);
-    let x = f64::from(path.from) + pan_offset(pan_moved_secs(t), PAN_CELLS_PER_SEC, range);
+    let speed = pan_speed(cell.pos, path.view_cells);
+    let x = f64::from(path.from) + pan_offset(moved_secs(cell.pos, t), speed, range);
     super::world_view::bench_pan_look(game, &mut app.map_view, (x as f32, path.row));
+    Ok(())
 }
 
 /// Each frame after the work and the total time are known: the frame is measured if the cell is
@@ -857,7 +935,7 @@ pub fn sample(app: &mut App, work: Duration, total: Duration) {
     // The probe's samples of the cell (empty when the run is not profiled): the stage breakdown of its frames.
     let samples = if run.profile { razdor::frame_probe::cell_end() } else { Vec::new() };
     let stages = (!samples.is_empty()).then(|| razdor::frame_probe::stages_payload(&cell.id(), &samples));
-    let motion = (cell.pos == Pos::Pan).then(|| {
+    let motion = cell.pos.is_pan().then(|| {
         let (moving, fills, scrolls) = super::terrain::ground_steps();
         Motion {
             fills: fills.saturating_sub(run.steps_at.1),
@@ -1276,11 +1354,37 @@ mod tests {
     #[test]
     fn the_pan_cells_are_the_two_originals_after_the_choice() {
         assert_eq!(pan_cells().iter().map(Slot::id).collect::<Vec<_>>(), ["original-25d.pan", "original-flat.pan"]);
-        assert_eq!(cells_for(Choice::Mine, false), plan(Choice::Mine), "no pan line: the choice's cells alone");
-        let ids: Vec<String> = cells_for(Choice::Mine, true).iter().map(Slot::id).collect();
+        assert_eq!(cells_for(Choice::Mine, false, false), plan(Choice::Mine), "no pan line: the choice's cells alone");
+        let ids: Vec<String> = cells_for(Choice::Mine, true, false).iter().map(Slot::id).collect();
         assert_eq!(ids, ["mine.near", "mine.far", "original-25d.pan", "original-flat.pan"]);
-        assert!(!plan(Choice::All).iter().any(|c| c.pos == Pos::Pan), "the player's menu has no pan cell");
+        assert!(!plan(Choice::All).iter().any(|c| c.pos.is_pan()), "the player's menu has no pan cell");
         assert_eq!(Slot { config: ALL[4], pos: Pos::Pan }.name(), format!("{} · {}", tr("Original, flat"), tr("panning")));
+    }
+
+    #[test]
+    fn the_far_pan_line_adds_one_cell_last_on_the_players_settings() {
+        let ids: Vec<String> = cells_for(Choice::Mine, false, true).iter().map(Slot::id).collect();
+        assert_eq!(ids, ["mine.near", "mine.far", "mine.far-pan"], "one cell, last");
+        let all: Vec<String> = cells_for(Choice::Mine, true, true).iter().map(Slot::id).collect();
+        assert_eq!(all.last().map(String::as_str), Some("mine.far-pan"), "after the pan cells too");
+        assert_eq!(cells_for(Choice::Mine, true, true).len(), cells_for(Choice::Mine, true, false).len() + 1);
+        assert_eq!(far_pan_cells(), vec![Slot { config: MINE, pos: Pos::FarPan }]);
+        assert!(!plan(Choice::All).iter().any(|c| c.pos == Pos::FarPan), "the player's menu has no far pan cell");
+        assert!(!plan(Choice::Mine).iter().any(|c| c.pos.is_pan()), "the player's menu has no pan cell");
+    }
+
+    #[test]
+    fn the_far_pan_motion_never_holds_and_moves_a_quarter_view_a_second() {
+        // Every frame of the far pan cell moves: the moved time is the clock itself, through the hold windows too.
+        for i in 0..2000 {
+            let t = f64::from(i) * 0.01;
+            assert!((moved_secs(Pos::FarPan, t) - t).abs() < 1e-12, "no hold at {t}");
+        }
+        assert!(moved_secs(Pos::FarPan, 3.2) > moved_secs(Pos::FarPan, 3.1), "still moving in the hold window");
+        // The pan cells keep their hold.
+        assert_eq!(moved_secs(Pos::Pan, 3.2), moved_secs(Pos::Pan, 3.4));
+        assert!((pan_speed(Pos::FarPan, 100.0) - 25.0).abs() < 1e-9, "a quarter of 100 cells a second");
+        assert_eq!(pan_speed(Pos::Pan, 100.0), PAN_CELLS_PER_SEC, "the pan cells keep their speed");
     }
 
     #[test]

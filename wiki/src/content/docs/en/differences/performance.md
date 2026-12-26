@@ -39,7 +39,7 @@ The budget for a single frame at 60 FPS is 16.7 ms. Razdor uses only about 1-2% 
 
 ## Battery saver
 
-The **"Battery saver"** setting (the "Other" tab, off by default). When nothing happens on the map — no windows are open, the hero neither walks nor waits, no armies are shown, the camera and the pointer stand still, and you press nothing — new frames are drawn 10 times a second instead of at full rate. As soon as something happens, the frames run at full rate again. The game rules do not change.
+The **"Battery saver"** setting (the "Other" tab, off by default). When nothing happens on the map — no windows are open, the hero neither walks nor waits, no armies are shown, the camera and the pointer stand still, and you press nothing — new frames are drawn 10 times a second instead of at full rate. As soon as something happens, the frames run at full rate again. The game rules do not change. While it is on, the map stands still: no falling snow, weather, moving trees or water.
 
 ## The game in the background
 

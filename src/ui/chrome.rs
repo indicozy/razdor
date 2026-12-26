@@ -10,11 +10,13 @@
 
 use razdor::local;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use macroquad::prelude::*;
 
+use razdor::dt::data::BattleEffect;
 use razdor::dt::gfx::{self, Image};
 use razdor::dt::ini::Ini;
 use razdor::dt::preload;
@@ -105,6 +107,9 @@ pub fn set_install(dir: PathBuf) {
     for (path, _) in &old {
         preload::release(path);
     }
+    // Battle effects decoded for the old install are dropped with their channels: their results
+    // are never read.
+    EFFECTS.with(|p| p.borrow_mut().clear());
     CHROME.with(|c| {
         *c.borrow_mut() = Some(Chrome { dir, textures: HashMap::new(), visual_textures: HashMap::new(), visual_images: HashMap::new(), animations: HashMap::new(), texts: None, english_texts: None, english_fallback: None })
     });
@@ -256,10 +261,188 @@ local! {
     static WARM: RefCell<std::collections::VecDeque<(PathBuf, String)>> = RefCell::new(Default::default());
 }
 
+/// Battle effects decoded in the background ([`warm_battle_effects`]): the pending requests, the
+/// decodes still coming, and the decoded ones waiting for their textures.
+#[derive(Default)]
+struct EffectWarm {
+    /// The last request id made.
+    next_id: u64,
+    /// Keys requested and not made yet, with the id of their request. A result answers only the
+    /// request with its id, so one dropped by [`battle_effect`] or a clear is ignored.
+    queued: HashMap<String, u64>,
+    /// One channel per batch, each fed by its own thread.
+    batches: Vec<Receiver<Decoded>>,
+    /// Decoded, the front one first: its frames are uploaded one per step.
+    ready: VecDeque<Ready>,
+}
+
+/// A battle effect's decode from its thread: the key, the request's id, and its recoloured frames
+/// (`None`: the decode failed, and [`battle_effect`] makes it, logging the failure).
+type Decoded = (String, u64, Option<Vec<Image>>);
+
+struct Ready {
+    key: String,
+    images: VecDeque<Image>,
+    textures: Vec<Texture2D>,
+}
+
+/// What one upload step did.
+enum Step {
+    Idle,
+    Frame,
+    /// Every frame is made: the key and its textures (none when all of them failed).
+    Done(String, Vec<Texture2D>),
+}
+
+impl EffectWarm {
+    /// Forgets everything pending. The ids go on, so a result of an old request never matches.
+    fn clear(&mut self) {
+        let next_id = self.next_id;
+        *self = EffectWarm { next_id, ..Default::default() };
+    }
+
+    /// Takes the decodes the threads sent so far, without waiting for the rest.
+    fn take_results(&mut self) {
+        let mut open = Vec::new();
+        for rx in std::mem::take(&mut self.batches) {
+            loop {
+                match rx.try_recv() {
+                    Ok((key, id, images)) => self.accept(key, id, images),
+                    Err(TryRecvError::Empty) => {
+                        open.push(rx);
+                        break;
+                    }
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+        self.batches = open;
+    }
+
+    fn accept(&mut self, key: String, id: u64, images: Option<Vec<Image>>) {
+        if self.queued.get(&key) != Some(&id) {
+            return;
+        }
+        match images {
+            Some(images) => self.ready.push_back(Ready { key, images: images.into(), textures: Vec::new() }),
+            None => {
+                self.queued.remove(&key);
+            }
+        }
+    }
+
+    /// Drops the pending request of `key`: the synchronous path makes it instead.
+    fn drop_key(&mut self, key: &str) {
+        self.queued.remove(key);
+        self.ready.retain(|r| r.key != key);
+    }
+
+    /// Makes one texture of the front decoded effect, or finishes it.
+    fn upload_next(&mut self) -> Step {
+        let Some(front) = self.ready.front_mut() else { return Step::Idle };
+        if let Some(img) = front.images.pop_front() {
+            if let Some(t) = to_texture(&img) {
+                front.textures.push(t);
+            }
+            return Step::Frame;
+        }
+        let Some(done) = self.ready.pop_front() else { return Step::Idle };
+        self.queued.remove(&done.key);
+        Step::Done(done.key, done.textures)
+    }
+}
+
+local! {
+    static EFFECTS: RefCell<EffectWarm> = RefCell::new(Default::default());
+}
+
+/// The key of a battle effect's textures in `animations`.
+fn battle_effect_key(e: &BattleEffect) -> String {
+    format!("battle-effect:{}:{:?}:{}", e.file, e.rgb, e.alpha)
+}
+
+/// Starts decoding the battle effects of `effects` that are neither made nor requested, on one
+/// background thread (a logged job). [`warm`] makes their textures a few per frame, after its own
+/// queue, so the first use of an effect finds it made. A decode that fails is left to
+/// [`battle_effect`], which logs it. Nothing without an install, and nothing in snapshot runs.
+pub fn warm_battle_effects(effects: &[BattleEffect]) {
+    if std::env::var_os("RAZDOR_SNAPSHOT").is_some() {
+        return;
+    }
+    let Some(dir) = CHROME.with(|c| c.borrow().as_ref().map(|c| c.dir.clone())) else { return };
+    let batch: Vec<(String, u64, BattleEffect)> = EFFECTS.with(|p| {
+        let mut p = p.borrow_mut();
+        let mut batch: Vec<(String, u64, BattleEffect)> = Vec::new();
+        for e in effects {
+            if e.file.trim().is_empty() {
+                continue;
+            }
+            let key = battle_effect_key(e);
+            let made = CHROME.with(|c| c.borrow().as_ref().is_some_and(|c| c.animations.contains_key(&key)));
+            if made || p.queued.contains_key(&key) {
+                continue;
+            }
+            p.next_id += 1;
+            let id = p.next_id;
+            p.queued.insert(key.clone(), id);
+            batch.push((key, id, e.clone()));
+        }
+        batch
+    });
+    if batch.is_empty() {
+        return;
+    }
+    let keys: Vec<String> = batch.iter().map(|(k, _, _)| k.clone()).collect();
+    let (tx, rx) = mpsc::channel::<Decoded>();
+    let spawned = std::thread::Builder::new().name("battle-effects".into()).spawn(move || {
+        let _job = razdor::jobs::begin(razdor::jobs::Job::Effect, "");
+        for (key, id, e) in batch {
+            let images = battle_effect_images(&dir, &e).ok();
+            // The receiver is gone when the install changed: nothing more to do then.
+            if tx.send((key, id, images)).is_err() {
+                break;
+            }
+        }
+    });
+    EFFECTS.with(|p| {
+        let mut p = p.borrow_mut();
+        match spawned {
+            Ok(_) => p.batches.push(rx),
+            Err(err) => {
+                razdor::diag!("battle effect thread: {err}");
+                for key in &keys {
+                    p.queued.remove(key);
+                }
+            }
+        }
+    });
+}
+
+/// Makes the textures of the battle effects decoded in the background, one at a time, while the
+/// frame's budget lasts (see [`warm_battle_effects`]).
+fn upload_effects(start: web_time::Instant, budget_ms: f64) {
+    EFFECTS.with(|p| p.borrow_mut().take_results());
+    loop {
+        if start.elapsed().as_secs_f64() * 1000.0 >= budget_ms {
+            return;
+        }
+        match EFFECTS.with(|p| p.borrow_mut().upload_next()) {
+            Step::Idle => return,
+            Step::Frame => {}
+            Step::Done(key, textures) => CHROME.with(|c| {
+                if let Some(c) = c.borrow_mut().as_mut() {
+                    c.animations.entry(key).or_insert(if textures.is_empty() { None } else { Some(textures) });
+                }
+            }),
+        }
+    }
+}
+
 /// Uploads the textures of pictures the decode store has ready, a few per frame, within
 /// `budget_ms`, so that the first use of each finds it made (see
 /// [`preload::upload_within_budget`]). Pictures not decoded yet are kept for later frames.
-/// Returns the milliseconds it took.
+/// Battle effects decoded in the background come after them, within the same budget
+/// ([`warm_battle_effects`]). Returns the milliseconds it took.
 pub fn warm(budget_ms: f64) -> f64 {
     // Snapshot runs make their textures on demand, as before, so their frames stay the same.
     if std::env::var_os("RAZDOR_SNAPSHOT").is_some() {
@@ -291,6 +474,7 @@ pub fn warm(budget_ms: f64) -> f64 {
         );
         *w.borrow_mut() = queue;
     });
+    upload_effects(start, budget_ms);
     start.elapsed().as_secs_f64() * 1000.0
 }
 
@@ -821,38 +1005,49 @@ pub fn win_masked(name: &str, mask: &str) -> Option<Texture2D> {
 
 /// The frames of a battle effect (`Graphics/Battle/<file>.ugs`) with its colour and alpha
 /// offsets applied (0x4e1148), for [`premultiplied`] drawing; `None` without the file.
-pub fn battle_effect(e: &razdor::dt::data::BattleEffect) -> Option<Vec<Texture2D>> {
+pub fn battle_effect(e: &BattleEffect) -> Option<Vec<Texture2D>> {
     if e.file.trim().is_empty() {
         return None;
     }
-    let key = format!("battle-effect:{}:{:?}:{}", e.file, e.rgb, e.alpha);
+    let key = battle_effect_key(e);
     CHROME.with(|c| {
         let mut c = c.borrow_mut();
         let c = c.as_mut()?;
         if let Some(t) = c.animations.get(&key) {
             return t.clone();
         }
-        let t = find_file(&c.dir, &format!("Graphics/Battle/{}.ugs", e.file.trim()))
-            .and_then(|p| gfx::decode_file(&p))
+        // This path makes the effect now: a decode still pending for it is dropped, so that it is
+        // not inserted twice.
+        EFFECTS.with(|p| p.borrow_mut().drop_key(&key));
+        let t = battle_effect_images(&c.dir, e)
             .map_err(|err| razdor::diag!("Discord Times art: {}: {err}", e.file))
             .ok()
-            .map(|mut frames| {
-                frames
-                    .iter_mut()
-                    .filter_map(|f| {
-                        for p in f.rgba.chunks_exact_mut(4) {
-                            let (rgb, a5) = e.pixel([p[0], p[1], p[2], p[3]]);
-                            p[..3].copy_from_slice(&rgb);
-                            p[3] = (a5 as u32 * 255 / 31) as u8;
-                        }
-                        to_texture(f)
-                    })
-                    .collect::<Vec<_>>()
-            })
+            .map(|frames| frames.iter().filter_map(to_texture).collect::<Vec<_>>())
             .filter(|v| !v.is_empty());
         c.animations.insert(key, t.clone());
         t
     })
+}
+
+/// The frames of battle effect `e` (`Graphics/Battle/<file>.ugs`) decoded and recoloured (0x4e1148),
+/// as pixels: the part of [`battle_effect`] that needs no macroquad, so [`warm_battle_effects`]
+/// runs it on a thread. `Err` names the file or decode that failed.
+pub fn battle_effect_images(dir: &Path, e: &BattleEffect) -> Result<Vec<Image>, String> {
+    let path = find_file(dir, &format!("Graphics/Battle/{}.ugs", e.file.trim())).map_err(|err| err.to_string())?;
+    let mut frames = gfx::decode_file(&path).map_err(|err| err.to_string())?;
+    for f in frames.iter_mut() {
+        recolour(f, e);
+    }
+    Ok(frames)
+}
+
+/// The colour and alpha offsets of `e` applied to every pixel of `img`.
+fn recolour(img: &mut Image, e: &BattleEffect) {
+    for p in img.rgba.chunks_exact_mut(4) {
+        let (rgb, a5) = e.pixel([p[0], p[1], p[2], p[3]]);
+        p[..3].copy_from_slice(&rgb);
+        p[3] = (a5 as u32 * 255 / 31) as u8;
+    }
 }
 
 /// Every frame of an animation (`Graphics/<rel>`); additive ones are made to glow.
@@ -3269,6 +3464,58 @@ pub fn effect(rel: &str, c: Vec2, size: f32, t: f32, color: Color) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The battle effect's recolour is the per-pixel loop it was before the split, and its first
+    /// pixel is the value `BattleEffect::pixel` gives (5-bit alpha 1 becomes 8).
+    #[test]
+    fn the_battle_effect_recolour_is_the_old_per_pixel_result() {
+        let e = BattleEffect { file: "--KUSKI".into(), rgb: [0, -70, -150], alpha: -200, y: 20 };
+        let rgba = vec![255, 255, 255, 0, 0, 0, 0, 0, 10, 200, 30, 128, 255, 0, 255, 255];
+        let mut img = Image { width: 4, height: 1, rgba: rgba.clone() };
+        recolour(&mut img, &e);
+        assert_eq!(&img.rgba[..4], &[255, 185, 105, 8]);
+        let mut want = rgba;
+        for p in want.chunks_exact_mut(4) {
+            let (rgb, a5) = e.pixel([p[0], p[1], p[2], p[3]]);
+            p[..3].copy_from_slice(&rgb);
+            p[3] = (a5 as u32 * 255 / 31) as u8;
+        }
+        assert_eq!(img.rgba, want);
+    }
+
+    fn one_pixel() -> Image {
+        Image { width: 1, height: 1, rgba: vec![1, 2, 3, 4] }
+    }
+
+    /// A decode that arrives after the install changed is dropped: its channel is gone.
+    #[test]
+    fn a_decode_is_dropped_after_a_clear() {
+        let mut w = EffectWarm { next_id: 1, ..Default::default() };
+        let (tx, rx) = mpsc::channel::<Decoded>();
+        w.queued.insert("k".into(), 1);
+        w.batches.push(rx);
+        w.clear();
+        assert!(tx.send(("k".into(), 1, Some(vec![one_pixel()]))).is_err(), "the receiver is gone with the clear");
+        w.take_results();
+        assert!(w.ready.is_empty() && w.queued.is_empty() && w.batches.is_empty());
+        assert_eq!(w.next_id, 1, "the ids go on after a clear");
+    }
+
+    /// A result answers only the request with its id: one for a dropped request, or an old id,
+    /// is ignored; the synchronous path's drop leaves nothing to insert.
+    #[test]
+    fn a_result_for_a_dropped_or_old_request_is_ignored() {
+        let mut w = EffectWarm::default();
+        w.queued.insert("k".into(), 2);
+        w.accept("k".into(), 1, Some(vec![one_pixel()]));
+        assert!(w.ready.is_empty(), "an old id does not answer the newer request");
+        w.accept("k".into(), 2, Some(vec![one_pixel()]));
+        assert_eq!(w.ready.len(), 1);
+        w.drop_key("k");
+        assert!(w.ready.is_empty() && w.queued.is_empty());
+        w.accept("k".into(), 2, Some(vec![one_pixel()]));
+        assert!(w.ready.is_empty(), "a late result of a dropped request is not inserted");
+    }
 
     /// A phone's close click area is 44 dp at dp 2.75, its bottom never below the strip's, it holds
     /// the drawn cross, and it reaches up and right of it; the desktop's is the cross itself.

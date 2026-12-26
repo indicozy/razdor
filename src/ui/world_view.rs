@@ -53,6 +53,7 @@ use super::saves::{self, Back, LoadView, SaveView};
 
 /// The flat view's sprite fast path (option f, `RAZDOR_FLAT_FAST`).
 mod flat_fast;
+mod pan_buffer;
 /// The static records of the standing objects, read by both fast paths (option f, `object_records`).
 mod object_records;
 /// The 2.5D view's sprite fast path (option f, stage 2, `RAZDOR_DEPTH_FAST`).
@@ -168,6 +169,34 @@ static BENCH_FIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 pub fn set_bench_fit(on: bool) {
     BENCH_FIT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The performance test's far pan cell's zoom (`bench::setup`): the zoom's bits, 0 for none. Set per cell, off after the test.
+static BENCH_ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_bench_zoom(zoom: Option<f32>) {
+    BENCH_ZOOM.store(zoom.map_or(0, f32::to_bits), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The zoom the performance test's zoom override asks for, if one is set (`set_bench_zoom`).
+fn bench_zoom() -> Option<f32> {
+    let bits = BENCH_ZOOM.load(std::sync::atomic::Ordering::Relaxed);
+    (bits != 0).then(|| f32::from_bits(bits))
+}
+
+/// The zoom at which a view `view_w` screen pixels wide shows `view_w / (px_per_cell * zoom)` cells: `px_per_cell` is the
+/// screen pixels a cell takes at zoom 1 (`PX * map_scale()`). About half the map's width (`map_w` cells) is the answer.
+/// Not clamped here: the zoom limits are the wheel's (`world_frame`).
+pub fn far_pan_zoom(map_w: f32, view_w: f32, px_per_cell: f32) -> f32 {
+    if map_w <= 0.0 || view_w <= 0.0 || px_per_cell <= 0.0 {
+        return ZOOM_RANGE.0;
+    }
+    view_w / (px_per_cell * map_w / 2.0)
+}
+
+/// [`far_pan_zoom`] for the map of `game` in the map view as it is now.
+pub fn bench_far_pan_zoom(game: &Game) -> f32 {
+    far_pan_zoom(game.world.map.w as f32, map_area().w, PX * map_scale())
 }
 
 /// The performance test's pan (lab only, `bench::Pos::Pan`): the camera's path along the map's middle row, in cells. `from`
@@ -3780,6 +3809,24 @@ struct ObjKey {
     cam: [u32; 11],
 }
 
+impl ObjKey {
+    fn of(map: usize, objects: usize, cam: &Camera, fog: (u64, bool, i32, i32), range: [i32; 7]) -> ObjKey {
+        let bits = |r: Rect| [r.x, r.y, r.w, r.h].map(f32::to_bits);
+        let ([vx, vy, vw, vh], [dx, dy, dw, dh]) = (bits(cam.view), bits(cam.draw));
+        let cam_bits = [cam.origin.x.to_bits(), cam.origin.y.to_bits(), cam.scale.to_bits(), vx, vy, vw, vh, dx, dy, dw, dh];
+        ObjKey { map, objects, grid: cam.grid, fog, range, cam: cam_bits }
+    }
+
+    /// The key without the camera's place and the drawn rectangle: what a buffer of the whole map depends on (`pan_buffer`).
+    fn anywhere(&self) -> ObjKey {
+        let mut cam = self.cam;
+        for place in [0, 1, 3, 4, 7, 8] {
+            cam[place] = 0;
+        }
+        ObjKey { map: self.map, objects: self.objects, grid: self.grid, fog: self.fog, range: [0; 7], cam }
+    }
+}
+
 /// The flat view's object list of one frame: the objects of the drawn rectangle (`rows`, indices into the map's objects),
 /// their `seen` flags, and the sort entries of the standing ones (not the hills), in the painter's pushes' order.
 struct ObjMemo {
@@ -5709,19 +5756,29 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
     // The objects of the drawn columns and rows (the chunks overlapping them): `seen` tests the same columns.
     // The flat view keeps them (`OBJ_MEMO`): a frame with the same key (the window, the camera's scale, the rectangle,
     // the fog's generation) takes the last frame's rows, flags and sort entries, which it would compute again the same.
-    let key = ObjKey {
-        map: std::ptr::from_ref(map) as usize,
-        objects: map.objects.len(),
-        grid: cam.grid,
-        fog: (fog.generation(), fog.enabled, fog.w, fog.h),
-        range: [c0, c1, r0, r1, side, up, below],
-        cam: [cam.origin.x.to_bits(), cam.origin.y.to_bits(), cam.scale.to_bits(), cam.view.x.to_bits(), cam.view.y.to_bits(), cam.view.w.to_bits(), cam.view.h.to_bits(), cam.draw.x.to_bits(), cam.draw.y.to_bits(), cam.draw.w.to_bits(), cam.draw.h.to_bits()],
-    };
+    let key = ObjKey::of(std::ptr::from_ref(map) as usize, map.objects.len(), cam, (fog.generation(), fog.enabled, fog.w, fog.h), [c0, c1, r0, r1, side, up, below]);
     // The lab's static draws (`static_draw`, A′): the frame's key for them, read before `key` moves below.
-    let static_key = static_draw::enabled().then(|| static_draw_key(&key, &ctx, lit, art));
-    let hit = if tilted { None } else { OBJ_MEMO.with_borrow_mut(Option::take).filter(|m| m.key == key) };
+    // The frame's key for the flat pass's quad cache (`flat_fast`) and, with the switch, the static draws.
+    let pass_key = static_draw_key(&key, &ctx, lit, art);
+    let static_key = static_draw::enabled().then(|| pass_key.clone());
+    // Razdor's decorations (`decor`, `RAZDOR_DECOR=1`): pushed below.
+    let decor = decor::for_map(game);
+    // The pan buffer (`pan_buffer`): on a frame whose camera moved, zoomed out, the standing objects come from it
+    // and no object list is made. Its hills are drawn as before.
+    let pan_ok = pan_buffer::enabled() && !tilted && ctx.sun.is_none() && lit_lights.is_empty() && decor.is_none() && super::sharp::fog_cell_is_zero();
+    let mut way = pan_buffer::begin(pan_ok, cam, r0 - up..r1 + below, || {
+        let (perspective, raster) = super::sharp::pass_factors();
+        (static_draw_key(&key.anywhere(), &ctx, lit, art), [SPRITE_VIS.with(std::cell::Cell::get), perspective, raster].map(f32::to_bits))
+    });
+    let panned = matches!(way, pan_buffer::Frame::Pan(_));
+    let hit = if tilted || panned { None } else { OBJ_MEMO.with_borrow_mut(Option::take).filter(|m| m.key == key) };
     let reused = hit.is_some();
     let ObjMemo { key, rows, seen_row, mut entries } = hit.unwrap_or_else(|| {
+        if panned {
+            let drawn = |o: &Decoration| (c0 - side..c1 + side).contains(&o.tile.0) && (r0 - up..r1 + below).contains(&o.tile.1);
+            let rows: Vec<u32> = pan_buffer::hills().into_iter().filter(|&i| drawn(&map.objects[i as usize])).collect();
+            return ObjMemo { key, seen_row: vec![true; rows.len()], rows, entries: Vec::new() };
+        }
         let rows = map.objects_in_rect(c0 - side, c1 + side, r0 - up, r1 + below);
         let seen_row: Vec<bool> = rows.iter().map(|&i| seen(&map.objects[i as usize])).collect();
         ObjMemo { key, rows, seen_row, entries: Vec::new() }
@@ -5949,12 +6006,11 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
         items.push((sprite_key(cam, s.cell, cam.to_screen(s.at), LAYER_SPELL_ABOVE), Drawable::Spell(3)));
     }
     // The flat view's object list is kept for the next frame (`OBJ_MEMO`); nothing below reads the rows.
-    if !tilted {
+    if !tilted && !panned {
         OBJ_MEMO.with_borrow_mut(|m| *m = Some(ObjMemo { key, rows, seen_row, entries }));
     }
     // Razdor's decorations (`decor`, `RAZDOR_DECOR=1`): the map kit's small sprites, pushed as the map's own objects
     // (the same seen test, the same sort key; their pictures, sway and fog are the objects' own). Off: none is pushed.
-    let decor = decor::for_map(game);
     if let Some(list) = decor.as_ref() {
         for j in decor::rows(list, r0 - up, r1 + below) {
             let o = &list[j];
@@ -5978,7 +6034,7 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
     }), tilted);
     super::replay_floor::sprites(replay_key, !game.moving(), || super::sharp::session_pass(!tilted, lit, || {
         // The flat view's objects on the fast path (`flat_fast`), when it is on; the old path draws the rest.
-        let mut fast = flat_fast::Pass::begin(map, art, cam, &ctx);
+        let mut fast = flat_fast::Pass::begin(map, art, cam, &ctx, &pass_key);
         // The 2.5D view's objects on its fast path (`depth_fast`); the flat view's and the 2.5D's are never both on.
         let mut deep = depth_fast::Pass::begin(map, art, cam, &ctx);
         let old_object = |o: &Decoration, foot: Vec2| {
@@ -5998,7 +6054,27 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
                 });
             }
         };
-        for (k, d) in items.iter().map(|(_, d)| d).enumerate() {
+        // The pan buffer's build: every seen object of the map, whatever the view.
+        let build_pan = |fp: &mut flat_fast::Pass, stable: pan_buffer::Stable| {
+            let seen_anywhere = |o: &Decoration| razdor::rules::map::object_cells(o).any(|t| fog.explored_near(t, minimap::FEATHER));
+            let all = map.objects.iter().enumerate().filter(|(_, o)| seen_anywhere(o));
+            let (hills, standing): (Vec<_>, Vec<_>) = all.partition(|(_, o)| hill(o));
+            let standing = standing.into_iter().map(|(i, o)| (cell_pass_key(o.tile, object_layer(o.class)), i as u32)).collect();
+            pan_buffer::build(fp, &ctx, cam, stable, standing, hills.into_iter().map(|(i, _)| i as u32).collect());
+        };
+        if let (pan_buffer::Frame::Pan(drawer), Some(fp)) = (&mut way, fast.as_mut()) {
+            drawer.start(fp, &ctx, cam);
+        }
+        for (k, (sort_key, d)) in items.iter().enumerate() {
+            if let (pan_buffer::Frame::Pan(drawer), Some(fp)) = (&mut way, fast.as_ref()) {
+                drawer.before(fp, *sort_key);
+            }
+            // The flat fast path's gathered quads go out before anything that is not one of its objects draws.
+            if !matches!(d, Drawable::Object(..)) {
+                if let Some(fp) = fast.as_mut() {
+                    fp.flush();
+                }
+            }
             match d {
                 Drawable::Object(i, foot) => {
                     let candidate = (!(map.objects[*i as usize].class == object_class::TREES && ctx.anim != 0.0)).then_some(*i);
@@ -6097,7 +6173,13 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
                 }
             }
         }
-        if let Some(fp) = fast {
+        if let Some(mut fp) = fast {
+            fp.flush();
+            match way {
+                pan_buffer::Frame::Pan(mut drawer) => drawer.finish(&fp),
+                pan_buffer::Frame::Build(stable) => build_pan(&mut fp, stable),
+                pan_buffer::Frame::Normal => {}
+            }
             fp.finish();
         }
         if let Some(dp) = deep {
@@ -7500,6 +7582,22 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
     // zoom the settings' range cannot reach).
     if map_fit_env() {
         view.zoom = lo;
+    }
+    // The performance test's far pan cell (`bench::setup`): about half the map's width, within the wheel's limits.
+    if let Some(z) = bench_zoom() {
+        view.zoom = z.clamp(lo, ZOOM_WHEEL_MAX);
+    }
+    // A snapshot's moving camera (`RAZDOR_SCENE_MAP_PAN`): the far pan cell's zoom on the explored map, a step a frame.
+    if let Some(step) = super::snapshot::map_pan() {
+        for y in 0..game.fog.h {
+            for x in 0..game.fog.w {
+                game.fog.mark((x, y));
+            }
+        }
+        view.zoom = bench_far_pan_zoom(game).clamp(lo, ZOOM_WHEEL_MAX);
+        let path = bench_pan_path(game, view.zoom);
+        let from = view.look.map_or(path.from, |l| l.0.max(path.from));
+        view.look = Some(Camera::looking_at(game, view.zoom, (from + step, path.row)).centre());
     }
     // PageUp and PageDown tilt the 2.5D view, 5° a press; Q and E turn it 45° (the flat view
     // ignores them). The shown yaw eases toward its target every frame.
@@ -9134,6 +9232,21 @@ mod tests {
         assert_eq!(zoom_floor(0.0, h, view), ZOOM_RANGE.0);
         assert_eq!(zoom_floor(f32::NAN, h, view), ZOOM_RANGE.0);
         assert_eq!(zoom_floor(w, f32::INFINITY, view), ZOOM_RANGE.0);
+    }
+
+    #[test]
+    fn the_far_pan_zoom_shows_about_half_the_map_width_in_both_windows() {
+        // A 200-cell map (its rows half a cell high) on a phone's portrait window and a desktop's landscape one, the map
+        // view as the whole window (no bar). Half the map's width is 100 cells across, and the zoom's limits allow it.
+        for (w, h) in [(1080.0, 2337.0), (1280.0, 800.0)] {
+            let view = map_area_in(w, h, 0.0);
+            let zoom = far_pan_zoom(200.0, view.w, PX);
+            let lo = zoom_floor(200.0 * PX, 200.0 * 0.5 * PX, view);
+            assert!(zoom >= lo && zoom <= ZOOM_WHEEL_MAX, "{w}x{h}: zoom {zoom} within {lo}..{ZOOM_WHEEL_MAX}");
+            let cells = view.w / (PX * zoom);
+            assert!((cells - 100.0).abs() < 0.5, "{w}x{h}: {cells} cells across");
+        }
+        assert_eq!(far_pan_zoom(0.0, 1000.0, PX), ZOOM_RANGE.0, "no map, no zoom");
     }
 
     #[test]

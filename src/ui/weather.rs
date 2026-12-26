@@ -38,12 +38,20 @@ pub fn on_at(now: f64) -> bool {
 
 /// The settings and the holiday alone (pure of the look).
 fn weather_wanted() -> bool {
-    pass_wanted(ON.load(Ordering::Relaxed), holiday::on(), holiday::snowfall())
+    pass_wanted(ON.load(Ordering::Relaxed), holiday::on(), holiday::map_snowfall())
 }
 
 local! {
     /// The map's look (`set_look`): its snow (None: the look has none) and the real time it was set.
     static LOOK: Cell<Option<(Option<f32>, f64)>> = const { Cell::new(None) };
+    /// Whether the look's falling snow is drawn (`set_look_snow`): off under the battery saver.
+    static LOOK_SNOW: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Takes the look's falling snow in, every frame (from `display::follow_settings`): off under the battery saver,
+/// so the map's look draws no falling snow. The snow on the land is the terrain's own and stays.
+pub fn set_look_snow(on: bool) {
+    LOOK_SNOW.set(on);
 }
 
 /// Seconds without a look's frame after which the look counts as left.
@@ -62,6 +70,9 @@ pub fn clear_look() {
 /// The look's snow held at real time `now`: Some when the look was set a moment ago and has a snow.
 pub fn look_snow_at(now: f64) -> Option<f32> {
     let (snow, at) = LOOK.get()?;
+    if !LOOK_SNOW.get() {
+        return None;
+    }
     (now - at <= LOOK_GAP).then_some(snow).flatten()
 }
 
@@ -471,7 +482,7 @@ pub fn frame_levels(schedule: &Schedule, t: f64, now: f64) -> Option<Levels> {
         None => {
             let target = Levels::at(schedule, t);
             let target = if holiday::on() { holiday_levels(target) } else { target };
-            without_snowfall(target, holiday::snowfall())
+            without_snowfall(target, holiday::map_snowfall())
         }
     };
     let (shown, at) = SHOWN.get().unwrap_or((target, now));
@@ -1344,6 +1355,8 @@ mod tests {
         forget();
         set_pref(false);
         holiday::set_snowfall(true);
+        holiday::set_map_snowfall(true);
+        set_look_snow(true);
     }
 
     #[test]
@@ -1352,7 +1365,7 @@ mod tests {
         reset_look();
         let now = 10.0;
         for snowfall in [false, true] {
-            holiday::set_snowfall(snowfall);
+            holiday::set_map_snowfall(snowfall);
             forget();
             set_look(Some(0.7), now);
             let levels = frame_levels(&schedule(1), 0.5, now).expect("the look's snow shows");
@@ -1406,6 +1419,23 @@ mod tests {
         forget();
         assert!(!ON.load(Ordering::Relaxed), "the switch stays off after the look");
         assert!(holiday::snowfall(), "snowfall stays on after the look");
+        reset_look();
+    }
+
+    #[test]
+    fn the_battery_saver_takes_the_look_snow_and_the_holiday_snow_out() {
+        let _switch = lock_switch();
+        reset_look();
+        let now = 10.0;
+        set_look(Some(0.5), now);
+        assert!(on_at(now), "the look's snow falls with the saver off");
+        set_look_snow(false);
+        assert_eq!(look_snow_at(now), None, "the saver: the look has no falling snow");
+        assert!(!on_at(now), "the saver: no weather pass for the look");
+        set_look_snow(true);
+        holiday::set_map_snowfall(false);
+        assert!(!pass_wanted(false, true, holiday::map_snowfall()), "the holiday look's snow is off on the map");
+        assert!(holiday::snowfall(), "the menu's snow follows «Снегопад» alone");
         reset_look();
     }
 }

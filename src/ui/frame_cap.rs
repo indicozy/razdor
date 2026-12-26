@@ -109,8 +109,9 @@ fn cap_inputs() -> (u32, bool) {
     (base, saver)
 }
 
-/// The idle frame rate of «Экономия батареи» (the owner's request 2026-11-11: 5 to 10 a second, so the map's
-/// animations still tick slowly).
+/// The idle frame rate of «Экономия батареи» (the owner's request 2026-11-11). Since 2026-12-26 the saver stills the
+/// map itself (`display::map_prefs`: no animation, weather or snow), so the idle frames only keep the menus and the
+/// input responsive at this rate; the rate itself is unchanged.
 pub const IDLE_FPS: u32 = 10;
 
 /// The cap of a frame: `base`, but after an idle frame with the battery saver on, no more than [`IDLE_FPS`].
