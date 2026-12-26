@@ -8,8 +8,10 @@
 //! drawn as before, each at its sorted place: the quads up to its key first.
 //!
 //! The key is the static draws' key without the camera's place and the drawn rectangle. A new key takes the old way for
-//! its first moving or still frames, and the buffer is built at the end of the [`SETTLE_FRAMES`]th (a walk changes the
-//! fog at every step, so a key that changes often never builds). A new sway step (the trees' lean) moves the buffer's
+//! its first frames, moving or still, and the buffer is built at the end of the [`SETTLE_FRAMES`]th (a walk changes the
+//! fog at every step, so a key that changes often never builds). A still camera draws from the buffer once it is made
+//! at its place (the shift is then 0): a still frame at another place takes the old way until the camera has rested
+//! [`REST_FRAMES`] still frames in a row, then builds it there. A new sway step (the trees' lean) moves the buffer's
 //! trees in place inside the frame (`RAZDOR_PAN_PATCH=0`: the whole buffer is built again): the top corners' x, and
 //! the geometry of the chunks that hold a tree. The buffer keeps its anchor, so the shift stays.
 //! Not used: on a frame whose scale changed or on the first frame, close up ([`MAX_SCALE`]), in the 2.5D view, with the
@@ -31,10 +33,13 @@ use super::{cell_pass_key, Camera, FrameCtx};
 
 /// The screen pixels a cell takes from which the buffer is not used (close up the old way draws few objects).
 const MAX_SCALE: f32 = 12.0;
-/// The moving frames one key must hold before its buffer is built. The key includes the fog, which changes at every
-/// step of a walking hero (0.15 s a step by default, 0.4 s at the slowest): a buffer built per step is wasted, so a
-/// walk is drawn the old way until the fog stays.
+/// The frames (moving or still) one key must hold before its buffer is built. The key includes the fog, which changes
+/// at every step of a walking hero (0.15 s a step by default, 0.4 s at the slowest): a buffer built per step is wasted,
+/// so a walk is drawn the old way until the fog stays.
 const SETTLE_FRAMES: u32 = 30;
+/// The still frames in a row before a buffer anchored elsewhere is rebuilt at the resting place. A slow drag often rests
+/// the finger for a frame or two between moves: a rebuild at each rest would redo the whole buffer again and again.
+const REST_FRAMES: u32 = 8;
 /// The quads of one geometry: four vertices each, and the indices are u16.
 const CHUNK_QUADS: usize = 16_384;
 /// The column every row's keys start from ([`cell_pass_key`] takes columns from -64 on).
@@ -84,10 +89,12 @@ struct Store {
     buffer: Option<Buffer>,
     /// The last key that cannot be buffered: one of its objects needs the old path.
     refused: Option<Stable>,
-    /// The key the last moving frames wanted, and how many frames it has held.
+    /// The key the last frames (moving or still) wanted, and how many frames it has held.
     waiting: Option<(Stable, u32)>,
     /// The last frame's camera: the screen place of the world's origin, and the scale.
     last: Option<(Vec2, f32)>,
+    /// The still frames in a row up to the last frame (see [`count_rest`]).
+    rest: u32,
     /// Geometry no draw uses any more, with the submission count at its retirement (as `static_draw`'s).
     retired: Vec<(u64, StaticGeometry)>,
     stats: Stats,
@@ -95,6 +102,65 @@ struct Store {
 
 local! {
     static STORE: RefCell<Store> = RefCell::new(Store::default());
+}
+
+/// How the camera moved since the last frame: `Moved` at the same scale and another place, `Still` at the same scale
+/// and place, `Other` at another scale, on the first frame, or with the still switch off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Motion {
+    Other,
+    Moved,
+    Still,
+}
+
+/// The buffer for this frame's key: none, anchored at this frame's place, or anchored elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Held {
+    Nothing,
+    Here,
+    Elsewhere,
+}
+
+/// The frame's way: the old way, from the buffer, or the old way with the buffer made at this camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    Normal,
+    Pan,
+    Build,
+}
+
+/// How the camera moved: `last` is the last frame's place and scale, `here` this frame's place.
+pub fn motion_of(last: Option<(Vec2, f32)>, scale: f32, here: Vec2, still_on: bool) -> Motion {
+    match last {
+        Some((at, s)) if s == scale && at != here => Motion::Moved,
+        Some((at, s)) if s == scale && at == here && still_on => Motion::Still,
+        _ => Motion::Other,
+    }
+}
+
+/// Counts the still frames in a row: a still frame adds one, any other motion starts the count again (also when the
+/// frame is not in play). Returns whether this frame is at least the [`REST_FRAMES`]th still one in a row.
+fn count_rest(rest: &mut u32, motion: Motion) -> bool {
+    *rest = if motion == Motion::Still { rest.saturating_add(1) } else { 0 };
+    *rest >= REST_FRAMES
+}
+
+/// The frame's way. `eligible`: the switch and the view allow the buffer; `zoomed`: the scale is under [`MAX_SCALE`];
+/// `held`: the buffer for this frame's key; `refused`: this key cannot be buffered; `rested`: this frame is at least the
+/// [`REST_FRAMES`]th still one in a row. `settled` counts the frame for the key and tells whether it has held
+/// [`SETTLE_FRAMES`]: it is asked only for a frame that would build a buffer for a new key.
+pub fn decide(eligible: bool, zoomed: bool, motion: Motion, held: Held, refused: bool, rested: bool, settled: impl FnOnce() -> bool) -> Way {
+    if !(eligible && zoomed && motion != Motion::Other) {
+        return Way::Normal;
+    }
+    match (held, motion) {
+        (Held::Here, _) | (Held::Elsewhere, Motion::Moved) => Way::Pan,
+        (Held::Elsewhere, _) if rested => Way::Build,
+        (Held::Elsewhere, _) => Way::Normal,
+        (Held::Nothing, _) if refused => Way::Normal,
+        (Held::Nothing, _) if settled() => Way::Build,
+        (Held::Nothing, _) => Way::Normal,
+    }
 }
 
 /// How this frame draws its objects.
@@ -136,19 +202,24 @@ pub fn begin(eligible: bool, cam: &Camera, rows: Range<i32>, stable: impl FnOnce
         let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut s.retired).into_iter().partition(|(at, _)| *at < now);
         s.retired = keep;
         let last = s.last.replace((here, cam.scale));
-        let moved = last.is_some_and(|(at, scale)| scale == cam.scale && at != here);
-        if !(eligible && moved && cam.scale < MAX_SCALE) {
+        let zoomed = cam.scale < MAX_SCALE;
+        let motion = motion_of(last, cam.scale, here, !razdor::lab::pan_still_off());
+        let rested = count_rest(&mut s.rest, motion);
+        if !(eligible && zoomed && motion != Motion::Other) {
             s.stats.normal += 1;
             return (Frame::Normal, done);
         }
-        let stable = stable();
-        let frame = match &s.buffer {
-            Some(b) if b.stable == stable => Frame::Pan(Drawer::new(&b.keys, rows, here - b.anchor)),
-            _ if s.refused.as_ref() == Some(&stable) => Frame::Normal,
-            _ => match settle(&mut s.waiting, stable) {
-                Some(stable) => Frame::Build(stable),
-                None => Frame::Normal,
-            },
+        let key = stable();
+        let held = match &s.buffer {
+            Some(b) if b.stable == key => if b.anchor == here { Held::Here } else { Held::Elsewhere },
+            _ => Held::Nothing,
+        };
+        let refused = s.refused.as_ref() == Some(&key);
+        let way = decide(eligible, zoomed, motion, held, refused, rested, || settle(&mut s.waiting, key.clone()).is_some());
+        let frame = match (way, &s.buffer) {
+            (Way::Pan, Some(b)) => Frame::Pan(Drawer::new(&b.keys, rows, here - b.anchor)),
+            (Way::Build, _) => Frame::Build(key),
+            _ => Frame::Normal,
         };
         if matches!(frame, Frame::Pan(_)) {
             s.stats.pan += 1;
@@ -164,7 +235,7 @@ pub fn begin(eligible: bool, cam: &Camera, rows: Range<i32>, stable: impl FnOnce
     frame
 }
 
-/// Counts a moving frame for its key: the same key as `waiting` counts one more, another key restarts at 1. Returns the
+/// Counts a frame for its key: the same key as `waiting` counts one more, another key restarts at 1. Returns the
 /// key when it has held [`SETTLE_FRAMES`] frames (then `waiting` is clear), else `None`.
 fn settle<K: PartialEq>(waiting: &mut Option<(K, u32)>, key: K) -> Option<K> {
     let count = match waiting.take() {
@@ -290,7 +361,7 @@ fn patch(fp: &Pass, step: i64) {
     });
 }
 
-/// A moving frame's draws from the buffer: the quads of the rows in view, in order, stopped at each other item.
+/// A frame's draws from the buffer: the quads of the rows in view, in order, stopped at each other item.
 pub struct Drawer {
     rows: Range<i32>,
     cursor: Cursor,
@@ -507,6 +578,172 @@ mod tests {
                 assert!(settle(&mut waiting, block % 2).is_none(), "block {block}");
             }
         }
+    }
+
+    /// The way for each row of (eligible, zoomed, motion, buffer, refused, settled), and whether `settled` is asked.
+    #[test]
+    fn the_way_table() {
+        use Held::*;
+        use Motion::*;
+        use Way::*;
+        let rows = [
+            (false, true, Moved, Nothing, false, true, false, Normal, false),
+            (true, false, Moved, Nothing, false, true, false, Normal, false),
+            (true, true, Other, Nothing, false, true, false, Normal, false),
+            (true, true, Other, Here, false, true, false, Normal, false),
+            (true, false, Still, Elsewhere, false, true, true, Normal, false),
+            (false, true, Still, Elsewhere, false, true, true, Normal, false),
+            (true, true, Moved, Here, false, false, false, Pan, false),
+            (true, true, Still, Here, false, false, false, Pan, false),
+            (true, true, Moved, Elsewhere, false, false, false, Pan, false),
+            (true, true, Still, Elsewhere, false, false, true, Build, false),
+            (true, true, Still, Elsewhere, false, false, false, Normal, false),
+            (true, true, Still, Elsewhere, false, true, false, Normal, false),
+            (true, true, Moved, Nothing, true, true, false, Normal, false),
+            (true, true, Still, Nothing, true, true, true, Normal, false),
+            (true, true, Moved, Nothing, false, true, false, Build, true),
+            (true, true, Still, Nothing, false, true, false, Build, true),
+            (true, true, Moved, Nothing, false, false, false, Normal, true),
+            (true, true, Still, Nothing, false, false, false, Normal, true),
+        ];
+        for (eligible, zoomed, motion, held, refused, settled, rested, want, asked) in rows {
+            let mut calls = 0;
+            let got = decide(eligible, zoomed, motion, held, refused, rested, || {
+                calls += 1;
+                settled
+            });
+            let row = format!("{eligible} {zoomed} {motion:?} {held:?} refused {refused} settled {settled} rested {rested}");
+            assert_eq!(got, want, "{row}");
+            assert_eq!(calls == 1, asked, "settle asked: {row}");
+        }
+        // Whatever the inputs: a Pan needs a buffer for the key, a Build never has one anchored here.
+        for eligible in [false, true] {
+            for zoomed in [false, true] {
+                for motion in [Other, Moved, Still] {
+                    for held in [Nothing, Here, Elsewhere] {
+                        for refused in [false, true] {
+                            for rested in [false, true] {
+                                let way = decide(eligible, zoomed, motion, held, refused, rested, || true);
+                                assert!(way != Pan || held != Nothing, "Pan without a buffer");
+                                assert!(way != Build || held != Here, "Build over a buffer at this place");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_motion_is_moved_still_or_other() {
+        let here = vec2(10.0, 20.0);
+        assert_eq!(motion_of(None, 8.0, here, true), Motion::Other, "the first frame");
+        assert_eq!(motion_of(Some((vec2(1.0, 1.0), 8.0)), 8.0, here, true), Motion::Moved);
+        assert_eq!(motion_of(Some((here, 8.0)), 8.0, here, true), Motion::Still);
+        assert_eq!(motion_of(Some((here, 8.0)), 8.5, here, true), Motion::Other, "another scale");
+        assert_eq!(motion_of(Some((vec2(1.0, 1.0), 8.5)), 8.0, here, true), Motion::Other, "another scale, moved");
+        assert_eq!(motion_of(Some((here, 8.0)), 8.0, here, false), Motion::Other, "still off: the old way");
+        assert_eq!(motion_of(Some((vec2(1.0, 1.0), 8.0)), 8.0, here, false), Motion::Moved, "still off: a move stays");
+    }
+
+    /// The frames of a run as `begin` would decide them, at one scale: each frame's place and key. The buffer is
+    /// (key, anchor) once built; a Build anchors it at the frame's place, as the pass's build does.
+    fn run(frames: &[(Vec2, u32)]) -> Vec<Way> {
+        run_from(None, frames)
+    }
+
+    /// As [`run`], from a buffer that is already made (its key and anchor).
+    fn run_from(mut buffer: Option<(u32, Vec2)>, frames: &[(Vec2, u32)]) -> Vec<Way> {
+        let (mut last, mut waiting, mut rest) = (None, None, 0);
+        let mut ways = Vec::new();
+        for &(here, key) in frames {
+            let motion = motion_of(last, 8.0, here, true);
+            last = Some((here, 8.0));
+            let rested = count_rest(&mut rest, motion);
+            let held = match buffer {
+                Some((k, at)) if k == key => if at == here { Held::Here } else { Held::Elsewhere },
+                _ => Held::Nothing,
+            };
+            let way = decide(true, true, motion, held, false, rested, || settle(&mut waiting, key).is_some());
+            if way == Way::Build {
+                buffer = Some((key, here));
+            }
+            ways.push(way);
+        }
+        ways
+    }
+
+    /// Pan, stop, stay: one build (on the settle frame, at the place it stopped at), then a pan, a stay and a pan
+    /// again draw from the buffer on every frame.
+    #[test]
+    fn pan_stop_stay_builds_once_then_draws_from_the_buffer() {
+        let stop = vec2(95.0, 0.0);
+        let mut frames: Vec<(Vec2, u32)> = (0..20).map(|i| (vec2(i as f32 * 5.0, 0.0), 1)).collect();
+        frames.extend((0..40).map(|_| (stop, 1)));
+        frames.extend((1..=10).map(|i| (stop + vec2(i as f32 * 5.0, 0.0), 1)));
+        let ways = run(&frames);
+        assert_eq!(ways.iter().filter(|w| **w == Way::Build).count(), 1, "exactly one build");
+        assert_eq!(ways[SETTLE_FRAMES as usize], Way::Build, "on the settle frame");
+        assert!(ways[..SETTLE_FRAMES as usize].iter().all(|w| *w == Way::Normal), "the old way until then");
+        assert!(ways[SETTLE_FRAMES as usize + 1..].iter().all(|w| *w == Way::Pan), "then a pan on every frame");
+    }
+
+    /// Pan, stop, stay on a buffer made earlier at the origin: the stop is the old way for 7 still frames, the 8th
+    /// builds at the stop, and the stay and the next pan draw from the buffer.
+    #[test]
+    fn pan_stop_stay_on_an_old_buffer_builds_on_the_8th_still_frame() {
+        let stop = vec2(95.0, 0.0);
+        let mut frames: Vec<(Vec2, u32)> = (0..20).map(|i| (vec2(i as f32 * 5.0, 0.0), 1)).collect();
+        frames.extend((0..40).map(|_| (stop, 1)));
+        frames.extend((1..=10).map(|i| (stop + vec2(i as f32 * 5.0, 0.0), 1)));
+        let ways = run_from(Some((1, vec2(0.0, 0.0))), &frames);
+        assert_eq!(ways[0], Way::Normal, "the first frame has no last place");
+        assert!(ways[1..20].iter().all(|w| *w == Way::Pan), "the pan draws from the old buffer");
+        assert!(ways[20..27].iter().all(|w| *w == Way::Normal), "the first 7 still frames are the old way");
+        assert_eq!(ways[27], Way::Build, "the 8th still frame builds");
+        assert_eq!(ways.iter().filter(|w| **w == Way::Build).count(), 1, "exactly one build");
+        assert!(ways[28..].iter().all(|w| *w == Way::Pan), "then a pan on every frame");
+    }
+
+    /// A slow drag over a buffer made earlier: a move, then the finger rests 1 to 3 frames, 200 times. No rest is long
+    /// enough to rebuild, and every moving frame pans.
+    #[test]
+    fn a_slow_drag_with_short_rests_never_builds() {
+        let mut frames: Vec<(Vec2, u32)> = Vec::new();
+        let mut x = 0.0;
+        for n in 0..200 {
+            x += 2.0;
+            frames.push((vec2(x, 0.0), 1));
+            frames.extend((0..1 + n % 3).map(|_| (vec2(x, 0.0), 1)));
+        }
+        let ways = run_from(Some((1, vec2(0.0, 0.0))), &frames);
+        assert!(ways.iter().all(|w| *w != Way::Build), "a rest of 1 to 3 frames never builds");
+        for i in 1..frames.len() {
+            if frames[i].0 != frames[i - 1].0 {
+                assert_eq!(ways[i], Way::Pan, "a moving frame at {i} pans");
+            }
+        }
+    }
+
+    #[test]
+    fn the_rest_counts_still_frames_in_a_row() {
+        let mut rest = 0;
+        for _ in 0..REST_FRAMES - 1 {
+            assert!(!count_rest(&mut rest, Motion::Still));
+        }
+        assert!(count_rest(&mut rest, Motion::Still), "the 8th still frame is rested");
+        assert!(count_rest(&mut rest, Motion::Still), "and the ones after it");
+        assert!(!count_rest(&mut rest, Motion::Moved), "a move starts the count again");
+        assert!(!count_rest(&mut rest, Motion::Still), "one still frame after a move");
+        assert!(!count_rest(&mut rest, Motion::Other), "another scale starts it again");
+    }
+
+    /// A walk: the key changes every 10 frames and the camera moves each frame; nothing is ever built.
+    #[test]
+    fn a_walk_never_builds() {
+        let frames: Vec<(Vec2, u32)> = (0..300).map(|i| (vec2(i as f32 * 3.0, 0.0), i / 10)).collect();
+        let ways = run(&frames);
+        assert!(ways.iter().all(|w| *w == Way::Normal), "a walk is drawn the old way");
     }
 
     #[test]
