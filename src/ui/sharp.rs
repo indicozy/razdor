@@ -14,6 +14,8 @@
 //! Blend modes (`chrome::additive` and the like) set their material with [`in_blend`]; a
 //! sharp draw inside it sets its uniforms on that material instead of replacing it.
 
+use std::ops::Range;
+
 use razdor::frame_probe;
 use razdor::local;
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation, PipelineParams, TextureId};
@@ -415,6 +417,25 @@ pub fn draw_quad(m: &Material, mesh: &Mesh, tex_size: Vec2) {
     set_tex_size(m, tex_size);
     session_material();
     piece(mesh);
+}
+
+/// Submits quads `indices` (six indices a quad) of a static geometry of the session as [`draw_quad`] submits its run:
+/// the same counts, the texel size set for `tex_size`, the session's material, then the texture and the model's shift
+/// (`pan_buffer`'s draws; the static draws' playback reads the same state). The batch's state after it is the session's.
+pub fn draw_static_quads(m: &Material, texture: &Texture2D, tex_size: Vec2, geometry: &macroquad::StaticGeometry, indices: Range<usize>, shift: Vec2) {
+    if indices.is_empty() {
+        return;
+    }
+    count_draw(Some(texture), indices.len() / 6 * 4);
+    set_tex_size(m, tex_size);
+    session_material();
+    // SAFETY: the frame's draws run on the main thread while macroquad runs, as every draw.
+    let gl = unsafe { macroquad::window::get_internal_gl() };
+    gl.quad_gl.texture(Some(texture));
+    gl.quad_gl.push_model_matrix(Mat4::from_translation(vec3(shift.x, shift.y, 0.0)));
+    gl.quad_gl.draw_static(geometry, indices);
+    gl.quad_gl.pop_model_matrix();
+    after_raw_draw();
 }
 
 /// The pass's scale factors of a sprite draw ([`draw_scale`]): the perspective and the raster factor, read once per pass.
