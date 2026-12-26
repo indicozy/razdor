@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn the_names_of_the_switches_are_the_trigger_lines() {
         let all = Flags { replay_floor: true, gpu_finish: true, clear_targets: true, swap_interval: Some(0), static_draw: true, quad_cache_off: true, pan_buffer: true };
-        assert_eq!(all.describe(), "replay-floor,gpu-finish,swap-interval0,clear-targets,static-draw,quad-cache-off");
+        assert_eq!(all.describe(), "replay-floor,gpu-finish,swap-interval0,clear-targets,static-draw,quad-cache-off,pan-buffer");
         assert_eq!(Flags { quad_cache_off: true, ..Flags::default() }.describe(), "quad-cache-off");
         assert_eq!(Flags { static_draw: true, ..Flags::default() }.describe(), "static-draw");
         assert_eq!(Flags::default().describe(), "");

@@ -53,6 +53,7 @@ use super::saves::{self, Back, LoadView, SaveView};
 
 /// The flat view's sprite fast path (option f, `RAZDOR_FLAT_FAST`).
 mod flat_fast;
+mod pan_buffer;
 /// The static records of the standing objects, read by both fast paths (option f, `object_records`).
 mod object_records;
 /// The 2.5D view's sprite fast path (option f, stage 2, `RAZDOR_DEPTH_FAST`).
@@ -3780,6 +3781,24 @@ struct ObjKey {
     cam: [u32; 11],
 }
 
+impl ObjKey {
+    fn of(map: usize, objects: usize, cam: &Camera, fog: (u64, bool, i32, i32), range: [i32; 7]) -> ObjKey {
+        let bits = |r: Rect| [r.x, r.y, r.w, r.h].map(f32::to_bits);
+        let ([vx, vy, vw, vh], [dx, dy, dw, dh]) = (bits(cam.view), bits(cam.draw));
+        let cam_bits = [cam.origin.x.to_bits(), cam.origin.y.to_bits(), cam.scale.to_bits(), vx, vy, vw, vh, dx, dy, dw, dh];
+        ObjKey { map, objects, grid: cam.grid, fog, range, cam: cam_bits }
+    }
+
+    /// The key without the camera's place and the drawn rectangle: what a buffer of the whole map depends on (`pan_buffer`).
+    fn anywhere(&self) -> ObjKey {
+        let mut cam = self.cam;
+        for place in [0, 1, 3, 4, 7, 8] {
+            cam[place] = 0;
+        }
+        ObjKey { map: self.map, objects: self.objects, grid: self.grid, fog: self.fog, range: [0; 7], cam }
+    }
+}
+
 /// The flat view's object list of one frame: the objects of the drawn rectangle (`rows`, indices into the map's objects),
 /// their `seen` flags, and the sort entries of the standing ones (not the hills), in the painter's pushes' order.
 struct ObjMemo {
@@ -5709,21 +5728,29 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
     // The objects of the drawn columns and rows (the chunks overlapping them): `seen` tests the same columns.
     // The flat view keeps them (`OBJ_MEMO`): a frame with the same key (the window, the camera's scale, the rectangle,
     // the fog's generation) takes the last frame's rows, flags and sort entries, which it would compute again the same.
-    let key = ObjKey {
-        map: std::ptr::from_ref(map) as usize,
-        objects: map.objects.len(),
-        grid: cam.grid,
-        fog: (fog.generation(), fog.enabled, fog.w, fog.h),
-        range: [c0, c1, r0, r1, side, up, below],
-        cam: [cam.origin.x.to_bits(), cam.origin.y.to_bits(), cam.scale.to_bits(), cam.view.x.to_bits(), cam.view.y.to_bits(), cam.view.w.to_bits(), cam.view.h.to_bits(), cam.draw.x.to_bits(), cam.draw.y.to_bits(), cam.draw.w.to_bits(), cam.draw.h.to_bits()],
-    };
+    let key = ObjKey::of(std::ptr::from_ref(map) as usize, map.objects.len(), cam, (fog.generation(), fog.enabled, fog.w, fog.h), [c0, c1, r0, r1, side, up, below]);
     // The lab's static draws (`static_draw`, A′): the frame's key for them, read before `key` moves below.
     // The frame's key for the flat pass's quad cache (`flat_fast`) and, with the switch, the static draws.
     let pass_key = static_draw_key(&key, &ctx, lit, art);
     let static_key = static_draw::enabled().then(|| pass_key.clone());
-    let hit = if tilted { None } else { OBJ_MEMO.with_borrow_mut(Option::take).filter(|m| m.key == key) };
+    // Razdor's decorations (`decor`, `RAZDOR_DECOR=1`): pushed below.
+    let decor = decor::for_map(game);
+    // The lab's pan buffer (`pan_buffer`): on a frame whose camera moved, zoomed out, the standing objects come from it
+    // and no object list is made. Its hills are drawn as before.
+    let pan_ok = pan_buffer::enabled() && !tilted && ctx.sun.is_none() && lit_lights.is_empty() && decor.is_none() && super::sharp::fog_cell_is_zero();
+    let mut way = pan_buffer::begin(pan_ok, cam, r0 - up..r1 + below, || {
+        let (perspective, raster) = super::sharp::pass_factors();
+        (static_draw_key(&key.anywhere(), &ctx, lit, art), [SPRITE_VIS.with(std::cell::Cell::get), perspective, raster].map(f32::to_bits))
+    });
+    let panned = matches!(way, pan_buffer::Frame::Pan(_));
+    let hit = if tilted || panned { None } else { OBJ_MEMO.with_borrow_mut(Option::take).filter(|m| m.key == key) };
     let reused = hit.is_some();
     let ObjMemo { key, rows, seen_row, mut entries } = hit.unwrap_or_else(|| {
+        if panned {
+            let drawn = |o: &Decoration| (c0 - side..c1 + side).contains(&o.tile.0) && (r0 - up..r1 + below).contains(&o.tile.1);
+            let rows: Vec<u32> = pan_buffer::hills().into_iter().filter(|&i| drawn(&map.objects[i as usize])).collect();
+            return ObjMemo { key, seen_row: vec![true; rows.len()], rows, entries: Vec::new() };
+        }
         let rows = map.objects_in_rect(c0 - side, c1 + side, r0 - up, r1 + below);
         let seen_row: Vec<bool> = rows.iter().map(|&i| seen(&map.objects[i as usize])).collect();
         ObjMemo { key, rows, seen_row, entries: Vec::new() }
@@ -5951,12 +5978,11 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
         items.push((sprite_key(cam, s.cell, cam.to_screen(s.at), LAYER_SPELL_ABOVE), Drawable::Spell(3)));
     }
     // The flat view's object list is kept for the next frame (`OBJ_MEMO`); nothing below reads the rows.
-    if !tilted {
+    if !tilted && !panned {
         OBJ_MEMO.with_borrow_mut(|m| *m = Some(ObjMemo { key, rows, seen_row, entries }));
     }
     // Razdor's decorations (`decor`, `RAZDOR_DECOR=1`): the map kit's small sprites, pushed as the map's own objects
     // (the same seen test, the same sort key; their pictures, sway and fog are the objects' own). Off: none is pushed.
-    let decor = decor::for_map(game);
     if let Some(list) = decor.as_ref() {
         for j in decor::rows(list, r0 - up, r1 + below) {
             let o = &list[j];
@@ -6000,7 +6026,21 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
                 });
             }
         };
-        for (k, d) in items.iter().map(|(_, d)| d).enumerate() {
+        // The pan buffer's build: every seen object of the map, whatever the view.
+        let build_pan = |fp: &mut flat_fast::Pass, stable: pan_buffer::Stable| {
+            let seen_anywhere = |o: &Decoration| razdor::rules::map::object_cells(o).any(|t| fog.explored_near(t, minimap::FEATHER));
+            let all = map.objects.iter().enumerate().filter(|(_, o)| seen_anywhere(o));
+            let (hills, standing): (Vec<_>, Vec<_>) = all.partition(|(_, o)| hill(o));
+            let standing = standing.into_iter().map(|(i, o)| (cell_pass_key(o.tile, object_layer(o.class)), i as u32)).collect();
+            pan_buffer::build(fp, &ctx, cam, stable, standing, hills.into_iter().map(|(i, _)| i as u32).collect());
+        };
+        if let (pan_buffer::Frame::Pan(drawer), Some(fp)) = (&mut way, fast.as_mut()) {
+            drawer.start(fp, &ctx, cam);
+        }
+        for (k, (sort_key, d)) in items.iter().enumerate() {
+            if let (pan_buffer::Frame::Pan(drawer), Some(fp)) = (&mut way, fast.as_ref()) {
+                drawer.before(fp, *sort_key);
+            }
             // The flat fast path's gathered quads go out before anything that is not one of its objects draws.
             if !matches!(d, Drawable::Object(..)) {
                 if let Some(fp) = fast.as_mut() {
@@ -6105,7 +6145,13 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
                 }
             }
         }
-        if let Some(fp) = fast {
+        if let Some(mut fp) = fast {
+            fp.flush();
+            match way {
+                pan_buffer::Frame::Pan(mut drawer) => drawer.finish(&fp),
+                pan_buffer::Frame::Build(stable) => build_pan(&mut fp, stable),
+                pan_buffer::Frame::Normal => {}
+            }
             fp.finish();
         }
         if let Some(dp) = deep {

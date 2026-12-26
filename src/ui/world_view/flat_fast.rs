@@ -50,6 +50,11 @@ fn mode() -> Mode {
     })
 }
 
+/// Whether the fast path draws (neither the old path alone nor the check mode).
+pub fn on() -> bool {
+    mode() == Mode::On
+}
+
 /// The quad cache's mode: on by default; `Off` (`RAZDOR_QUAD_CACHE=0`, the lab's `quad-cache-off`) draws each quad as it is
 /// made; `Check` builds the quad again on a hit and compares the vertices.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,7 +78,7 @@ fn quads() -> Quads {
 
 /// What the pass does with object `i`: nothing (too small to see), a quad in the pass's run, or the old path.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Built {
+pub enum Built {
     Old,
     Skip,
     Quad,
@@ -149,6 +154,7 @@ pub struct Pass<'a> {
     /// The pass fills the cache (the key repeats).
     fill: bool,
     mat: Material,
+    tex: Texture2D,
     tex_size: Vec2,
     /// `cam.scale / PX`: the sprites' screen pixels per sprite pixel.
     zoom: f32,
@@ -207,6 +213,7 @@ impl<'a> Pass<'a> {
             cache,
             fill,
             mat,
+            tex: tex.clone(),
             tex_size,
             zoom: cam.scale / PX,
             dpi: ctx.dpi,
@@ -361,6 +368,21 @@ impl<'a> Pass<'a> {
             *slot = entry;
             self.cache.filled = true;
         }
+    }
+
+    /// The quad of object `i` past the cache (the pan buffer's build); its vertices are in [`Pass::quad`].
+    pub fn build_fresh(&mut self, i: u32) -> Built {
+        self.build(i)
+    }
+
+    /// The vertices of the quad built last.
+    pub fn quad(&self) -> &[Vertex] {
+        &self.mesh.vertices
+    }
+
+    /// What the pass's quads are drawn with: the session's material, the atlas and its texel size.
+    pub fn source(&self) -> (&Material, &Texture2D, Vec2) {
+        (&self.mat, &self.tex, self.tex_size)
     }
 
     /// A tree's lean at this frame (`draw_leaning`'s: the sway times the zoom and the animation's level).
