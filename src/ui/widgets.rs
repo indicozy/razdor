@@ -92,7 +92,7 @@ pub fn face_font(i: usize, mode: super::dt_font::FontMode) -> Option<Font> {
 /// Parses the bundled face `i` of mode `m` (the first use of [`face_font`]); logs its time with
 /// profiling on.
 fn parse_face(m: usize, i: usize) -> Option<Font> {
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let font = load_ttf_font_from_bytes(MODE_FILES[m][i]).map_err(|e| razdor::diag!("bundled font {m}/{i}: {e}")).ok();
     if razdor::diag::profiling() {
         razdor::diag!("bundled font {m}/{i} parsed in {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
