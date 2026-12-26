@@ -260,7 +260,6 @@ const ATLAS_WIDTH: u32 = 2048;
 pub struct DtArt {
     pub install: DtInstall,
     portraits: OnceCell<std::sync::Arc<Vec<Image>>>,
-    figures: OnceCell<std::sync::Arc<Vec<Image>>>,
     items: OnceCell<std::sync::Arc<Vec<Image>>>,
     objects: OnceCell<ObjectSprites>,
     atlas: OnceCell<Option<Atlas>>,
@@ -421,7 +420,6 @@ impl DtArt {
         DtArt {
             install,
             portraits: OnceCell::new(),
-            figures: OnceCell::new(),
             items: OnceCell::new(),
             objects: OnceCell::new(),
             atlas: OnceCell::new(),
@@ -496,8 +494,16 @@ impl DtArt {
     /// Full-body sepia portrait of a unit, by `GlobalIndex`.
     pub fn unit_figure(&self, unit_id: u32) -> Option<Texture2D> {
         self.cached(Key::Figure(unit_id), || {
-            let sheet = self.figures.get_or_init(|| self.sheet("unit figures", UNIT_FIGURES));
-            texture(sheet.get(self.install.unit_picture_frame(unit_id)?)?)
+            // One frame of the sheet, read alone on the phones (`preload::decode_frame`).
+            let index = self.install.unit_picture_frame(unit_id)?;
+            let frame = match self.install.file(UNIT_FIGURES).and_then(|p| preload::decode_frame(&p, index)) {
+                Ok(frame) => frame?,
+                Err(e) => {
+                    razdor::diag!("Discord Times art: unit figures: {e}");
+                    return None;
+                }
+            };
+            texture(&frame)
         })
     }
 
