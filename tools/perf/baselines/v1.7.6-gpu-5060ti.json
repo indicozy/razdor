@@ -1,0 +1,525 @@
+{
+  "schema": 1,
+  "meta": {
+    "label": "v1.7.6",
+    "machine": "RTX 5060 Ti (second, PCI 05:00) headless (VirtualGL, private Xvfb)",
+    "build": "razdor-1.7.6-linux sha256:0d33c3645d8e",
+    "commit": "07a91041",
+    "bench_tool": "b3ec3175",
+    "backend": "gpu-5060ti",
+    "display": ":96",
+    "size": "1024x768",
+    "refresh": 0,
+    "workspace": null,
+    "runs": 3,
+    "frames": null,
+    "skip": null,
+    "host_cpu": "x86_64",
+    "date": "2026-12-26",
+    "cpus": "8-19",
+    "cells": null,
+    "size_arg": "1024x768",
+    "seconds": 25.0,
+    "skip_seconds": 5.0,
+    "device": "/dev/dri/card2",
+    "gpu": "NVIDIA GeForce RTX 5060 Ti",
+    "gpu_pci": "0000:05:00.0",
+    "renderer": "NVIDIA GeForce RTX 5060 Ti/PCIe/SSE2",
+    "atmosphere_switches": true
+  },
+  "scenes": {
+    "rk3-start/flat/off": {
+      "ms": 1.571,
+      "ms_runs": [
+        1.801,
+        1.571,
+        1.562
+      ],
+      "work": 0.285,
+      "work_runs": [
+        0.291,
+        0.284,
+        0.285
+      ],
+      "p90": 2.042,
+      "p90_runs": [
+        2.352,
+        1.832,
+        2.042
+      ],
+      "load": 0.744,
+      "load_runs": [
+        1.104,
+        0.686,
+        0.744
+      ],
+      "rss": 468.465,
+      "rss_runs": [
+        541.184,
+        468.465,
+        467.59
+      ],
+      "vram": 148,
+      "vram_runs": [
+        148,
+        148,
+        148
+      ],
+      "draws": 56.0,
+      "draws_runs": [
+        56.0,
+        56.0,
+        56.0
+      ],
+      "verts": 744.0,
+      "verts_runs": [
+        744.0,
+        744.0,
+        744.0
+      ],
+      "load1": 3.182,
+      "load1_runs": [
+        8.723,
+        3.182,
+        2.436
+      ],
+      "fps": 636.5,
+      "capped": false,
+      "runs": 3,
+      "renderer": "OpenGl, 4.6.0 NVIDIA 620.73.04",
+      "kinds": {
+        "idle": {
+          "n": 11382,
+          "ms": 1.571,
+          "p90": 2.042,
+          "work": 0.285,
+          "ms_runs": [
+            1.801,
+            1.571,
+            1.562
+          ]
+        }
+      },
+      "terrain": "opt=1+2",
+      "stages": {
+        "water": 0.0,
+        "mist": 0.0,
+        "light": 0.0,
+        "sun_shadow": 0.0,
+        "weather": 0.0,
+        "ground_cache": 0.002
+      }
+    },
+    "rk3-start/25d/off": {
+      "ms": 1.725,
+      "ms_runs": [
+        1.867,
+        1.708,
+        1.725
+      ],
+      "work": 0.461,
+      "work_runs": [
+        0.461,
+        0.459,
+        0.466
+      ],
+      "p90": 2.381,
+      "p90_runs": [
+        2.381,
+        1.91,
+        2.88
+      ],
+      "load": 0.706,
+      "load_runs": [
+        0.706,
+        0.795,
+        0.688
+      ],
+      "rss": 466.688,
+      "rss_runs": [
+        466.238,
+        466.688,
+        467.68
+      ],
+      "vram": 148,
+      "vram_runs": [
+        148,
+        148,
+        148
+      ],
+      "draws": 56.0,
+      "draws_runs": [
+        56.0,
+        56.0,
+        56.0
+      ],
+      "verts": 672.0,
+      "verts_runs": [
+        672.0,
+        672.0,
+        672.0
+      ],
+      "load1": 4.21,
+      "load1_runs": [
+        6.893,
+        4.21,
+        2.224
+      ],
+      "fps": 579.7,
+      "capped": false,
+      "runs": 3,
+      "renderer": "OpenGl, 4.6.0 NVIDIA 620.73.04",
+      "kinds": {
+        "idle": {
+          "n": 9955,
+          "ms": 1.725,
+          "p90": 2.381,
+          "work": 0.461,
+          "ms_runs": [
+            1.867,
+            1.708,
+            1.725
+          ]
+        }
+      },
+      "terrain": "opt=1+2",
+      "stages": {
+        "water": 0.0,
+        "mist": 0.0,
+        "light": 0.0,
+        "sun_shadow": 0.0,
+        "weather": 0.0,
+        "ground_cache": 0.019
+      }
+    },
+    "db-zoomout/25d/off": {
+      "ms": 3.768,
+      "ms_runs": [
+        3.9,
+        3.759,
+        3.768
+      ],
+      "work": 2.308,
+      "work_runs": [
+        2.293,
+        2.308,
+        2.308
+      ],
+      "p90": 4.538,
+      "p90_runs": [
+        6.881,
+        4.538,
+        4.13
+      ],
+      "load": 0.794,
+      "load_runs": [
+        0.794,
+        0.796,
+        0.731
+      ],
+      "rss": 468.344,
+      "rss_runs": [
+        468.344,
+        473.641,
+        466.488
+      ],
+      "vram": 157,
+      "vram_runs": [
+        157,
+        157,
+        157
+      ],
+      "draws": 98.0,
+      "draws_runs": [
+        98.0,
+        98.0,
+        98.0
+      ],
+      "verts": 17304.0,
+      "verts_runs": [
+        17304.0,
+        17304.0,
+        17304.0
+      ],
+      "load1": 4.964,
+      "load1_runs": [
+        4.964,
+        5.977,
+        2.438
+      ],
+      "fps": 265.4,
+      "capped": false,
+      "runs": 3,
+      "renderer": "OpenGl, 4.6.0 NVIDIA 620.73.04",
+      "kinds": {
+        "idle": {
+          "n": 4894,
+          "ms": 3.768,
+          "p90": 4.538,
+          "work": 2.308,
+          "ms_runs": [
+            3.9,
+            3.759,
+            3.768
+          ]
+        }
+      },
+      "terrain": "opt=1+2",
+      "stages": {
+        "water": 0.0,
+        "mist": 0.0,
+        "light": 0.0,
+        "sun_shadow": 0.0,
+        "weather": 0.0,
+        "ground_cache": 0.021
+      }
+    },
+    "db-zoomout/25d/on": {
+      "ms": 4.871,
+      "ms_runs": [
+        5.04,
+        4.871,
+        4.857
+      ],
+      "work": 3.328,
+      "work_runs": [
+        3.328,
+        3.329,
+        3.308
+      ],
+      "p90": 7.053,
+      "p90_runs": [
+        7.053,
+        8.281,
+        5.155
+      ],
+      "load": 1.263,
+      "load_runs": [
+        1.263,
+        1.789,
+        0.962
+      ],
+      "rss": 523.594,
+      "rss_runs": [
+        585.484,
+        523.594,
+        523.0
+      ],
+      "vram": 257,
+      "vram_runs": [
+        257,
+        257,
+        257
+      ],
+      "draws": 136.0,
+      "draws_runs": [
+        136.0,
+        136.0,
+        136.0
+      ],
+      "verts": 17456.0,
+      "verts_runs": [
+        17456.0,
+        17456.0,
+        17456.0
+      ],
+      "load1": 3.585,
+      "load1_runs": [
+        3.951,
+        3.585,
+        1.947
+      ],
+      "fps": 205.3,
+      "capped": false,
+      "runs": 3,
+      "renderer": "OpenGl, 4.6.0 NVIDIA 620.73.04",
+      "kinds": {
+        "idle": {
+          "n": 3659,
+          "ms": 4.871,
+          "p90": 7.053,
+          "work": 3.328,
+          "ms_runs": [
+            5.04,
+            4.871,
+            4.857
+          ]
+        }
+      },
+      "terrain": "opt=1+2",
+      "stages": {
+        "water": 0.022,
+        "mist": 0.001,
+        "light": 0.702,
+        "sun_shadow": 0.001,
+        "weather": 0.007,
+        "ground_cache": 0.013
+      }
+    },
+    "db-zoomout/third/off": {
+      "ms": 7.236,
+      "ms_runs": [
+        7.568,
+        7.236,
+        7.173
+      ],
+      "work": 5.687,
+      "work_runs": [
+        5.687,
+        5.704,
+        5.669
+      ],
+      "p90": 9.042,
+      "p90_runs": [
+        9.042,
+        11.636,
+        7.361
+      ],
+      "load": 0.764,
+      "load_runs": [
+        0.757,
+        0.768,
+        0.764
+      ],
+      "rss": 465.051,
+      "rss_runs": [
+        465.051,
+        474.043,
+        456.879
+      ],
+      "vram": 155,
+      "vram_runs": [
+        155,
+        155,
+        155
+      ],
+      "draws": 99.0,
+      "draws_runs": [
+        99.0,
+        99.0,
+        99.0
+      ],
+      "verts": 26144.0,
+      "verts_runs": [
+        26144.0,
+        26144.0,
+        26144.0
+      ],
+      "load1": 3.399,
+      "load1_runs": [
+        3.399,
+        3.701,
+        1.697
+      ],
+      "fps": 138.2,
+      "capped": false,
+      "runs": 3,
+      "renderer": "OpenGl, 4.6.0 NVIDIA 620.73.04",
+      "kinds": {
+        "idle": {
+          "n": 2479,
+          "ms": 7.236,
+          "p90": 9.042,
+          "work": 5.687,
+          "ms_runs": [
+            7.568,
+            7.236,
+            7.173
+          ]
+        }
+      },
+      "terrain": "opt=1+2",
+      "stages": {
+        "water": 0.0,
+        "mist": 0.0,
+        "light": 0.0,
+        "sun_shadow": 0.0,
+        "weather": 0.001,
+        "ground_cache": 0.0
+      }
+    },
+    "db-zoomout/third/on": {
+      "ms": 8.733,
+      "ms_runs": [
+        8.904,
+        8.733,
+        8.495
+      ],
+      "work": 6.988,
+      "work_runs": [
+        6.983,
+        7.016,
+        6.988
+      ],
+      "p90": 11.328,
+      "p90_runs": [
+        11.688,
+        11.328,
+        8.81
+      ],
+      "load": 0.997,
+      "load_runs": [
+        1.064,
+        0.971,
+        0.997
+      ],
+      "rss": 538.996,
+      "rss_runs": [
+        539.301,
+        538.996,
+        531.125
+      ],
+      "vram": 257,
+      "vram_runs": [
+        257,
+        257,
+        257
+      ],
+      "draws": 180.0,
+      "draws_runs": [
+        180.0,
+        180.0,
+        180.0
+      ],
+      "verts": 26468.0,
+      "verts_runs": [
+        26468.0,
+        26468.0,
+        26468.0
+      ],
+      "load1": 2.966,
+      "load1_runs": [
+        2.983,
+        2.966,
+        1.458
+      ],
+      "fps": 114.5,
+      "capped": false,
+      "runs": 3,
+      "renderer": "OpenGl, 4.6.0 NVIDIA 620.73.04",
+      "kinds": {
+        "idle": {
+          "n": 2082,
+          "ms": 8.733,
+          "p90": 11.328,
+          "work": 6.988,
+          "ms_runs": [
+            8.904,
+            8.733,
+            8.495
+          ]
+        }
+      },
+      "terrain": "opt=1+2",
+      "stages": {
+        "water": 0.001,
+        "mist": 0.001,
+        "light": 1.052,
+        "sun_shadow": 0.006,
+        "weather": 0.006,
+        "ground_cache": 0.0
+      }
+    }
+  },
+  "errors": {}
+}
