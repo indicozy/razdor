@@ -8,11 +8,12 @@
 //! drawn as before, each at its sorted place: the quads up to its key first.
 //!
 //! The key is the static draws' key without the camera's place and the drawn rectangle. A new key takes the old way for
-//! its first moving frames, and the buffer is built at the end of the [`SETTLE_FRAMES`]th (a walk changes the fog at
-//! every step, so a key that changes often never builds); a new sway step (the trees' lean) rebuilds it inside the
-//! moving frame.
-//! Not used: on a frame whose camera did not move, close up ([`MAX_SCALE`]), in the 2.5D view, with the sun's shading,
-//! lights or decorations on the map, or with the lab's other ways of keeping the batch.
+//! its first moving or still frames, and the buffer is built at the end of the [`SETTLE_FRAMES`]th (a walk changes the
+//! fog at every step, so a key that changes often never builds). A new sway step (the trees' lean) moves the buffer's
+//! trees in place inside the frame (`RAZDOR_PAN_PATCH=0`: the whole buffer is built again): the top corners' x, and
+//! the geometry of the chunks that hold a tree. The buffer keeps its anchor, so the shift stays.
+//! Not used: on a frame whose scale changed or on the first frame, close up ([`MAX_SCALE`]), in the 2.5D view, with the
+//! sun's shading, lights or decorations on the map, or with the lab's other ways of keeping the batch.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -25,6 +26,7 @@ use razdor::local;
 
 use super::super::{sharp, static_draw};
 use super::flat_fast::{Built, Pass};
+use super::object_records::TreeSpan;
 use super::{cell_pass_key, Camera, FrameCtx};
 
 /// The screen pixels a cell takes from which the buffer is not used (close up the old way draws few objects).
@@ -51,9 +53,20 @@ struct Buffer {
     objects: Vec<(i64, u32)>,
     /// Each quad's pass key, in the buffer's order (sorted).
     keys: Vec<i64>,
+    /// The quads' vertices as the chunks hold them (kept for a patch: the trees' x move with the sway).
+    verts: Vec<Vertex>,
+    /// The trees among the quads: their first vertex, sway phase and span.
+    trees: Vec<Tree>,
     chunks: Vec<StaticGeometry>,
     /// The seen hills, in the map's order: they are drawn in a pass of their own.
     hills: Vec<u32>,
+}
+
+/// A tree's quad in the buffer: its first vertex (four a quad), its sway phase and its span at the anchor.
+struct Tree {
+    first: usize,
+    phase: i32,
+    span: TreeSpan,
 }
 
 #[derive(Default)]
@@ -63,6 +76,7 @@ struct Stats {
     normal: u32,
     draws: u32,
     build_ms: Vec<f32>,
+    patch_ms: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -178,9 +192,13 @@ pub fn build(fp: &mut Pass, ctx: &FrameCtx, cam: &Camera, stable: Stable, mut ob
     objects.sort_by_key(|o| o.0);
     let mut keys = Vec::with_capacity(objects.len());
     let mut vertices: Vec<Vertex> = Vec::with_capacity(4 * objects.len());
+    let mut trees = Vec::new();
     for &(key, i) in &objects {
         match fp.build_fresh(i) {
             Built::Quad => {
+                if let Some((phase, span)) = fp.tree() {
+                    trees.push(Tree { first: vertices.len(), phase, span });
+                }
                 keys.push(key);
                 vertices.extend_from_slice(fp.quad());
             }
@@ -196,32 +214,80 @@ pub fn build(fp: &mut Pass, ctx: &FrameCtx, cam: &Camera, stable: Stable, mut ob
     let gl = unsafe { get_internal_gl() };
     let chunks: Vec<StaticGeometry> = vertices
         .chunks(4 * CHUNK_QUADS)
-        .map(|part| {
-            let indices: Vec<u16> = (0..part.len() / 4).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| (4 * q + k) as u16)).collect();
-            StaticGeometry::new(gl.quad_context, part, &indices)
-        })
+        .map(|part| StaticGeometry::new(gl.quad_context, part, &chunk_indices(part.len() / 4)))
         .collect();
     let now = gl.quad_gl.batch_position().flushes;
     STORE.with_borrow_mut(|s| {
         if let Some(old) = s.buffer.take() {
             s.retired.extend(old.chunks.into_iter().map(|g| (now, g)));
         }
-        s.buffer = Some(Buffer { stable, step: sway_step(ctx), anchor: origin_on_screen(cam), objects, keys, chunks, hills });
+        s.buffer = Some(Buffer { stable, step: sway_step(ctx), anchor: origin_on_screen(cam), objects, keys, verts: vertices, trees, chunks, hills });
         if logging() {
             s.stats.build_ms.push(start.elapsed().as_secs_f32() * 1000.0);
         }
     });
 }
 
-/// Builds the buffer again when its trees lean as another sway step's. True when it did.
+/// The indices of a chunk of `quads` quads (two triangles each, the vertices four a quad).
+fn chunk_indices(quads: usize) -> Vec<u16> {
+    (0..quads).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| (4 * q + k) as u16)).collect()
+}
+
+/// Writes each tree's top corners at its lean (`lean_of` its phase): the foot stays. Returns the chunks that hold a tree,
+/// each once and in order.
+fn patch_trees(verts: &mut [Vertex], trees: &[Tree], lean_of: impl Fn(i32) -> f32) -> Vec<usize> {
+    let mut dirty = Vec::new();
+    for t in trees {
+        let x = t.span.xs(lean_of(t.phase));
+        for (v, x) in verts[t.first..t.first + 4].iter_mut().zip(x) {
+            v.position.x = x;
+        }
+        dirty.push(t.first / (4 * CHUNK_QUADS));
+    }
+    dirty.dedup();
+    dirty
+}
+
+/// Builds the buffer again when its trees lean as another sway step's, at the frame's camera or, with the patch on,
+/// in place at the buffer's anchor. True when it did.
 fn refresh(fp: &mut Pass, ctx: &FrameCtx, cam: &Camera) -> bool {
-    let old = STORE.with_borrow_mut(|s| {
-        let b = s.buffer.as_mut().filter(|b| b.step != sway_step(ctx))?;
-        Some((b.stable.clone(), std::mem::take(&mut b.objects), std::mem::take(&mut b.hills)))
-    });
-    let Some((stable, objects, hills)) = old else { return false };
-    build(fp, ctx, cam, stable, objects, hills);
+    let step = sway_step(ctx);
+    if !STORE.with_borrow(|s| s.buffer.as_ref().is_some_and(|b| b.step != step)) {
+        return false;
+    }
+    if razdor::lab::pan_patch_off() {
+        let old = STORE.with_borrow_mut(|s| {
+            let b = s.buffer.as_mut()?;
+            Some((b.stable.clone(), std::mem::take(&mut b.objects), std::mem::take(&mut b.hills)))
+        });
+        let Some((stable, objects, hills)) = old else { return false };
+        build(fp, ctx, cam, stable, objects, hills);
+    } else {
+        patch(fp, step);
+    }
     true
+}
+
+/// The sway step's patch: the buffer's trees move in its vertices, and the chunks that hold one are made again. The
+/// replaced chunks retire as a rebuild's do; the buffer keeps its anchor.
+fn patch(fp: &Pass, step: i64) {
+    let start = Instant::now();
+    // SAFETY: as in `begin`.
+    let gl = unsafe { get_internal_gl() };
+    let now = gl.quad_gl.batch_position().flushes;
+    STORE.with_borrow_mut(|s| {
+        let Some(b) = s.buffer.as_mut() else { return };
+        for c in patch_trees(&mut b.verts, &b.trees, |phase| fp.lean_of(phase)) {
+            let from = c * 4 * CHUNK_QUADS;
+            let part = &b.verts[from..(from + 4 * CHUNK_QUADS).min(b.verts.len())];
+            let new = StaticGeometry::new(gl.quad_context, part, &chunk_indices(part.len() / 4));
+            s.retired.push((now, std::mem::replace(&mut b.chunks[c], new)));
+        }
+        b.step = step;
+        if logging() {
+            s.stats.patch_ms.push(start.elapsed().as_secs_f32() * 1000.0);
+        }
+    });
 }
 
 /// A moving frame's draws from the buffer: the quads of the rows in view, in order, stopped at each other item.
@@ -324,15 +390,19 @@ fn report() {
             return;
         }
         let st = std::mem::take(&mut s.stats);
-        let mut ms = st.build_ms;
+        let (mut ms, mut patch_ms) = (st.build_ms, st.patch_ms);
         ms.sort_by(f32::total_cmp);
+        patch_ms.sort_by(f32::total_cmp);
         razdor::diag!(
-            "pan buffer: {} pan frames, {} others, {} builds (ms med {:.1} max {:.1}), {} quads, {:.1} draws a pan frame",
+            "pan buffer: {} pan frames, {} others, {} builds (ms med {:.1} max {:.1}), {} patches (ms med {:.2} max {:.2}), {} quads, {:.1} draws a pan frame",
             st.pan,
             st.normal,
             ms.len(),
             ms.get(ms.len() / 2).copied().unwrap_or(0.0),
             ms.last().copied().unwrap_or(0.0),
+            patch_ms.len(),
+            patch_ms.get(patch_ms.len() / 2).copied().unwrap_or(0.0),
+            patch_ms.last().copied().unwrap_or(0.0),
             s.buffer.as_ref().map_or(0, |b| b.keys.len()),
             st.draws as f32 / st.pan.max(1) as f32
         );
@@ -344,6 +414,8 @@ mod tests {
     use super::super::{ObjKey, LAYERS, LAYER_FIGURE};
     use super::*;
     use razdor::rules::map::Grid;
+    use razdor::rules::rng::tree_sway;
+    use super::super::object_records::{plain_quad, tree_quad, tree_span, Shape};
 
     fn camera(origin: Vec2, scale: f32) -> Camera {
         let view = Rect::new(0.0, 24.0, 1080.0, 2000.0);
@@ -444,5 +516,73 @@ mod tests {
         assert!(a == key(vec2(70.0, 9.0), 8.0, 3, 4), "another place");
         assert!(a != key(vec2(1.0, 2.0), 8.5, 3, 0), "another scale");
         assert!(a != key(vec2(1.0, 2.0), 8.0, 4, 0), "more fog explored");
+    }
+
+    /// Trees' and a rock's shape (the box's `off` and `size`, the sprite's `full`) as the tests' pictures.
+    fn shape(off: Vec2, size: Vec2, full: Vec2) -> Shape {
+        let slot = super::super::super::dt_art::Slot { rect: Rect::new(3.0, 5.0, 40.0, 60.0), off, size, base: vec2(1.0, 2.0), full, tex: full };
+        Shape { slot, uv: [0.1, 0.2, 0.7, 0.9] }
+    }
+
+    const ZOOM: f32 = 3.7;
+    const ANIM: f32 = 0.8;
+
+    /// A tree's lean at a sway step, as `Pass::lean_of` takes it (the clock is the step's first millisecond).
+    fn lean_at(step: i64, phase: i32) -> f32 {
+        tree_sway(70 * step, phase) * ZOOM * ANIM
+    }
+
+    /// The vertices of the trees and the rock built fresh at `step`, from the anchor (`off` is each object's origin's shift).
+    fn fresh(step: i64, anchor: Vec2, trees: &[(Vec2, i32, Shape)], rock: &(Vec2, Shape)) -> Vec<Vertex> {
+        let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
+        let mut verts = Vec::new();
+        for (off, phase, sh) in trees {
+            tree_quad(&mut mesh, sh, anchor + *off, ZOOM, lean_at(step, *phase), WHITE, Vec2::ZERO);
+            verts.extend_from_slice(&mesh.vertices);
+        }
+        plain_quad(&mut mesh, &rock.1, anchor + rock.0, ZOOM, WHITE, Vec2::ZERO, (1.0, 1.0));
+        verts.extend_from_slice(&mesh.vertices);
+        verts
+    }
+
+    type VertexBits = ([u32; 3], [u32; 2], [u8; 4], [u32; 4]);
+
+    /// The vertices' bits: a patched vertex must equal a fresh one in every bit, not only in value.
+    fn bits(v: &[Vertex]) -> Vec<VertexBits> {
+        v.iter().map(|v| (v.position.to_array().map(f32::to_bits), v.uv.to_array().map(f32::to_bits), v.color, v.normal.to_array().map(f32::to_bits))).collect()
+    }
+
+    /// The patch, step after step over the whole cycle of 51 steps, equals a fresh build at each step, bit for bit: three
+    /// trees of three shapes and a rock, at an anchor that is not a whole number.
+    #[test]
+    fn a_patched_tree_is_a_fresh_one_at_every_sway_step() {
+        let anchor = vec2(412.37, 255.81);
+        let trees = [
+            (vec2(0.0, 0.0), 0, shape(vec2(4.0, 6.0), vec2(30.0, 44.0), vec2(38.0, 56.0))),
+            (vec2(37.3, 11.1), 17, shape(vec2(1.0, 0.0), vec2(20.0, 50.5), vec2(22.0, 50.5))),
+            (vec2(-64.9, 80.6), -5, shape(vec2(7.0, 12.5), vec2(11.0, 13.0), vec2(25.0, 30.0))),
+        ];
+        let rock = (vec2(12.5, 3.25), shape(vec2(2.0, 1.0), vec2(9.0, 7.0), vec2(9.0, 7.0)));
+        let spans: Vec<Tree> = trees
+            .iter()
+            .enumerate()
+            .map(|(i, (off, phase, sh))| Tree { first: 4 * i, phase: *phase, span: tree_span(sh, anchor + *off, ZOOM) })
+            .collect();
+        let mut patched = fresh(0, anchor, &trees, &rock);
+        assert!(bits(&fresh(0, anchor, &trees, &rock)) != bits(&fresh(10, anchor, &trees, &rock)), "the lean moves");
+        for step in 1..=51 {
+            patch_trees(&mut patched, &spans, |phase| lean_at(step, phase));
+            assert_eq!(bits(&patched), bits(&fresh(step, anchor, &trees, &rock)), "step {step}");
+        }
+    }
+
+    /// A patch marks each chunk that holds a tree once, in order.
+    #[test]
+    fn a_patch_marks_each_chunk_with_a_tree_once() {
+        let span = tree_span(&shape(vec2(4.0, 6.0), vec2(30.0, 44.0), vec2(38.0, 56.0)), Vec2::ZERO, 1.0);
+        let at = |first: usize| Tree { first, phase: 0, span };
+        let mut verts: Vec<Vertex> = (0..4 * (CHUNK_QUADS + 2)).map(|_| Vertex { position: Vec3::ZERO, uv: Vec2::ZERO, color: [0; 4], normal: Vec4::ZERO }).collect();
+        let dirty = patch_trees(&mut verts, &[at(0), at(4), at(4 * CHUNK_QUADS), at(4 * CHUNK_QUADS + 4)], |_| 0.0);
+        assert_eq!(dirty, [0, 1]);
     }
 }
