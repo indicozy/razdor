@@ -72,6 +72,7 @@ Machines: "4060" = RTX 4060 headless through VirtualGL (find its `/dev/dri/cardN
 | 2026-11-11 | Relief (groove) shading removed | 2.5D lighting, software | terrain stage 43 → 16 ms | batch 1 | |
 | 2026-11-11 | Sprite batching | first person / 2.5D, monitor | draws 3767 → 337 / 636 → 185; first person → 11.2 ms (~88 FPS) | batch 1 | |
 | 2026-11-11 | Sun shadows baked into a world-space map, stepped once per game hour | first person, monitor | 33 → ~15 ms (30 → ~65 FPS) | batch 1 | Was the #1 atmosphere cost. |
+| 2026-12-26 | Phones: the window pictures nobody opened are not uploaded at the start, and the bundled fonts are parsed at their first use | Pixel 7a; memory in 3 runs each at normal clocks, speed in 9 runs each slowed down (small cores at 1.8 GHz, GPU 202 MHz) | Heap plus graphics: near view 312 → 265 MB, dragging 356 → 292, whole map 386 → 318. Dragging 77.5 → 76.3 FPS (±2 at 95%), whole map 64.4 → 64.4, near view 136.9 → 137.2 | 4dc0d529, b4417ebd | The first 3 runs showed dragging 4% slower; 6 more did not repeat it (76.0 → 75.8). The desktop still uploads them ahead |
 
 ## Dropped, blocked or no gain
 
@@ -104,6 +105,9 @@ Machines: "4060" = RTX 4060 headless through VirtualGL (find its `/dev/dri/cardN
 | 2026-11-12 | Compressed textures on phones (ETC2/ASTC) | — | not tried | — | Lossy; would blur DT's pixel art (the "same as DT" rule). |
 | 2026-11-11 | A cached picture of the whole flat map | flat whole map, monitor | 6.3 → 16–31 ms (slower) | dropped | Tree sway and water refilled it 24×/s. |
 | 2026-11-11 | «Анимация карты» Выкл, «Разрешение карты» 50% as speed-ups | zoomed out, monitor | no FPS change | settings kept for battery | The zoomed-out cost is CPU, not pixels. |
+| 2026-12-26 | No Android window buffers for the map: the window drawn in software | Pixel 7a | PSS fell 38 MB, but the memory really freed was about 7 MB | local branch, not pushed | Dropped: the saving is a counting effect of PSS |
+| 2026-12-26 | No Android window buffers: the window with no buffer at all | Pixel 7a | The game got no touches | same | Dropped |
+| 2026-12-26 | No Android window buffers: one frame drawn into the window, then the game's own surface | Pixel 7a slowed down (small cores at 1.8 GHz, GPU 202 MHz), 7 runs each | Memory down 32 to 34 MB; dragging 79.4 → 76.6 FPS (control 79.0) | same | Dropped: 3 to 4% slower dragging for memory no player is short of |
 
 ## Open (being tried)
 
