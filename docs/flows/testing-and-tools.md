@@ -597,7 +597,7 @@ the work's median, the slow frames (over 33 ms), the load and the RSS (`/proc`).
   `phone_bench.py` titles the two counts as counts; `samsung_lab.py`'s compare.md shows them with the stage medians.
   The desktop's per-frame CSV (`RAZDOR_PROFILE_FRAMES`) has the same columns at its end.
 
-### The lab's switches (dev only, all off by default)
+### The lab's switches (dev only, all off by default but the quad cache and the pan buffer, which are on)
 
 Each switch is a measurement, not a setting: no look change, and nothing in the player's build reads them unless
 the environment or the trigger file asks (`razdor::lab`). On desktop, `RAZDOR_<NAME>=1` turns one on for the whole
@@ -612,6 +612,7 @@ end puts the environment's back. Every switch needs the profile line too when it
 | Swap interval | `RAZDOR_SWAP_INTERVAL=0` or `1` | `swap-interval 0` or `swap-interval 1` | Android: the EGL swap interval of the window's surface (`miniquad::window::set_swap_interval`; miniquad's fork applies it at the next frame, and to a surface Android recreates). 0 swaps as soon as a frame is drawn; 1 (the default, the driver's) waits for the refresh. **Trade-off:** with 0 a 20 ms frame can show at about 50 fps instead of 30, but the frame spacing is uneven (frames land on no fixed grid, so the motion judders where the old pace was smooth). Desktop: no effect (the window's own interval is not changed). Restored to 1 at the run's end. |
 | Clear targets | `RAZDOR_CLEAR_TARGETS=1` | `clear-targets` | Each whole-target fill (`render_cache::Cached::show`, `fill_cleared`) starts from a cleared target. A tiler (the phone's GPU) then does not load the target's old tiles at the switch. Only the whole-target fills are cleared: the ground's partial refills keep their pixels. Proof: `docs/perf/ideas-ledger.md`, the desktop snapshot set with the switch on against off (byte-identical). Not the default until the phone says so. |
 | Static draw | `RAZDOR_STATIC_DRAW=1` | `static-draw` | The flat view's standing decorations (trees, rocks, ...; not the trees while the map animates) are recorded once on a still view and then drawn as retained draw calls, one per run of consecutive decorations (`ui/static_draw.rs`, the fork's `QuadGl::draw_static`). The frame's draws stay in the pass's order. Off when the replay floor or the sprite retain is on. Read `gl_bytes` (drops on still frames) against `gl_draws` (rises: each run boundary opens a draw call) and the `flush`/`submit` stages; the log's `static draw: recorded decorations=…` line says a record formed. Not the default until the phone says so. |
+| Pan buffer | on by default; `RAZDOR_PAN_BUFFER=0` turns it off | `pan-buffer-off` | While the map moves zoomed out, the flat view's trees and rocks are drawn from GPU buffers of the whole map that are only shifted (`ui/world_view/pan_buffer.rs`); the buildings and figures are drawn between them as before. Off: every frame draws them as before. Its log line (every 5 s, the counts and build ms) prints with `RAZDOR_PAN_BUFFER_LOG=1` or during a performance test. |
 
 Read the switches with the stage lines: the `RazdorBenchStages` numbers of a run with a switch against the same run
 without it, the same build (`samsung_lab.py --only main --stages --lab-flags replay-floor` and a run without it).

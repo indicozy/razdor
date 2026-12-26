@@ -1,4 +1,4 @@
-//! The flat view's pan buffer (`RAZDOR_PAN_BUFFER=1`, the lab line `pan-buffer`; off by default): while the map moves
+//! The flat view's pan buffer (on by default; `RAZDOR_PAN_BUFFER=0` and the lab line `pan-buffer-off` turn it off): while the map moves
 //! zoomed out, its standing objects (trees, rocks, ...) are drawn from GPU buffers that are only shifted.
 //!
 //! The buffer holds the quads of every fog-seen standing object of the WHOLE map, made by the fast path's own arithmetic
@@ -87,7 +87,7 @@ pub enum Frame {
 
 /// The switch is on, and none of the lab's other ways of keeping the batch is.
 pub fn enabled() -> bool {
-    razdor::lab::pan_buffer() && super::flat_fast::on() && !static_draw::enabled() && !sharp::sprite_retain_enabled() && !razdor::lab::replay_floor()
+    !razdor::lab::pan_buffer_off() && super::flat_fast::on() && !static_draw::enabled() && !sharp::sprite_retain_enabled() && !razdor::lab::replay_floor()
 }
 
 /// The step of the trees' sway: their lean changes with it alone (`rng::tree_sway`), and not at all without animation.
@@ -181,7 +181,9 @@ pub fn build(fp: &mut Pass, ctx: &FrameCtx, cam: &Camera, stable: Stable, mut ob
             s.retired.extend(old.chunks.into_iter().map(|g| (now, g)));
         }
         s.buffer = Some(Buffer { stable, step: sway_step(ctx), anchor: origin_on_screen(cam), objects, keys, chunks, hills });
-        s.stats.build_ms.push(start.elapsed().as_secs_f32() * 1000.0);
+        if logging() {
+            s.stats.build_ms.push(start.elapsed().as_secs_f32() * 1000.0);
+        }
     });
 }
 
@@ -277,12 +279,20 @@ fn split(quads: Range<usize>) -> impl Iterator<Item = (usize, Range<usize>)> {
     })
 }
 
-/// The log's line, every five seconds while the switch is on.
+/// The log gets the buffer's line: `RAZDOR_PAN_BUFFER_LOG=1` (read once), or a performance test is running.
+fn logging() -> bool {
+    static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOG.get_or_init(|| std::env::var("RAZDOR_PAN_BUFFER_LOG").ok().as_deref().map(str::trim) == Some("1"))
+        || super::super::bench::running()
+}
+
+/// The log's line, every five seconds while [`logging`] says so (the counts are kept only then).
 fn report() {
-    if !razdor::lab::pan_buffer() {
-        return;
-    }
     STORE.with_borrow_mut(|s| {
+        if !logging() {
+            s.stats = Stats::default();
+            return;
+        }
         let since = *s.stats.since.get_or_insert_with(Instant::now);
         if since.elapsed().as_secs_f32() < 5.0 {
             return;

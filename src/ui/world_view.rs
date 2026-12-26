@@ -5763,7 +5763,7 @@ fn draw_world_in(game: &Game, assets: &Assets, cam: &Camera, preview: Option<&[T
     let static_key = static_draw::enabled().then(|| pass_key.clone());
     // Razdor's decorations (`decor`, `RAZDOR_DECOR=1`): pushed below.
     let decor = decor::for_map(game);
-    // The lab's pan buffer (`pan_buffer`): on a frame whose camera moved, zoomed out, the standing objects come from it
+    // The pan buffer (`pan_buffer`): on a frame whose camera moved, zoomed out, the standing objects come from it
     // and no object list is made. Its hills are drawn as before.
     let pan_ok = pan_buffer::enabled() && !tilted && ctx.sun.is_none() && lit_lights.is_empty() && decor.is_none() && super::sharp::fog_cell_is_zero();
     let mut way = pan_buffer::begin(pan_ok, cam, r0 - up..r1 + below, || {
