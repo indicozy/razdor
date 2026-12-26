@@ -171,6 +171,34 @@ pub fn set_bench_fit(on: bool) {
     BENCH_FIT.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The performance test's far pan cell's zoom (`bench::setup`): the zoom's bits, 0 for none. Set per cell, off after the test.
+static BENCH_ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_bench_zoom(zoom: Option<f32>) {
+    BENCH_ZOOM.store(zoom.map_or(0, f32::to_bits), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The zoom the performance test's zoom override asks for, if one is set (`set_bench_zoom`).
+fn bench_zoom() -> Option<f32> {
+    let bits = BENCH_ZOOM.load(std::sync::atomic::Ordering::Relaxed);
+    (bits != 0).then(|| f32::from_bits(bits))
+}
+
+/// The zoom at which a view `view_w` screen pixels wide shows `view_w / (px_per_cell * zoom)` cells: `px_per_cell` is the
+/// screen pixels a cell takes at zoom 1 (`PX * map_scale()`). About half the map's width (`map_w` cells) is the answer.
+/// Not clamped here: the zoom limits are the wheel's (`world_frame`).
+pub fn far_pan_zoom(map_w: f32, view_w: f32, px_per_cell: f32) -> f32 {
+    if map_w <= 0.0 || view_w <= 0.0 || px_per_cell <= 0.0 {
+        return ZOOM_RANGE.0;
+    }
+    view_w / (px_per_cell * map_w / 2.0)
+}
+
+/// [`far_pan_zoom`] for the map of `game` in the map view as it is now.
+pub fn bench_far_pan_zoom(game: &Game) -> f32 {
+    far_pan_zoom(game.world.map.w as f32, map_area().w, PX * map_scale())
+}
+
 /// The performance test's pan (lab only, `bench::Pos::Pan`): the camera's path along the map's middle row, in cells. `from`
 /// and `to` are the two ends the clamp lets the look reach (`Camera::looking_at`, the scroll's own clamp, flat or 2.5D), `row`
 /// the row's height, `view_cells` the view's width in cells at `zoom`.
@@ -7555,6 +7583,10 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
     if map_fit_env() {
         view.zoom = lo;
     }
+    // The performance test's far pan cell (`bench::setup`): about half the map's width, within the wheel's limits.
+    if let Some(z) = bench_zoom() {
+        view.zoom = z.clamp(lo, ZOOM_WHEEL_MAX);
+    }
     // PageUp and PageDown tilt the 2.5D view, 5° a press; Q and E turn it 45° (the flat view
     // ignores them). The shown yaw eases toward its target every frame.
     // The eyes view turns with the hero's walk first, so the easing carries it.
@@ -9188,6 +9220,21 @@ mod tests {
         assert_eq!(zoom_floor(0.0, h, view), ZOOM_RANGE.0);
         assert_eq!(zoom_floor(f32::NAN, h, view), ZOOM_RANGE.0);
         assert_eq!(zoom_floor(w, f32::INFINITY, view), ZOOM_RANGE.0);
+    }
+
+    #[test]
+    fn the_far_pan_zoom_shows_about_half_the_map_width_in_both_windows() {
+        // A 200-cell map (its rows half a cell high) on a phone's portrait window and a desktop's landscape one, the map
+        // view as the whole window (no bar). Half the map's width is 100 cells across, and the zoom's limits allow it.
+        for (w, h) in [(1080.0, 2337.0), (1280.0, 800.0)] {
+            let view = map_area_in(w, h, 0.0);
+            let zoom = far_pan_zoom(200.0, view.w, PX);
+            let lo = zoom_floor(200.0 * PX, 200.0 * 0.5 * PX, view);
+            assert!(zoom >= lo && zoom <= ZOOM_WHEEL_MAX, "{w}x{h}: zoom {zoom} within {lo}..{ZOOM_WHEEL_MAX}");
+            let cells = view.w / (PX * zoom);
+            assert!((cells - 100.0).abs() < 0.5, "{w}x{h}: {cells} cells across");
+        }
+        assert_eq!(far_pan_zoom(0.0, 1000.0, PX), ZOOM_RANGE.0, "no map, no zoom");
     }
 
     #[test]

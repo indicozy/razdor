@@ -549,7 +549,7 @@ the work's median, the slow frames (over 33 ms), the load and the RSS (`/proc`).
   (with `RAZDOR_BENCH_END=<png>` the results are shot and the process ends; `RAZDOR_BENCH_SAVE=1` saves the file);
   `RAZDOR_SCENE=bench:choice|running|results` shows the windows with stand-in numbers.
 - A run with no one at the screen (the lab's adb runs: `tools/perf/samsung_lab.py`): a file `bench-autorun.txt` in
-  `platform::app_dir()` (its first line `all` or `mine`, an optional `map=<name>`, an optional `profile` line, an optional `pan` line). `bench_autorun::tick` (in `App::frame`)
+  `platform::app_dir()` (its first line `all` or `mine`, an optional `map=<name>`, an optional `profile` line, an optional `pan` line, an optional `far-pan` line). `bench_autorun::tick` (in `App::frame`)
   reads it once the install is loaded and the main menu is quiet, renames it `bench-autorun.done`, and starts the run
   with `bench::start_run` (`start_on` without profiling). The run is saved at its end, and `bench-autorun.finished` (the results file's name) or
   `bench-autorun.error` (why it did not start or was cancelled) is written beside it.
@@ -564,6 +564,13 @@ the work's median, the slow frames (over 33 ms), the load and the RSS (`/proc`).
   measure: `terrain::ground_steps`) and `cam_moves=` (measured frames whose drawn camera moved, `world_view::drawn_look`).
   Read `fills` and `cam_moves` together: a flat hold may give Copy, not Fill, when the cache follows a whole-pixel move.
   `samsung_lab.py --pan` writes the line; the logs name the path once per cell (`bench pan: cell=…`).
+- The far pan cell (the lab's, the trigger file's `far-pan` line only: `bench::far_pan_cells`, id `mine.far-pan`, last): the
+  player's own settings, flat or 2.5D as set, the map fully explored like every cell (`bench::setup`). Its zoom shows about
+  half the map's width (`world_view::far_pan_zoom`, from the map's cells and the map view's width; the wheel's limits
+  `[lo, ZOOM_WHEEL_MAX]` clamp it, `world_frame`, through `set_bench_zoom`). The camera pans along the middle row like `pan`,
+  at a quarter of the view's width a second (`pan_speed`), with no hold (`moved_secs`: every measured frame moves). Its
+  `bench pan:` line also gives the speed; when `to - from` is 0 the run stops with an error (`RazdorBench ERROR`, the
+  `bench-autorun.error` file) and nothing is measured.
 - Profiling a run (the `profile` line; `debug` is the same): the run turns profiling on for itself
   (`diag::set_forced_profile`, cleared by `restore` at every end, so the player's debug setting and its strip are
   untouched). The frame probe then keeps each measured frame's sample (`frame_probe::cell_begin` at the measure's start,
