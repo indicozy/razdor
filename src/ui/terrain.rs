@@ -785,7 +785,12 @@ pub fn bank_texels(bank: &[u32], wide: &[bool], safe: &[u8]) -> Vec<u8> {
 /// The winding paths' distance as RGBA8 bytes (`road_bake::bake_for_map`): red the distance, one texel per texel of the
 /// bake (row by row), linear. Managed RGBA, as the other per-map textures (the single-channel formats are not managed).
 pub fn paths_texels(dist: &[u8]) -> Vec<u8> {
-    dist.iter().flat_map(|&d| [d, d, d, 255]).collect()
+    // Written in place: the alpha is 255 from the start, and the colour is the distance (2.56 million texels here).
+    let mut out = vec![255u8; 4 * dist.len()];
+    for (px, &d) in out.chunks_exact_mut(4).zip(dist) {
+        px[..3].fill(d);
+    }
+    out
 }
 
 /// Whether cell `i` (row by row) lies on the map's outer ring.
@@ -1220,11 +1225,11 @@ impl TerrainLayer {
         // The live water's per-cell texture: the flow (zero without the field: still water), the river's
         // drift speed and the water mask, baked once per map (the shader reads one texel per cell).
         let field = if flow.len() == codes.len() { flow } else { &[] };
-        let speed = if field.is_empty() { Vec::new() } else { super::water::river_speed(codes, (w, h), field) };
-        let flow_tex = Texture2D::from_rgba8(w as u16, h as u16, &flow_texels(codes, field, &speed));
-        flow_tex.set_filter(FilterMode::Linear);
         let bank = super::water::bank_distance(codes, (w, h));
         let wide = super::water::wide_water(&bank, (w, h));
+        let speed = if field.is_empty() { Vec::new() } else { super::water::river_speed_from(&bank, &wide, field) };
+        let flow_tex = Texture2D::from_rgba8(w as u16, h as u16, &flow_texels(codes, field, &speed));
+        flow_tex.set_filter(FilterMode::Linear);
         // The map's edge is not a shore: the water on the border is not wide here, so no wave runs along it (the
         // off-map land makes its bank distance, which the speed uses, but a wave there would be a seam).
         let wide_shore: Vec<bool> = wide.iter().enumerate().map(|(i, &wd)| wd && !is_map_edge(i, w, h)).collect();
@@ -2041,6 +2046,15 @@ mod tests {
     }
 
     #[test]
+    fn the_paths_texels_are_the_distance_in_rgb_and_opaque_alpha() {
+        // The old expression, one texel per distance: red, green and blue the distance, alpha 255.
+        let dist: Vec<u8> = (0..=255u8).chain([7, 0, 200]).collect();
+        let old: Vec<u8> = dist.iter().flat_map(|&d| [d, d, d, 255]).collect();
+        assert_eq!(paths_texels(&dist), old);
+        assert!(paths_texels(&[]).is_empty());
+    }
+
+    #[test]
     fn the_flow_texel_mask_is_255_on_the_water_codes_only() {
         // Codes 0-2 are water (shallows and fords, coastal water, deep sea); 3 (lava) and 5 are land.
         let texels = flow_texels(&[0, 3, 2, 5], &[], &[]);
@@ -2474,7 +2488,7 @@ mod cells_timing {
         let (w, h) = (map.w as u32, map.h as u32);
         let flow = razdor::rules::flow::flow_field(map);
         let field: &[(f32, f32)] = if flow.len() == codes.len() { &flow } else { &[] };
-        let reps = 3;
+        let reps = 5;
         let time = |name: &str, f: &mut dyn FnMut()| {
             let mut best = f64::MAX;
             for _ in 0..reps {
@@ -2492,6 +2506,7 @@ mod cells_timing {
         time("code texels (rgba)", &mut || { let _: Vec<u8> = codes.iter().flat_map(|&c| code_texel(c)).collect(); });
         time("neighbour_texels", &mut || { let _ = neighbour_texels(codes, w, h); });
         time("river_speed", &mut || { if !field.is_empty() { let _ = crate::ui::water::river_speed(codes, (w, h), field); } });
+        time("river_speed_from (bank and wide given)", &mut || { if !field.is_empty() { let _ = crate::ui::water::river_speed_from(&bank, &wide, field); } });
         time("flow_texels", &mut || { let _ = flow_texels(codes, field, &speed); });
         time("bank_distance", &mut || { let _ = crate::ui::water::bank_distance(codes, (w, h)); });
         time("wide_water + map edge", &mut || {

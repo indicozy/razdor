@@ -150,10 +150,18 @@ pub fn wide_water(bank: &[u32], (w, h): (u32, u32)) -> Vec<bool> {
 /// easing toward `SPEED_WIDE` as a river widens (a cell `d` from the bank runs at 1.6 − 0.25 d, clamped). Cells with
 /// no flow (still water, land) and the wide water (a lake's or the sea's rim flows inward, but it does not drift)
 /// are 0.
+// The tests' reference: `cells` takes the bank and the wide water it already has (`river_speed_from`).
+#[cfg(test)]
 pub fn river_speed(codes: &[u8], size: (u32, u32), flow: &[(f32, f32)]) -> Vec<f32> {
     let bank = bank_distance(codes, size);
     let wide = wide_water(&bank, size);
-    (0..codes.len())
+    river_speed_from(&bank, &wide, flow)
+}
+
+/// [`river_speed`] from the bank distance and the wide water it is built on (`bank_distance`, `wide_water`), so a caller
+/// that has both does not compute them twice.
+pub fn river_speed_from(bank: &[u32], wide: &[bool], flow: &[(f32, f32)]) -> Vec<f32> {
+    (0..bank.len())
         .map(|i| {
             let moving = flow.get(i).is_some_and(|&(x, y)| x != 0.0 || y != 0.0);
             if !moving || wide[i] {
@@ -689,6 +697,53 @@ mod tests {
         assert_eq!(speed[7 * 25 + 8], 0.0, "the lake does not drift");
         assert_eq!(speed[26], 0.0, "nor its rim");
         assert_eq!(speed[7 * 25 + 21], SPEED_NARROW, "the narrow river runs at full speed");
+    }
+
+    #[test]
+    fn river_speed_from_is_the_river_speed_loop_on_a_river_a_lake_the_edge_and_no_water() {
+        // The loop `river_speed` had before it took the bank and the wide water from the caller.
+        fn old_loop(bank: &[u32], wide: &[bool], flow: &[(f32, f32)]) -> Vec<f32> {
+            (0..bank.len())
+                .map(|i| {
+                    let moving = flow.get(i).is_some_and(|&(x, y)| x != 0.0 || y != 0.0);
+                    if !moving || wide[i] {
+                        return 0.0;
+                    }
+                    let d = bank[i].min(1 << 16) as f32;
+                    (1.6 - 0.25 * d).clamp(SPEED_WIDE, SPEED_NARROW)
+                })
+                .collect()
+        }
+        let (w, h) = (25u32, 15u32);
+        // A lake, a one-cell river in column 21, water along the top row (the map's edge), and no water at all.
+        let mut mixed = vec![5u8; 375];
+        for y in 1..14 {
+            for x in 1..16 {
+                mixed[y * 25 + x] = 0;
+            }
+            mixed[y * 25 + 21] = 0;
+        }
+        mixed[..25].fill(0);
+        let dry = vec![5u8; 375];
+        for codes in [&mixed, &dry] {
+            let bank = bank_distance(codes, (w, h));
+            let wide = wide_water(&bank, (w, h));
+            // Flow on every water cell, and on one land cell too; the still water is not in the flow at all.
+            let flow: Vec<(f32, f32)> = codes
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| if c == 0 || i == 200 { (0.0, 1.0) } else { (0.0, 0.0) })
+                .collect();
+            let expected = old_loop(&bank, &wide, &flow);
+            assert_eq!(river_speed_from(&bank, &wide, &flow), expected);
+            assert_eq!(river_speed(codes, (w, h), &flow), expected);
+        }
+        let bank = bank_distance(&mixed, (w, h));
+        let wide = wide_water(&bank, (w, h));
+        let flow: Vec<(f32, f32)> = mixed.iter().map(|&c| if c == 0 { (0.0, 1.0) } else { (0.0, 0.0) }).collect();
+        let speed = river_speed_from(&bank, &wide, &flow);
+        assert_eq!(speed[21], SPEED_NARROW, "the water on the map's top row runs at full speed, as a river does");
+        assert_eq!(speed[7 * 25 + 8], 0.0, "the lake does not drift");
     }
 
     #[test]
