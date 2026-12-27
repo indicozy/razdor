@@ -160,6 +160,23 @@ frames is the first. Reading the ages: each age is the time before the crash, so
 are the latest events. A `frame end` age that is much larger than the `resume` age means the frame
 loop had not finished a frame since the resume.
 
+## Part A5: the log of the crashed run, and out-of-memory exits
+
+- The log sent with a pending report is the crashed run's log, kept when the run starts, not the
+  log of whichever run first loads the install. `telemetry::start` calls `crash::keep_log`, which
+  writes the last 200 lines of `razdor.previous.log` to `crash-pending-<at>.log` (once per `at`;
+  other kept logs are removed). `collect` sends that file's lines and falls back to
+  `razdor.previous.log` when none was kept. A sent or refused report removes its kept log; an
+  unanswered consent keeps both.
+- On Windows, `start` calls `crash::note_memory_exit` first. Rust's abort there is `int 0x29` (fail
+  fast), which calls no exception filter, so the in-process handler writes nothing. The log then
+  ends with `memory allocation of N bytes failed`. When no pending report exists and the newest of
+  the log's last 10 lines is that message (`crash::memory_exit`), a pending report is written with
+  `at` = the log's modification time, screen `unknown` and the panic text `out of memory exit`
+  followed by that line. The handler cannot do this itself: the fail fast ends the process inside the
+  abort, before any filter or handler runs, so the next run can only find the line in the log.
+- Test: `a_windows_memory_exit_writes_no_report` (Windows child, `handle_alloc_error` for 1 MiB).
+
 ## Part B: Android exit reasons
 
 New `src/telemetry/android_exit.rs` (`#[cfg(target_os = "android")]`), called in

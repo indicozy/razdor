@@ -179,6 +179,7 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
 - `src/telemetry/crash.rs`: `note_panic` (from `diag.rs`'s panic hook, after the quiet check), `collect`
   (at the first `set_context` of the run: queues the pending report with the consent yes, with the cleaned last 200 lines of
   `razdor.previous.log`, and the last `map: file=` line first when it falls outside those 200 (`crash::log_tail`)), `answer` and `queue_save` (the save item waits for the report's server id).
+  `keep_log` (at `start`) keeps that log as `crash-pending-<at>.log`, so a later run's log is not sent; `note_memory_exit` (Windows, at `start`) writes a report for an out-of-memory exit that left only its log line (spec, Part A5).
 - `src/telemetry/sanitize.rs`: `Paths` replaces the home folder, the install folder, the saves folder and
   the save names by `<home>`, `<dt>`, `<saves>`, `<save>`. The longest names go first, both separators,
   ASCII case ignored.

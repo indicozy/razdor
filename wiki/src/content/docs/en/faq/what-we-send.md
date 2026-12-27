@@ -26,12 +26,13 @@ The server does not keep your IP address. It finds the country for the address o
 - **Crash reports.** The error text, the stack trace, the last 200 or so log lines, the version, the
   platform, the game or mod, the open screen and the settings. Folder paths in the log are replaced with
   `<home>` and `<dt>`, and save names are hidden. A save is sent only if you click "Send".
-  If the game crashes at the system level, the report holds the crash code and the addresses in
-  the program instead of the error text. It also lists the background jobs that were running, such as
-  music or the cloud. On Android, the report also holds the reason the system
-  gave for closing the game, the system's description and how much memory the game used.
-  On Windows, the report and the start of the log also say how much memory the computer has, how
-  much is free and how much the game uses.
+  If the game crashes at the system level, the report holds the crash code, the addresses in
+  the program and the names of the system libraries involved instead of the error text. It also
+  lists the background jobs that were running, such as music or the cloud. On Android, the report
+  also holds the reason the system gave for closing the game, the system's description and how much
+  memory the game used. On Windows, the report and the start of the log also say how much memory
+  the computer has, how much is free and how much the game uses. If the game closes on Windows
+  because memory ran out, the report says how much memory it asked for.
 - **Battle records.** Each battle you fight: its start (armies, items, terrain, rules, experiments), every
   move by you and by the AI in order, and the result (the winner, the losses, the number of turns). Records
   are sent at most once an hour.
