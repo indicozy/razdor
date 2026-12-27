@@ -11,7 +11,8 @@
 //!
 //! Three writes, in order. The first has no frames and comes before anything that enters the dynamic
 //! linker. The second adds the frames: the unwinder finds its tables through the linker. The third
-//! adds the library names (Linux, Android): one `dl_iterate_phdr`, which takes the loader's lock. A
+//! adds the library names: on Linux and Android one `dl_iterate_phdr`, which takes the loader's lock;
+//! on Windows a `VirtualQuery` and an `NtQueryVirtualMemory` per frame, which take no lock. A
 //! fault in the unwinder or in the name pass so leaves the write before it. Every write has the
 //! lifecycle line (the app's last pause, resume and surface events, `note_lifecycle`, and the end of
 //! the last frame, `note_frame`), when there is one.
@@ -75,6 +76,8 @@ pub struct Report<'a> {
     pub access: Option<&'static str>,
     /// Windows: the address of the faulting instruction (`ExceptionAddress`).
     pub instruction: Option<usize>,
+    /// Windows: the library label of the faulting instruction (the third write only; None: no name).
+    pub instruction_lib: Option<&'a LibLabel>,
     /// Windows: whether the faulting thread is the one that armed the handler (None: not known).
     pub arming_thread: Option<bool>,
     /// Windows: the return addresses found on the stack (None: no scan was made).
@@ -146,7 +149,7 @@ static LIFE_NEXT: AtomicUsize = AtomicUsize::new(0);
 /// The end of the last frame, in monotonic ms plus one (0: no frame was noted).
 static FRAME_END: AtomicU64 = AtomicU64::new(0);
 /// The library labels of the frames, written by the name pass (Linux, Android) in the handler.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 static LIB_LABELS: Shared<[LibLabel; FRAMES_MAX]> = Shared(UnsafeCell::new([NO_LIB; FRAMES_MAX]));
 
 /// The app's lifecycle and surface events, noted by `note_lifecycle` for the report's lifecycle line.
@@ -300,6 +303,26 @@ fn lib_name(path: &[u8], out: &mut [u8; LIB_NAME_MAX]) -> usize {
     n
 }
 
+/// The name a Windows label shows: the file name after the last `\` (the NT path's), each character
+/// that is not printable ASCII or is `"` replaced by `?`, cut to `LIB_NAME_MAX`. Returns the length
+/// written. Pure, so it is tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_lib_name(path: &[u16], out: &mut [u8; LIB_NAME_MAX]) -> usize {
+    let file = match path.iter().rposition(|&u| u == u16::from(b'\\')) {
+        Some(i) => &path[i + 1..],
+        None => path,
+    };
+    let mut n = 0;
+    for &u in file {
+        if n == LIB_NAME_MAX {
+            break;
+        }
+        out[n] = if (0x20..0x7f).contains(&u) && u != u16::from(b'"') { u as u8 } else { b'?' };
+        n += 1;
+    }
+    n
+}
+
 /// The name pass's input: Razdor's range and the frames to name.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 struct NamePass<'a> {
@@ -353,7 +376,99 @@ fn name_frames(frames: &[usize], base: usize, end: usize) -> &'static [LibLabel]
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// The name pass's header of a Windows file name: the `UNICODE_STRING` that `NtQueryVirtualMemory`
+/// writes first, its text following it in the same buffer.
+#[cfg(windows)]
+#[repr(C)]
+struct NameHeader {
+    length: u16,
+    maximum_length: u16,
+    buffer: usize,
+}
+
+/// The name buffer's size in 8-byte words: a header and about 1000 UTF-16 units.
+#[cfg(windows)]
+const NAME_WORDS: usize = 260;
+
+#[cfg(windows)]
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQueryVirtualMemory(
+        process: winapi::um::winnt::HANDLE,
+        address: *const std::ffi::c_void,
+        class: u32,
+        info: *mut std::ffi::c_void,
+        length: usize,
+        return_length: *mut usize,
+    ) -> i32;
+}
+
+/// The label of one frame outside Razdor's range: its offset in the image it lies in, and the
+/// image's file name. Only an image's committed memory is named (`MEM_IMAGE`). No loader lock, no
+/// allocation. A failed query gives no name (`len` 0).
+#[cfg(windows)]
+fn module_label(ip: usize) -> LibLabel {
+    use winapi::um::memoryapi::VirtualQuery;
+    use winapi::um::processthreadsapi::GetCurrentProcess;
+    use winapi::um::winnt::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE};
+    let mut label = NO_LIB;
+    // SAFETY: MEMORY_BASIC_INFORMATION is plain integers and pointers; all zeros is a valid value.
+    let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: VirtualQuery writes at most `size_of::<MEMORY_BASIC_INFORMATION>()` bytes into `mbi`; it reads no memory of the address.
+    let got = unsafe { VirtualQuery(ip as *const std::ffi::c_void, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    if got == 0 || mbi.State != MEM_COMMIT || mbi.Type != MEM_IMAGE {
+        return label;
+    }
+    let alloc = mbi.AllocationBase as usize;
+    if alloc == 0 || ip < alloc {
+        return label;
+    }
+    label.offset = ip - alloc;
+    let mut buf = [0u64; NAME_WORDS];
+    let mut returned = 0usize;
+    // SAFETY: the buffer is `size_of_val(&buf)` bytes and lives across the call; the current process's
+    // handle is a pseudo handle that needs no closing. The query takes no loader lock.
+    let status = unsafe {
+        NtQueryVirtualMemory(
+            GetCurrentProcess(),
+            ip as *const std::ffi::c_void,
+            2, // MemoryMappedFilenameInformation
+            buf.as_mut_ptr() as *mut std::ffi::c_void,
+            std::mem::size_of_val(&buf),
+            &mut returned,
+        )
+    };
+    if status < 0 {
+        return label;
+    }
+    let room = std::mem::size_of_val(&buf) - std::mem::size_of::<NameHeader>();
+    // SAFETY: the query wrote a `NameHeader` at the buffer's start (8-byte aligned), and its text
+    // follows it, inside the buffer: `room` bytes are the most that can be read.
+    let units = unsafe {
+        let header = &*(buf.as_ptr() as *const NameHeader);
+        let bytes = usize::from(header.length).min(room);
+        let text = (buf.as_ptr() as *const u8).add(std::mem::size_of::<NameHeader>()) as *const u16;
+        std::slice::from_raw_parts(text, bytes / 2)
+    };
+    label.len = windows_lib_name(units, &mut label.name);
+    label
+}
+
+/// The library labels of `frames` (the third write's), on Windows: each frame outside Razdor's range
+/// is looked up by `module_label`; the others have no name.
+#[cfg(windows)]
+fn name_frames(frames: &[usize], base: usize, end: usize) -> &'static [LibLabel] {
+    let labels = LIB_LABELS.0.get();
+    // SAFETY: only the handler's first run gets here (IN_HANDLER), so nothing else uses the labels.
+    unsafe {
+        for (slot, &ip) in (*labels).iter_mut().zip(frames.iter()) {
+            *slot = if in_razdor(ip, base, end) { NO_LIB } else { module_label(ip) };
+        }
+        &(&*labels)[..frames.len()]
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 fn name_frames(_frames: &[usize], _base: usize, _end: usize) -> &'static [LibLabel] {
     &[]
 }
@@ -557,7 +672,7 @@ pub fn format_report(out: &mut [u8], r: &Report) -> usize {
     if let Some(ip) = r.instruction {
         w.str("instruction: ");
         w.addr(ip as u64);
-        w.label(ip, r);
+        w.label_lib(ip, r, r.instruction_lib);
         w.nl();
     }
     if let Some(arming) = r.arming_thread {
@@ -706,6 +821,7 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             hook_message,
             access: detail.access,
             instruction: detail.instruction,
+            instruction_lib: None,
             arming_thread: detail.arming_thread,
             memory: detail.memory,
             scan: None,
@@ -737,6 +853,7 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             hook_message,
             access: detail.access,
             instruction: detail.instruction,
+            instruction_lib: None,
             arming_thread: detail.arming_thread,
             memory: detail.memory,
             scan: scan_len.map(|k| &scan[..k]),
@@ -751,6 +868,11 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
     }
     // The third write adds the library names (the linker's lock: see the module's header).
     let libs = name_frames(&frames[..n], base, MODULE_END.load(Relaxed));
+    // The faulting instruction's label, named the same way (Windows; Unix has no instruction line).
+    #[cfg(windows)]
+    let instruction_lib = detail.instruction.filter(|&ip| !in_razdor(ip, base, MODULE_END.load(Relaxed))).map(module_label);
+    #[cfg(not(windows))]
+    let instruction_lib: Option<LibLabel> = None;
     let written = format_report(
         buf,
         &Report {
@@ -765,6 +887,7 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             hook_message,
             access: detail.access,
             instruction: detail.instruction,
+            instruction_lib: instruction_lib.as_ref(),
             arming_thread: detail.arming_thread,
             memory: detail.memory,
             scan: scan_len.map(|k| &scan[..k]),
@@ -1226,6 +1349,7 @@ mod tests {
             hook_message: b"",
             access: None,
             instruction: None,
+            instruction_lib: None,
             arming_thread: None,
             memory: None,
             scan: None,
@@ -1262,6 +1386,7 @@ mod tests {
             hook_message,
             access: None,
             instruction: None,
+            instruction_lib: None,
             arming_thread: None,
             memory: None,
             scan: None,
@@ -1381,6 +1506,7 @@ mod tests {
             hook_message: b"",
             access: None,
             instruction: None,
+            instruction_lib: None,
             arming_thread: None,
             memory: None,
             scan: None,
@@ -1420,6 +1546,7 @@ mod tests {
             hook_message: b"",
             access: Some("execute"),
             instruction: Some(base + 0x9000),
+            instruction_lib: None,
             arming_thread: Some(true),
             memory: None,
             scan: Some(&scan),
@@ -1563,6 +1690,9 @@ mod tests {
         assert!(ip.starts_with(fault), "the instruction is the faulting address: {text}");
         let scan = text.split("\nstack scan:\n").nth(1).expect("a stack scan");
         assert!(scan.lines().next().is_some_and(|l| l.contains(" razdor+0x")), "a return address: {text}");
+        // The frames past Razdor's own (the test harness, the loader's thread start) are named by their image.
+        let frames = text.split("\nframes:").nth(1).and_then(|s| s.split("\nstack scan:").next()).expect("a frames section");
+        assert!(frames.contains(".dll+0x"), "a frame outside Razdor names its system library: {text}");
     }
 
     /// The child: when `RAZDOR_NATIVE_CHILD` names a file, arm there and fault. The parent
@@ -1640,6 +1770,7 @@ mod job_and_size_tests {
             hook_message: b"",
             access: None,
             instruction: None,
+            instruction_lib: None,
             arming_thread: None,
             memory: None,
             scan: None,
@@ -1686,6 +1817,7 @@ mod job_and_size_tests {
             hook_message: &hook,
             access: Some("execute"),
             instruction: Some(usize::MAX),
+            instruction_lib: None,
             arming_thread: Some(true),
             memory: Some(crate::mem_probe::SystemMemory {
                 phys_free_mb: u64::MAX,
@@ -1734,6 +1866,7 @@ mod lifecycle_and_library_tests {
             hook_message: b"",
             access: None,
             instruction: None,
+            instruction_lib: None,
             arming_thread: None,
             memory: None,
             scan: None,
@@ -1869,6 +2002,7 @@ mod lifecycle_and_library_tests {
             hook_message: &hook,
             access: None,
             instruction: Some(usize::MAX),
+            instruction_lib: None,
             arming_thread: None,
             memory: Some(crate::mem_probe::SystemMemory {
                 phys_free_mb: u64::MAX,
@@ -1890,5 +2024,77 @@ mod lifecycle_and_library_tests {
         assert_eq!(text.matches(".so+0x").count(), FRAMES_MAX, "every frame is named");
         assert!(text.contains(r"\nlifecycle: surface destroyed 18446744073709551615 ms,"), "{text}");
         println!("worst-case library report: {n} bytes of {REPORT_MAX}");
+    }
+
+    #[test]
+    fn a_worst_case_windows_report_with_everything_fits_the_buffer() {
+        // 48 named frames, 48 stack scan entries (Razdor's, 16 digits each), a named instruction, the
+        // lifecycle line with nine events, the largest memory figures, all jobs and the hook message.
+        let frames: Vec<usize> = (0..FRAMES_MAX).map(|i| usize::MAX - 0x1000 + i).collect();
+        let scan: Vec<usize> = (0..STACK_SCAN_MAX).map(|i| usize::MAX - 0x3000 + i).collect();
+        let name = [b'a'; 35].iter().chain(b".dll").copied().collect::<Vec<u8>>();
+        let libs: Vec<LibLabel> = (0..FRAMES_MAX).map(|_| lib(&name, usize::MAX)).collect();
+        let instruction_lib = lib(&name, usize::MAX);
+        let life: Vec<LifeEntry> = (0..=LIFE_SLOTS).map(|_| LifeEntry { name: "surface destroyed", at_ms: 0 }).collect();
+        let hook = [b'\\'; HOOK_MSG_MAX];
+        let r = Report {
+            kind: Kind::Exception(0xC000_0005),
+            fault: usize::MAX,
+            base: 1,
+            end: usize::MAX - 0x2000,
+            frames: &frames,
+            screen: &[b'"'; SCREEN_MAX],
+            at: u64::MAX,
+            hook_entries: usize::MAX,
+            hook_message: &hook,
+            access: Some("execute"),
+            instruction: Some(usize::MAX),
+            instruction_lib: Some(&instruction_lib),
+            arming_thread: Some(true),
+            memory: Some(crate::mem_probe::SystemMemory {
+                phys_free_mb: u64::MAX,
+                phys_total_mb: u64::MAX,
+                commit_free_mb: u64::MAX,
+                commit_total_mb: u64::MAX,
+                process_mb: u64::MAX,
+            }),
+            scan: Some(&scan),
+            jobs: [1; crate::jobs::COUNT],
+            now_ms: u64::MAX,
+            life: &life,
+            libs: &libs,
+        };
+        let mut out = vec![0u8; REPORT_MAX];
+        let n = format_report(&mut out, &r);
+        assert!(n > 0 && n <= REPORT_MAX, "the worst case is {n} bytes, the buffer is {REPORT_MAX}");
+        let text = String::from_utf8(out[..n].to_vec()).unwrap();
+        let named = format!(" {}+0x", String::from_utf8_lossy(&name));
+        assert_eq!(text.matches(&named).count(), FRAMES_MAX + 1, "every frame and the instruction are named: {text}");
+        assert_eq!(text.matches("razdor+0x").count(), STACK_SCAN_MAX, "every scan entry is Razdor's: {text}");
+        println!("worst-case windows report: {n} bytes of {REPORT_MAX}");
+    }
+
+    #[test]
+    fn a_windows_library_name_is_the_file_name_after_the_last_backslash() {
+        let path: Vec<u16> = r"\Device\HarddiskVolume3\Games\razdor\libx.dll".encode_utf16().collect();
+        let mut out = [0u8; LIB_NAME_MAX];
+        let n = windows_lib_name(&path, &mut out);
+        assert_eq!(&out[..n], b"libx.dll");
+        let bare: Vec<u16> = "plain.dll".encode_utf16().collect();
+        let n = windows_lib_name(&bare, &mut out);
+        assert_eq!(&out[..n], b"plain.dll");
+    }
+
+    #[test]
+    fn a_windows_library_name_has_question_marks_for_non_ascii_and_quotes_and_is_cut() {
+        let path: Vec<u16> = "a\u{e9}\"\u{1F600}b.dll".encode_utf16().collect();
+        let mut out = [0u8; LIB_NAME_MAX];
+        let n = windows_lib_name(&path, &mut out);
+        // 'é' and '"' are one unit each, the emoji is a surrogate pair (two units): four '?'.
+        assert_eq!(&out[..n], b"a????b.dll");
+        let long: Vec<u16> = "x".repeat(60).encode_utf16().collect();
+        let n = windows_lib_name(&long, &mut out);
+        assert_eq!(n, LIB_NAME_MAX);
+        assert!(out.iter().all(|&b| b == b'x'));
     }
 }
