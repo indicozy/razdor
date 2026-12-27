@@ -87,6 +87,8 @@ pub struct Report<'a> {
     pub life: &'a [LifeEntry],
     /// The frames' library labels, by frame index (empty: the names were not looked up).
     pub libs: &'a [LibLabel],
+    /// Windows: the PC's memory and Razdor's share of it (None: not read, or not on Windows).
+    pub memory: Option<crate::mem_probe::SystemMemory>,
 }
 
 /// What the handler learns beyond the signal or exception itself. Unix passes the default (all
@@ -98,6 +100,8 @@ struct Detail {
     arming_thread: Option<bool>,
     /// The faulting stack pointer, when the platform gives one.
     stack_ptr: Option<usize>,
+    /// Windows: the PC's memory, read first by the handler (None: not read).
+    memory: Option<crate::mem_probe::SystemMemory>,
 }
 
 /// A static that the handler reads. Written only by [`arm`], before the handler is installed, and
@@ -560,6 +564,21 @@ pub fn format_report(out: &mut [u8], r: &Report) -> usize {
         w.str(if arming { "thread: arming" } else { "thread: other" });
         w.nl();
     }
+    // The PC's memory, in MB, as the log's start writes it (see `diag::summary`). Only when it was read.
+    if let Some(m) = r.memory {
+        w.str("memory: ");
+        w.dec(m.phys_free_mb);
+        w.str(" of ");
+        w.dec(m.phys_total_mb);
+        w.str(" MB free, commit ");
+        w.dec(m.commit_free_mb);
+        w.str(" of ");
+        w.dec(m.commit_total_mb);
+        w.str(" MB free, razdor ");
+        w.dec(m.process_mb);
+        w.str(" MB");
+        w.nl();
+    }
     // The running jobs, by name, read from the job counters (see `jobs`). Only when one runs.
     if r.jobs.iter().any(|&n| n > 0) {
         w.str("jobs: ");
@@ -688,6 +707,7 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             access: detail.access,
             instruction: detail.instruction,
             arming_thread: detail.arming_thread,
+            memory: detail.memory,
             scan: None,
             jobs,
             now_ms,
@@ -718,6 +738,7 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             access: detail.access,
             instruction: detail.instruction,
             arming_thread: detail.arming_thread,
+            memory: detail.memory,
             scan: scan_len.map(|k| &scan[..k]),
             jobs,
             now_ms,
@@ -745,6 +766,7 @@ fn report(kind: Kind, fault: usize, detail: Detail) {
             access: detail.access,
             instruction: detail.instruction,
             arming_thread: detail.arming_thread,
+            memory: detail.memory,
             scan: scan_len.map(|k| &scan[..k]),
             jobs,
             now_ms,
@@ -1129,6 +1151,8 @@ extern "system" fn on_exception(
     const ACCESS_VIOLATION: u32 = 0xC000_0005;
     // The filter's answer: let the search go on (winapi's `excpt` module is not enabled; diag.rs has the same).
     const EXCEPTION_CONTINUE_SEARCH: winapi::um::winnt::LONG = 0;
+    // The memory is read before anything else, while the PC's figures are still those of the crash.
+    let memory = crate::mem_probe::system_memory();
     if !ep.is_null() {
         // SAFETY: the system passes the live exception record to the filter.
         let rec = unsafe { (*ep).ExceptionRecord };
@@ -1164,6 +1188,7 @@ extern "system" fn on_exception(
                 instruction: Some(instruction),
                 arming_thread: Some(thread == ARM_THREAD.load(SeqCst)),
                 stack_ptr,
+                memory,
             };
             report(Kind::Exception(code), fault, detail);
         }
@@ -1202,6 +1227,7 @@ mod tests {
             access: None,
             instruction: None,
             arming_thread: None,
+            memory: None,
             scan: None,
             now_ms: 0,
             life: &[],
@@ -1237,6 +1263,7 @@ mod tests {
             access: None,
             instruction: None,
             arming_thread: None,
+            memory: None,
             scan: None,
             now_ms: 0,
             life: &[],
@@ -1355,6 +1382,7 @@ mod tests {
             access: None,
             instruction: None,
             arming_thread: None,
+            memory: None,
             scan: None,
             now_ms: 0,
             life: &[],
@@ -1393,6 +1421,7 @@ mod tests {
             access: Some("execute"),
             instruction: Some(base + 0x9000),
             arming_thread: Some(true),
+            memory: None,
             scan: Some(&scan),
             now_ms: 0,
             life: &[],
@@ -1524,6 +1553,11 @@ mod tests {
         assert!(text.starts_with("native crash: Windows exception 0xC0000005"), "{text}");
         assert!(text.contains("\naccess: execute\n"), "{text}");
         assert!(text.contains("\nthread: arming\n"), "{text}");
+        assert!(text.contains("\nmemory: "), "{text}");
+        // "memory: <phys free> of <phys total> MB free, ...": the total is the third word.
+        let total: u64 = text.lines().find_map(|l| l.strip_prefix("memory: "))
+            .and_then(|m| m.split(' ').nth(2)).and_then(|t| t.parse().ok()).expect("the physical total in MB");
+        assert!(total > 0, "{text}");
         let fault = text.lines().find_map(|l| l.strip_prefix("fault address: ")).expect("a fault address line");
         let ip = text.lines().find_map(|l| l.strip_prefix("instruction: ")).expect("an instruction line");
         assert!(ip.starts_with(fault), "the instruction is the faulting address: {text}");
@@ -1607,6 +1641,7 @@ mod job_and_size_tests {
             access: None,
             instruction: None,
             arming_thread: None,
+            memory: None,
             scan: None,
             now_ms: 0,
             life: &[],
@@ -1652,6 +1687,13 @@ mod job_and_size_tests {
             access: Some("execute"),
             instruction: Some(usize::MAX),
             arming_thread: Some(true),
+            memory: Some(crate::mem_probe::SystemMemory {
+                phys_free_mb: u64::MAX,
+                phys_total_mb: u64::MAX,
+                commit_free_mb: u64::MAX,
+                commit_total_mb: u64::MAX,
+                process_mb: u64::MAX,
+            }),
             scan: Some(&scan),
             now_ms: 0,
             life: &[],
@@ -1693,6 +1735,7 @@ mod lifecycle_and_library_tests {
             access: None,
             instruction: None,
             arming_thread: None,
+            memory: None,
             scan: None,
             jobs: [0; crate::jobs::COUNT],
             now_ms,
@@ -1827,6 +1870,13 @@ mod lifecycle_and_library_tests {
             access: None,
             instruction: Some(usize::MAX),
             arming_thread: None,
+            memory: Some(crate::mem_probe::SystemMemory {
+                phys_free_mb: u64::MAX,
+                phys_total_mb: u64::MAX,
+                commit_free_mb: u64::MAX,
+                commit_total_mb: u64::MAX,
+                process_mb: u64::MAX,
+            }),
             scan: None,
             jobs: [1; crate::jobs::COUNT],
             now_ms: u64::MAX,

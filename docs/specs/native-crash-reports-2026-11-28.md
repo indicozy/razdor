@@ -91,6 +91,13 @@ Each one is left out when it is not known, so an older report reads the same.
   `razdor+0x…` when it is in Razdor's image, else `?+0x…` with its absolute address.
 - `thread: arming` or `thread: other`: whether the faulting thread is the one that armed the handler
   (the game's main thread). A crash on another thread is often a worker's, not the main loop's.
+- `memory: 512 of 8192 MB free, commit 300 of 9000 MB free, razdor 45 MB` (Windows only, from
+  `GlobalMemoryStatusEx` and `K32GetProcessMemoryInfo`, read first in the handler): the PC's free and
+  total physical memory (RAM), then the commit charge still free and the commit limit (RAM plus page
+  file: the room before Windows refuses memory), then Razdor's private commit (its own share of it).
+  The same line starts the log (`diag::summary`). A low commit figure with a small razdor figure means
+  the PC was already full: the game was not the one using the memory. A large razdor figure with little
+  free means the game was the one using it. The line is left out when the query fails.
 - `frames:` as in Part A, then `stack scan:`: the return addresses found on the stack, for when the
   unwinder gives few frames. The scan reads the live stack from the faulting stack pointer up, within
   the committed, readable part of the stack and at most 64 KiB, and keeps the first 48 words that
@@ -100,7 +107,7 @@ Each one is left out when it is not known, so an older report reads the same.
   stack scan is made only for the complete report; the first, frameless write has no scan.
 
 The line order is: `native crash`, `fault address`, `module base`, `access`, `instruction`,
-`thread`, `jobs`, `frames:`, `stack scan:`, `panic hook`.
+`thread`, `memory`, `jobs`, `frames:`, `stack scan:`, `panic hook`.
 
 ## Part A3: the running jobs
 

@@ -259,6 +259,12 @@ fn summary(path: Option<&std::path::Path>) {
     if let Some(v) = platform::os_version() {
         s.push_str(&format!(", {v}"));
     }
+    if let Some(m) = crate::mem_probe::system_memory() {
+        s.push_str(&format!(
+            "\nmemory: {} of {} MB free, commit {} of {} MB free, razdor {} MB",
+            m.phys_free_mb, m.phys_total_mb, m.commit_free_mb, m.commit_total_mb, m.process_mb
+        ));
+    }
     s.push_str(&format!("\nlog: {}", path.map_or("(none)".into(), |p| p.display().to_string())));
     s.push_str(&format!("\nprogram: {:?}", std::env::current_exe().ok()));
     s.push_str(&format!("\nworking folder: {:?}", std::env::current_dir().ok()));

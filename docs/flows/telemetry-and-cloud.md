@@ -271,6 +271,9 @@ come from the TOML file (`--config`, or `RAZDOR_CONFIG`) and `RAZDOR_*` environm
   (`crash::set_facts`, fed by `ui::perf_log`), cut to the wire limits.
 - Native reports name each frame's module: frames outside Razdor's loaded range print `libX.so+0x<offset>`
   (the library's file name and its offset from the load base), or `?+0x<address>` when no library is found.
+- Windows native reports carry a `memory:` line after `thread:` (the PC's free and total RAM and commit
+  charge, and Razdor's private commit, in MB); the log's start (`diag::summary`) has the same line. Details:
+  the native crash spec, Part A2.
 - Native reports carry a `lifecycle:` line when the app noted events: pause, resume and the surface
   created, changed and destroyed (Android: `onPause` first, `onResume`, a surface callback on every API
   level, via `MainActivity.razdorLifecycle`), plus `frame end` (the last finished frame). Each is shown

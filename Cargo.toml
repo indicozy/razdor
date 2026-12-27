@@ -93,7 +93,7 @@ razdor-server = { path = "server" }
 
 # Windows: winapi is quad-snd's too, with the MMDevice calls that read the default output.
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3.9", features = ["combaseapi", "mmdeviceapi", "objbase", "unknwnbase", "errhandlingapi", "winnt", "fileapi", "handleapi", "libloaderapi", "minwinbase", "sysinfoapi", "winbase", "minwindef", "memoryapi", "processthreadsapi", "heapapi"] }
+winapi = { version = "0.3.9", features = ["combaseapi", "mmdeviceapi", "objbase", "unknwnbase", "errhandlingapi", "winnt", "fileapi", "handleapi", "libloaderapi", "minwinbase", "sysinfoapi", "winbase", "minwindef", "memoryapi", "processthreadsapi", "heapapi", "psapi"] }
 
 [features]
 default = ["audio", "gamepad", "depth-model", "studio"]

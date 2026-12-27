@@ -57,6 +57,67 @@ pub fn texture_text(n: usize) -> String {
     format!("gpu_tex_est_mb={:.1} top=[{}]", mb(textures_total()), top.join(", "))
 }
 
+/// The PC's memory and Razdor's share of the commit charge, in MB (Windows; the crash report and the
+/// log's start show them). The figures are read as the process is, so a full PC shows as little free.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemMemory {
+    /// The free physical memory (RAM) of the PC.
+    pub phys_free_mb: u64,
+    /// The physical memory (RAM) of the PC.
+    pub phys_total_mb: u64,
+    /// The commit charge still available (RAM plus page file), so the room before Windows refuses memory.
+    pub commit_free_mb: u64,
+    /// The commit limit (RAM plus page file).
+    pub commit_total_mb: u64,
+    /// The commit charge of Razdor's process (its private usage); 0 when the query fails.
+    pub process_mb: u64,
+}
+
+/// The PC's memory figures (Windows), or None when `GlobalMemoryStatusEx` fails and on other systems.
+/// It runs inside the crash handler, possibly out of memory: it uses stack values only, allocates
+/// nothing and takes no lock.
+#[cfg(windows)]
+pub fn system_memory() -> Option<SystemMemory> {
+    use std::mem::{size_of, zeroed};
+    use winapi::um::processthreadsapi::GetCurrentProcess;
+    use winapi::um::psapi::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use winapi::um::sysinfoapi::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    const MB: u64 = 1024 * 1024;
+    // SAFETY: MEMORYSTATUSEX is plain integers, so all-zero is valid; dwLength is set as the API requires.
+    let mut status: MEMORYSTATUSEX = unsafe { zeroed() };
+    status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: `status` is a live MEMORYSTATUSEX with dwLength set; the call writes only into it.
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+        return None;
+    }
+    // SAFETY: PROCESS_MEMORY_COUNTERS_EX is plain integers, so all-zero is valid; cb is set as the API requires.
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { zeroed() };
+    counters.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: GetCurrentProcess is a pseudo-handle needing no close; the call writes at most `cb` bytes
+    // into `counters`, cast to the base struct the API takes (the Ex struct starts with it).
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+            counters.cb,
+        )
+    };
+    let process_mb = if ok == 0 { 0 } else { counters.PrivateUsage as u64 / MB };
+    Some(SystemMemory {
+        phys_free_mb: status.ullAvailPhys / MB,
+        phys_total_mb: status.ullTotalPhys / MB,
+        commit_free_mb: status.ullAvailPageFile / MB,
+        commit_total_mb: status.ullTotalPageFile / MB,
+        process_mb,
+    })
+}
+
+/// The PC's memory figures (Windows), or None when `GlobalMemoryStatusEx` fails and on other systems.
+#[cfg(not(windows))]
+pub fn system_memory() -> Option<SystemMemory> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
