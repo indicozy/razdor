@@ -102,7 +102,8 @@ pub fn system_memory() -> Option<SystemMemory> {
             counters.cb,
         )
     };
-    let process_mb = if ok == 0 { 0 } else { counters.PrivateUsage as u64 / MB };
+    // The two fields hold the same figure, but Windows 7 leaves PagefileUsage at 0 and Wine PrivateUsage.
+    let process_mb = if ok == 0 { 0 } else { counters.PrivateUsage.max(counters.PagefileUsage) as u64 / MB };
     Some(SystemMemory {
         phys_free_mb: status.ullAvailPhys / MB,
         phys_total_mb: status.ullTotalPhys / MB,
