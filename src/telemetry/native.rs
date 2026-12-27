@@ -415,7 +415,7 @@ fn module_label(ip: usize) -> LibLabel {
     // SAFETY: MEMORY_BASIC_INFORMATION is plain integers and pointers; all zeros is a valid value.
     let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: VirtualQuery writes at most `size_of::<MEMORY_BASIC_INFORMATION>()` bytes into `mbi`; it reads no memory of the address.
-    let got = unsafe { VirtualQuery(ip as *const std::ffi::c_void, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    let got = unsafe { VirtualQuery(ip as *const _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
     if got == 0 || mbi.State != MEM_COMMIT || mbi.Type != MEM_IMAGE {
         return label;
     }
@@ -1693,6 +1693,42 @@ mod tests {
         // The frames past Razdor's own (the test harness, the loader's thread start) are named by their image.
         let frames = text.split("\nframes:").nth(1).and_then(|s| s.split("\nstack scan:").next()).expect("a frames section");
         assert!(frames.contains(".dll+0x"), "a frame outside Razdor names its system library: {text}");
+    }
+
+    /// The child: when `RAZDOR_MEMORY_CHILD` names a file, arm there and fail a 1 MiB allocation. On
+    /// Windows the abort calls no exception filter, so the parent finds no report, and the line the
+    /// abort prints to stderr is the only trace (`crash::memory_exit` matches it).
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_memory_exit_writes_no_report() {
+        if let Some(path) = std::env::var_os("RAZDOR_MEMORY_CHILD") {
+            arm(Path::new(&path));
+            let layout = std::alloc::Layout::from_size_align(1 << 20, 8).expect("a layout");
+            std::alloc::handle_alloc_error(layout);
+        }
+        let dir: PathBuf = std::env::temp_dir().join(format!("razdor-memory-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp folder");
+        let file = dir.join("crash-pending.json");
+        let out = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                "telemetry::native::tests::a_windows_memory_exit_writes_no_report",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("RAZDOR_MEMORY_CHILD", &file)
+            .output()
+            .expect("the child runs");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let child = format!("{}; stderr: {:?}", out.status, stderr);
+        assert!(!out.status.success(), "the child aborted: {child}");
+        assert!(!file.exists(), "an out-of-memory exit writes no report: {child}");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            crate::telemetry::crash::memory_exit(&stderr).as_deref(),
+            Some("memory allocation of 1048576 bytes failed"),
+            "{child}"
+        );
     }
 
     /// The child: when `RAZDOR_NATIVE_CHILD` names a file, arm there and fault. The parent
