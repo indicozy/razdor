@@ -394,6 +394,11 @@ static DT_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// Set by the first [`set_context`]: the last run's crash report is looked for once per run.
 static CRASH_CHECKED: AtomicBool = AtomicBool::new(false);
 
+/// The crashed run's log: `diag::init` moved it aside when this run started.
+fn previous_log() -> Option<PathBuf> {
+    crate::diag::log_path().map(|p| p.with_file_name("razdor.previous.log"))
+}
+
 /// Start-up: opens the analytics in the app's data folder and starts the sender thread. Nothing is
 /// queued here: the game id and the language are known only once the install is loaded, so the
 /// day's ping and the last run's crash report are queued by [`set_context`]. `dt` is the install
@@ -414,6 +419,12 @@ pub fn start(dt: Option<&Path>) {
     if HUB.set(opened).is_err() {
         return;
     }
+    // Before the install loads: a pending report keeps the log of the run that crashed (see `keep_log`).
+    let previous = previous_log();
+    if cfg!(windows) {
+        crash::note_memory_exit(&dir, previous.as_deref());
+    }
+    crash::keep_log(&dir, previous.as_deref());
     native::arm(&dir.join(crash::PENDING));
     let spawned = std::thread::Builder::new().name("telemetry".into()).spawn(|| {
         let Some(hub) = hub() else { return };
@@ -441,8 +452,7 @@ pub fn set_context(game: &str, lang: &str) {
     if CRASH_CHECKED.swap(true, Ordering::SeqCst) {
         return;
     }
-    // The crashed run's log: `diag::init` moved it aside when this run started.
-    let previous = crate::diag::log_path().map(|p| p.with_file_name("razdor.previous.log"));
+    let previous = previous_log();
     let saves = crate::rules::save::games_dir();
     let dt = DT_DIR.get().and_then(|d| d.as_deref());
     let names = sanitize::Paths::for_this_machine(dt, saves.as_deref(), &[]);

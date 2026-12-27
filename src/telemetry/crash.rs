@@ -322,9 +322,92 @@ fn cut(s: String, n: usize) -> String {
     }
 }
 
-/// At start, after the hub is open. With the consent yes: queues the pending report (its log from
-/// `previous_log`, cleaned with `paths`) and returns the question. With no: drops the pending file.
-/// With no answer yet: keeps the file for a later start. `save` is the newest save, if any.
+/// The log a pending report keeps: `crash-pending-<at>.log` (see [`keep_log`]).
+fn kept_log_name(at: u64) -> String {
+    format!("crash-pending-{at}.log")
+}
+
+/// The pending report in `dir`, when the file exists and parses.
+fn read_pending(dir: &Path) -> Option<Pending> {
+    serde_json::from_slice(&std::fs::read(dir.join(PENDING)).ok()?).ok()
+}
+
+/// Removes the kept logs in `dir` except `keep`.
+fn remove_kept_logs(dir: &Path, keep: Option<&str>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kept_log = name.starts_with("crash-pending-") && name.ends_with(".log");
+        if kept_log && Some(name.as_str()) != keep {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Removes the pending file and every kept log: the report is sent or refused.
+fn remove_pending(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(PENDING));
+    remove_kept_logs(dir, None);
+}
+
+/// At start, before the install is loaded: keeps the crashed run's log (`previous_log`, its last
+/// [`LOG_LINES`] lines) with the pending report, so that a later run's log is not sent with it.
+/// Nothing when there is no pending report or its log is kept already. Other kept logs are removed.
+/// The log is cleaned of paths when [`collect`] sends it.
+pub(super) fn keep_log(dir: &Path, previous_log: Option<&Path>) {
+    let Some(pending) = read_pending(dir) else { return };
+    let name = kept_log_name(pending.at);
+    if dir.join(&name).exists() {
+        return;
+    }
+    remove_kept_logs(dir, None);
+    let text = previous_log.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let _ = std::fs::write(dir.join(name), log_tail(&text, LOG_LINES).join("\n"));
+}
+
+/// The out-of-memory line of a log: the newest of its last 10 lines that, trimmed, is exactly
+/// `memory allocation of <digits> bytes failed` (Rust's `handle_alloc_error` message).
+pub fn memory_exit(text: &str) -> Option<String> {
+    tail_lines(text, 10).into_iter().rev().map(str::trim).find(|l| is_memory_line(l)).map(str::to_string)
+}
+
+fn is_memory_line(line: &str) -> bool {
+    line.strip_prefix("memory allocation of ")
+        .and_then(|rest| rest.strip_suffix(" bytes failed"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// At start, on Windows: an out-of-memory exit writes no exception report (the abort there calls no
+/// exception filter), so the previous log's last line is the only trace. When no pending report
+/// exists and the log has such a line, writes a pending report for it, dated by the log's
+/// modification time.
+pub(super) fn note_memory_exit(dir: &Path, previous_log: Option<&Path>) {
+    if dir.join(PENDING).exists() {
+        return;
+    }
+    let Some(path) = previous_log else { return };
+    let Some(line) = std::fs::read_to_string(path).ok().and_then(|t| memory_exit(&t)) else { return };
+    let at = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    let Some(at) = at else { return };
+    let pending = Pending {
+        at,
+        screen: "unknown".into(),
+        panic_text: format!("out of memory exit\n{line}"),
+        settings: BTreeMap::new(),
+    };
+    if let Ok(json) = serde_json::to_vec(&pending) {
+        let _ = std::fs::write(dir.join(PENDING), json);
+    }
+}
+
+/// At start, after the hub is open. With the consent yes: queues the pending report (its log is the
+/// kept log of its `at` when [`keep_log`] kept one, else `previous_log`, cleaned with `paths`) and
+/// returns the question. With no: drops the pending report and its kept logs. With no answer yet:
+/// keeps them for a later start. `save` is the newest save, if any.
 pub fn collect(
     hub: &Hub,
     previous_log: Option<&Path>,
@@ -332,22 +415,28 @@ pub fn collect(
     game: &str,
     save: Option<PathBuf>,
 ) -> Option<Ask> {
-    let file = hub.dir().join(PENDING);
-    let bytes = std::fs::read(&file).ok()?;
+    let dir = hub.dir();
+    let bytes = std::fs::read(dir.join(PENDING)).ok()?;
     match hub.consent() {
         Consent::Unknown => return None,
         Consent::No => {
-            let _ = std::fs::remove_file(&file);
+            remove_pending(dir);
             return None;
         }
         Consent::Yes => {}
     }
-    let _ = std::fs::remove_file(&file);
-    let pending: Pending = serde_json::from_slice(&bytes).ok()?;
-    let log: Vec<String> = previous_log
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|t| log_tail(&t, LOG_LINES).into_iter().map(|l| cut(paths.clean(l), limits::MAX_LOG_LINE_CHARS)).collect())
-        .unwrap_or_default();
+    let parsed: Option<Pending> = serde_json::from_slice(&bytes).ok();
+    let kept = parsed.as_ref().and_then(|p| std::fs::read_to_string(dir.join(kept_log_name(p.at))).ok());
+    remove_pending(dir);
+    let pending = parsed?;
+    let clean = |l: &str| cut(paths.clean(l), limits::MAX_LOG_LINE_CHARS);
+    let log: Vec<String> = match kept {
+        Some(text) => text.lines().map(clean).collect(),
+        None => previous_log
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| log_tail(&t, LOG_LINES).into_iter().map(clean).collect())
+            .unwrap_or_default(),
+    };
     let install_id = razdor_wire::InstallId::parse(&hub.install_id()).ok()?;
     let report = CrashReport {
         schema: SCHEMA,
@@ -658,6 +747,125 @@ mod tests {
         put(dir.join("manual").join("newer.txt"), 9_000);
         assert_eq!(newest_save(&dir), Some(dir.join("auto").join("session.rzsave")));
         assert_eq!(newest_save(&dir.join("missing")), None, "no folder, no save");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder with a pending report of `at` and two logs of two runs.
+    fn kept_setup(name: &str, at: u64) -> (Hub, PathBuf) {
+        let (hub, dir) = hub(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = Pending { at, screen: "map".into(), panic_text: "boom".into(), settings: BTreeMap::new() };
+        std::fs::write(dir.join(PENDING), serde_json::to_vec(&p).unwrap()).unwrap();
+        (hub, dir)
+    }
+
+    #[test]
+    fn a_crash_keeps_its_log_so_that_a_later_start_sends_that_log() {
+        let _one = ASK_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (hub, dir) = kept_setup("kept", 1_700_000_000);
+        let first = dir.join("first.log");
+        std::fs::write(&first, "[1.0] first run\n[1.5] first run again\n").unwrap();
+        keep_log(&dir, Some(&first));
+        assert_eq!(std::fs::read_to_string(dir.join("crash-pending-1700000000.log")).unwrap(), "[1.0] first run\n[1.5] first run again");
+        // Start 2: the run that died early left another previous log, and the pending report is kept.
+        let second = dir.join("second.log");
+        std::fs::write(&second, "[2.0] second run\n").unwrap();
+        keep_log(&dir, Some(&second));
+        hub.set_consent(Consent::Yes, "1.5.4");
+        let paths = Paths::default();
+        assert!(collect(&hub, Some(&second), &paths, "dt", None).is_some());
+        let item = hub.queue().metas().find(|m| m.path == paths::CRASH).cloned().expect("queued");
+        let report: CrashReport = serde_json::from_slice(&hub.queue().body(item.seq).unwrap()).unwrap();
+        assert_eq!(report.log, vec!["[1.0] first run".to_string(), "[1.5] first run again".to_string()]);
+        assert!(!dir.join("crash-pending-1700000000.log").exists(), "the kept log is taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_consent_no_removes_the_pending_report_and_its_kept_log() {
+        let (hub, dir) = kept_setup("kept-no", 1_700_000_000);
+        let log = dir.join("previous.log");
+        std::fs::write(&log, "[1.0] run\n").unwrap();
+        keep_log(&dir, Some(&log));
+        hub.set_consent(Consent::No, "1.5.4");
+        assert!(collect(&hub, Some(&log), &Paths::default(), "dt", None).is_none());
+        assert!(!dir.join(PENDING).exists());
+        assert!(!dir.join("crash-pending-1700000000.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_newer_crash_replaces_the_kept_log() {
+        let (_hub, dir) = kept_setup("kept-newer", 1_700_000_000);
+        let old = dir.join("old.log");
+        std::fs::write(&old, "[1.0] old run\n").unwrap();
+        keep_log(&dir, Some(&old));
+        // The next crash overwrites the pending report with a later `at`.
+        let p = Pending { at: 1_700_000_500, screen: "map".into(), panic_text: "later".into(), settings: BTreeMap::new() };
+        std::fs::write(dir.join(PENDING), serde_json::to_vec(&p).unwrap()).unwrap();
+        let newer = dir.join("newer.log");
+        std::fs::write(&newer, "[3.0] newer run\n").unwrap();
+        keep_log(&dir, Some(&newer));
+        assert!(!dir.join("crash-pending-1700000000.log").exists(), "the old kept log is removed");
+        assert_eq!(std::fs::read_to_string(dir.join("crash-pending-1700000500.log")).unwrap(), "[3.0] newer run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn without_a_kept_log_the_previous_log_is_sent() {
+        let (hub, dir) = kept_setup("kept-none", 1_700_000_000);
+        hub.set_consent(Consent::Yes, "1.5.4");
+        let log = dir.join("previous.log");
+        std::fs::write(&log, "[1.0] only run\n").unwrap();
+        assert!(collect(&hub, Some(&log), &Paths::default(), "dt", None).is_some());
+        let item = hub.queue().metas().find(|m| m.path == paths::CRASH).cloned().expect("queued");
+        let report: CrashReport = serde_json::from_slice(&hub.queue().body(item.seq).unwrap()).unwrap();
+        assert_eq!(report.log, vec!["[1.0] only run".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_memory_exit_is_its_allocation_line_among_the_last_ten() {
+        let line = "memory allocation of 1048576 bytes failed";
+        assert_eq!(memory_exit(&format!("[1.0] tick\n{line}\n")), Some(line.to_string()));
+        assert_eq!(memory_exit(&format!("[1.0] tick\n  {line}  \r\n")), Some(line.to_string()), "trimmed");
+        let newer = "memory allocation of 16 bytes failed";
+        assert_eq!(memory_exit(&format!("{line}\n{newer}\n")), Some(newer.to_string()), "the newest");
+        let nine = format!("{line}\n{}", "[2.0] x\n".repeat(9));
+        assert_eq!(memory_exit(&nine), Some(line.to_string()), "the tenth line from the end");
+        let ten = format!("{line}\n{}", "[2.0] x\n".repeat(10));
+        assert_eq!(memory_exit(&ten), None, "too far from the end");
+    }
+
+    #[test]
+    fn a_memory_line_in_the_middle_of_a_line_or_with_other_text_is_no_match() {
+        assert_eq!(memory_exit("x memory allocation of 16 bytes failed\n"), None);
+        assert_eq!(memory_exit("memory allocation of 16 bytes failed, retry\n"), None);
+        assert_eq!(memory_exit("memory allocation of  bytes failed\n"), None, "digits are needed");
+        assert_eq!(memory_exit("memory allocation of 1a bytes failed\n"), None, "only digits");
+        assert_eq!(memory_exit("[1.0] a plain log\n"), None);
+    }
+
+    #[test]
+    fn a_memory_exit_writes_a_pending_report_dated_by_the_log_unless_one_exists() {
+        let dir = std::env::temp_dir().join(format!("razdor-memory-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("previous.log");
+        std::fs::write(&log, "[1.0] tick\nmemory allocation of 1048576 bytes failed\n").unwrap();
+        std::fs::File::options().write(true).open(&log).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_123)).unwrap();
+        note_memory_exit(&dir, Some(&log));
+        let p: Pending = serde_json::from_slice(&std::fs::read(dir.join(PENDING)).unwrap()).unwrap();
+        assert_eq!(p.at, 1_700_000_123);
+        assert_eq!(p.screen, "unknown");
+        assert_eq!(p.panic_text, "out of memory exit\nmemory allocation of 1048576 bytes failed");
+        assert!(p.settings.is_empty());
+        // An existing pending report is left alone.
+        write_pending(&dir, "boom");
+        note_memory_exit(&dir, Some(&log));
+        let kept = std::fs::read(dir.join(PENDING)).unwrap();
+        assert_eq!(serde_json::from_slice::<Pending>(&kept).unwrap().panic_text, "boom");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
