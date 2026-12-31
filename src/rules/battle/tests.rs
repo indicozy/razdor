@@ -3423,6 +3423,7 @@ fn on_build(build: Build, extra: Vec<UnitDef>, player: &[(u32, Slot)], enemies: 
 
 const OLDER: Build = Build::OlderCommunity;
 const TWELVE: Build = Build::Community12;
+const BETA: Build = Build::CommunityBeta121;
 
 #[test]
 fn older_first_shot_is_a_flat_60_on_turn_1_with_or_without_building_defence() {
@@ -3594,6 +3595,82 @@ fn older_bleed_and_noheal_marks_are_not_set_by_a_hit() {
     assert_eq!(hit(TWELVE, Bonus::Bleed), (BLEED_PERCENT, false));
     assert_eq!(hit(OLDER, Bonus::NoHeal), (0, false));
     assert_eq!(hit(TWELVE, Bonus::NoHeal), (0, true));
+}
+
+#[test]
+fn beta_bleed_takes_66_percent_of_the_largest_attack_not_the_sum() {
+    // beta fix97: 0x4792048. max(AB, AS, MP) × 66% rounded, not the 1.2 sum × 75%.
+    let knife = bonus(81, Bonus::Bleed, warrior(81, 30, 0));
+    let bleed = |build: Build| {
+        let mut bt = on_build(build, vec![knife.clone()], &[(81, f(2))], &[(18, f(2)), (18, f(3))]);
+        bt.act(1).unwrap();
+        let hp = bt.fighters[1].hp;
+        bt.pass();
+        hp - bt.fighters[1].hp
+    };
+    assert_eq!(bleed(TWELVE), 7, "1.2: (10 + 0 + 0) × 75 / 100");
+    assert_eq!(bleed(BETA), 7, "beta: max(10, 0, 0) × 66 / 100 = 6.6 → 7");
+    // The largest of the three, and rounding: 25 → 16.5 counts 17.
+    let trio = |ab: i32, as_: i32, mp: i32| {
+        let mut bt = on_build(BETA, vec![knife.clone()], &[(81, f(2))], &[(18, f(2)), (18, f(3))]);
+        bt.act(1).unwrap();
+        bt.fighters[1].base[Stat::AttackBlow] = ab;
+        bt.fighters[1].base[Stat::AttackShot] = as_;
+        bt.fighters[1].power = mp;
+        bt.refresh(1);
+        let hp = bt.fighters[1].hp;
+        bt.pass();
+        hp - bt.fighters[1].hp
+    };
+    assert_eq!(trio(10, 30, 5), 20, "the shot attack 30, not the sum 45");
+    assert_eq!(trio(10, 5, 30), 20, "the magic power 30");
+    assert_eq!(trio(25, 0, 0), 17, "25 × 66 / 100 = 16.5 → 17");
+    // `bleed` is only a "bleeds" mark now: the number no longer drives the loss.
+    let marked = |bleed: i32| {
+        let mut bt = on_build(BETA, vec![knife.clone()], &[(81, f(2))], &[(18, f(2)), (18, f(3))]);
+        bt.act(1).unwrap();
+        bt.fighters[1].bleed = bleed;
+        let hp = bt.fighters[1].hp;
+        bt.pass();
+        hp - bt.fighters[1].hp
+    };
+    assert_eq!(marked(75), 7, "the 1.2 75 does not cost more on the beta");
+    // Never below 0: the three all negative.
+    let mut bt = on_build(BETA, vec![knife], &[(81, f(2))], &[(18, f(2)), (18, f(3))]);
+    bt.act(1).unwrap();
+    bt.fighters[1].base[Stat::AttackBlow] = -30;
+    bt.fighters[1].power = -40;
+    bt.refresh(1);
+    let hp = bt.fighters[1].hp;
+    bt.pass();
+    assert_eq!(bt.fighters[1].hp, hp, "a negative largest attack bleeds nothing");
+}
+
+#[test]
+fn beta_armor_breaker_leaves_60_percent_of_each_defence() {
+    // c292b7, c297a2, c29a6a: 1.2 takes a quarter, the beta 40%.
+    let breaker = bonus(83, Bonus::ArmorBreaker, acts(83, 2, warrior(83, 30, 0)));
+    let plate = UnitDef { hits: 300, defence_shot: 1, ..warrior(84, 1, 5) };
+    let cut = |build: Build| {
+        let mut bt = on_build(build, vec![breaker.clone(), plate.clone()], &[(83, f(2))], &[(84, f(2))]);
+        bt.act(1).unwrap();
+        let s = |bt: &Battle| (bt.fighters[1].base[Stat::DefenceBlow], bt.fighters[1].base[Stat::DefenceShot]);
+        let after = s(&bt);
+        bt.act(1).unwrap();
+        (after, s(&bt))
+    };
+    assert_eq!(cut(TWELVE), ((4, 1), (3, 1)), "1.2: 5 → 4 → 3, 1 stays");
+    assert_eq!(cut(BETA), ((3, 1), (2, 1)), "beta: 5 → 3 → 2, 1 stays");
+    // Each defence d keeps d − d × 40 / 100, rounded down.
+    let left = |d: i32| {
+        let mut bt = on_build(BETA, vec![breaker.clone(), UnitDef { hits: 300, defence_shot: d, ..warrior(84, 1, d) }], &[(83, f(2))], &[(84, f(2))]);
+        bt.on_hit(0, 1, 10, false);
+        let f = &bt.fighters[1];
+        (f.base[Stat::DefenceBlow], f.base[Stat::DefenceShot])
+    };
+    assert_eq!(left(20), (12, 12), "20 → 12");
+    assert_eq!(left(7), (5, 5), "7 → 5");
+    assert_eq!(left(1), (1, 1), "1 → 1");
 }
 
 /// A warrior of id `id` with bonus `b` (the battle tests' helper, by value).

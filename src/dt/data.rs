@@ -1141,25 +1141,33 @@ pub enum DrainRule {
 /// evolution-mod.md): the same patch section without some 1.2 hooks, with other numbers for
 /// Fortify, Stun, Splash and the Elemental speed steps. Its bonus token table stops before
 /// Assault, EternalGift, Evasion, FateGift, Flying, NoHeal and PreventiveStrike (c27df8).
+/// `CommunityBeta121` is the Community Update beta 1.2.1: 1.2 plus its own changes
+/// (its exe has a `.f73` or an `.avg` section, see `install::is_beta_exe`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Build {
     #[default]
     Community12,
     OlderCommunity,
+    CommunityBeta121,
 }
 
 impl Build {
-    /// The 1.2 battle features the older build's exe does not have. Community 1.2 only.
+    /// The 1.2 battle features the older build's exe does not have. 1.2 or newer.
     pub fn has_12_features(self) -> bool {
-        self == Build::Community12
+        self != Build::OlderCommunity
+    }
+
+    /// The Community Update beta 1.2.1's own numbers. That build only.
+    pub fn has_beta_features(self) -> bool {
+        self == Build::CommunityBeta121
     }
 
     /// The drain the build runs: the 1.2 patch's, or the original's own block (0x484466) in
-    /// the older exe.
+    /// the older exe. The beta runs the 1.2 patch's.
     pub fn drain_rule(self) -> DrainRule {
         match self {
-            Build::Community12 => DrainRule::Community,
             Build::OlderCommunity => DrainRule::Old,
+            Build::Community12 | Build::CommunityBeta121 => DrainRule::Community,
         }
     }
 
@@ -1880,5 +1888,24 @@ mod real_install {
         assert_eq!(units[0].bonus, None, "Flying is not in the older token table");
         assert_eq!(units[1].bonus, Some(Bonus::Splash), "Splash is");
         assert_eq!((units[0].evasion, units[0].mana_drain), (None, None), "not read");
+    }
+
+    #[test]
+    fn the_beta_build_is_12_with_its_own_numbers() {
+        let builds = [(Build::Community12, true, false), (Build::OlderCommunity, false, false), (Build::CommunityBeta121, true, true)];
+        for (b, features, beta) in builds {
+            assert_eq!(b.has_12_features(), features, "{b:?}");
+            assert_eq!(b.has_beta_features(), beta, "{b:?}");
+            // Bleed is in every build's token table (c27df8 stops later).
+            assert!(b.has_bonus(&Bonus::Bleed), "{b:?}");
+            // The beta and 1.2 read the per-type fields the older exe does not.
+            for tok in [Bonus::Flying, Bonus::EternalGift, Bonus::PreventiveStrike] {
+                assert_eq!(b.has_bonus(&tok), features, "{b:?} {tok:?}");
+            }
+        }
+        // The beta runs the 1.2 patch's drain.
+        assert_eq!(Build::Community12.drain_rule(), DrainRule::Community);
+        assert_eq!(Build::OlderCommunity.drain_rule(), DrainRule::Old);
+        assert_eq!(Build::CommunityBeta121.drain_rule(), DrainRule::Community);
     }
 }

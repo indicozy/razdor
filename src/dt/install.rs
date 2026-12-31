@@ -679,10 +679,11 @@ pub fn parse_dotenv(text: &str) -> Vec<(String, String)> {
 const DRAIN_VA: u64 = 0x0048_4466;
 /// The first byte of a JMP rel32, the Community patch's jump at [`DRAIN_VA`].
 const JMP_REL32: u8 = 0xE9;
-
-/// The file offset of virtual address `va` in a PE image, through its section table; `None`
-/// when `exe` is not a PE file or `va` is not backed by file bytes.
-pub fn pe_file_offset(exe: &[u8], va: u64) -> Option<usize> {
+/// A section the Community Update beta 1.2.1's exe carries and no other build's does.
+const BETA_SECTIONS: [&[u8]; 2] = [b".f73", b".avg"];
+/// The offsets of a PE file's headers: `coff` (the COFF header), `opt` (the optional header)
+/// and `table` (the section table). `None` when `exe` is too short or is not a PE file.
+fn pe_headers(exe: &[u8]) -> Option<(usize, usize, usize)> {
     let u16_at = |o: usize| Some(u16::from_le_bytes(exe.get(o..o + 2)?.try_into().ok()?));
     let u32_at = |o: usize| Some(u32::from_le_bytes(exe.get(o..o + 4)?.try_into().ok()?));
     if exe.get(0..2)? != b"MZ" {
@@ -693,16 +694,24 @@ pub fn pe_file_offset(exe: &[u8], va: u64) -> Option<usize> {
         return None;
     }
     let coff = pe + 4;
-    let sections = u16_at(coff + 2)? as usize;
     let opt_size = u16_at(coff + 16)? as usize;
     let opt = coff + 20;
+    Some((coff, opt, opt + opt_size))
+}
+
+/// The file offset of virtual address `va` in a PE image, through its section table; `None`
+/// when `exe` is not a PE file or `va` is not backed by file bytes.
+pub fn pe_file_offset(exe: &[u8], va: u64) -> Option<usize> {
+    let u16_at = |o: usize| Some(u16::from_le_bytes(exe.get(o..o + 2)?.try_into().ok()?));
+    let u32_at = |o: usize| Some(u32::from_le_bytes(exe.get(o..o + 4)?.try_into().ok()?));
+    let (coff, opt, table) = pe_headers(exe)?;
+    let sections = u16_at(coff + 2)? as usize;
     let image_base = match u16_at(opt)? {
         0x10B => u64::from(u32_at(opt + 28)?),
         0x20B => u64::from_le_bytes(exe.get(opt + 24..opt + 32)?.try_into().ok()?),
         _ => return None,
     };
     let rva = va.checked_sub(image_base)?;
-    let table = opt + opt_size;
     for n in 0..sections {
         let s = table + n * 40;
         let virtual_size = u64::from(u32_at(s + 8)?);
@@ -726,24 +735,51 @@ pub fn drain_rule_of_exe(exe: &[u8]) -> Option<DrainRule> {
     Some(if first == JMP_REL32 { DrainRule::Community } else { DrainRule::Old })
 }
 
-/// The battle rules of the install in `dir` (see [`Build`]): the build its exe is, by the drain
-/// block (see [`drain_rule`]).
+/// Whether `exe` is the Community Update beta 1.2.1: its section table carries a `.f73` or an
+/// `.avg` section, which no other build's exe has. `false` when the bytes are not a PE file.
+pub fn is_beta_exe(exe: &[u8]) -> bool {
+    let Some((coff, _, table)) = pe_headers(exe) else { return false };
+    let sections = exe.get(coff + 2..coff + 4).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])) as usize;
+    (0..sections).any(|n| {
+        // The 8-byte name, padded with zeros; it ends at its first NUL.
+        let s = table + n * 40;
+        let name = exe.get(s..s + 8).map_or(&[][..], |n| {
+            let end = n.iter().position(|&c| c == 0).unwrap_or(n.len());
+            &n[..end]
+        });
+        BETA_SECTIONS.contains(&name)
+    })
+}
+
+/// The battle rules of the install in `dir` (see [`Build`]): the build its exe is, by the
+/// drain block (see [`drain_rule`]), and the beta 1.2.1 by a section it carries.
 pub fn build(dir: &Path, global: &Ini) -> Build {
-    match drain_rule(dir, global) {
+    let exe = read_exe(dir);
+    let rule = exe.as_deref().and_then(drain_rule_of_exe).unwrap_or_else(|| drain_rule_of_ini(global));
+    let b = match rule {
         DrainRule::Community => Build::Community12,
         DrainRule::Old => Build::OlderCommunity,
-    }
+    };
+    if exe.as_deref().is_some_and(is_beta_exe) { Build::CommunityBeta121 } else { b }
 }
 
 /// The drain rule of the install in `dir`: from its `DiscordTimes.exe` when there is one
 /// (the exe's own code), else from `_Global.ini`: Community when it has `MinSpellLife`, the
 /// original's rule otherwise.
 pub fn drain_rule(dir: &Path, global: &Ini) -> DrainRule {
-    if let Ok(path) = find(dir, EXE_FILE) {
-        if let Some(rule) = std::fs::read(&path).ok().as_deref().and_then(drain_rule_of_exe) {
-            return rule;
-        }
+    if let Some(rule) = read_exe(dir).as_deref().and_then(drain_rule_of_exe) {
+        return rule;
     }
+    drain_rule_of_ini(global)
+}
+
+/// The install's `DiscordTimes.exe`, when there is a readable one.
+fn read_exe(dir: &Path) -> Option<Vec<u8>> {
+    std::fs::read(find(dir, EXE_FILE).ok()?).ok()
+}
+
+/// The drain the ini alone gives: Community when it has `MinSpellLife`, the original's otherwise.
+fn drain_rule_of_ini(global: &Ini) -> DrainRule {
     let has_floor = global.section("GlobalOptions").is_some_and(|s| s.get("MinSpellLife").is_some());
     if has_floor { DrainRule::Community } else { DrainRule::Old }
 }
@@ -1166,7 +1202,17 @@ mod tests {
 
     /// A tiny PE32 file: one section at VA 0x84000 (so the drain block at 0x484466 is at file
     /// offset 0x866), with `byte` there. `raw` is the section's raw size.
+    ///
+    /// The file offset of the section table: PE at 0x40, the COFF header at 0x44 (20 bytes),
+    /// then the optional header of `0xE0` bytes.
+    const SECTION_TABLE: usize = 0x44 + 20 + 0xE0;
+
     fn synthetic_exe(byte: u8, raw: u32) -> Vec<u8> {
+        named_exe(byte, raw, b".text\0\0\0")
+    }
+
+    /// [`synthetic_exe`] with the section's 8-byte name as the beta exe spells it.
+    fn named_exe(byte: u8, raw: u32, section: &[u8; 8]) -> Vec<u8> {
         let mut e = vec![0u8; 0x1400];
         e[0..2].copy_from_slice(b"MZ");
         e[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
@@ -1175,7 +1221,8 @@ mod tests {
         e[0x54..0x56].copy_from_slice(&0xE0u16.to_le_bytes()); // SizeOfOptionalHeader
         e[0x58..0x5A].copy_from_slice(&0x10Bu16.to_le_bytes()); // PE32
         e[0x74..0x78].copy_from_slice(&0x0040_0000u32.to_le_bytes()); // ImageBase
-        let s = 0x58 + 0xE0;
+        let s = SECTION_TABLE;
+        e[s..s + 8].copy_from_slice(section); // Name
         e[s + 8..s + 12].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualSize
         e[s + 12..s + 16].copy_from_slice(&0x84000u32.to_le_bytes()); // VirtualAddress
         e[s + 16..s + 20].copy_from_slice(&raw.to_le_bytes()); // SizeOfRawData
@@ -1218,7 +1265,7 @@ mod tests {
 
     #[test]
     fn the_build_follows_the_drain_block() {
-        use super::super::data::Build::{Community12, OlderCommunity};
+        use super::super::data::Build::{Community12, CommunityBeta121, OlderCommunity};
         let dir = std::env::temp_dir().join(format!("razdor-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1231,9 +1278,31 @@ mod tests {
         assert_eq!(build(&dir, &with_floor), OlderCommunity);
         std::fs::write(dir.join(EXE_FILE), synthetic_exe(JMP_REL32, 0x1000)).unwrap();
         assert_eq!(build(&dir, &without), Community12);
+        // The beta's own section decides on top of the drain block: E9 + `.f73` or `.avg`.
+        std::fs::write(dir.join(EXE_FILE), named_exe(JMP_REL32, 0x1000, b".f73\0\0\0\0")).unwrap();
+        assert_eq!(build(&dir, &with_floor), CommunityBeta121);
+        std::fs::write(dir.join(EXE_FILE), named_exe(JMP_REL32, 0x1000, b".avg\0\0\0\0")).unwrap();
+        assert_eq!(build(&dir, &without), CommunityBeta121);
         assert_eq!(OlderCommunity.drain_rule(), DrainRule::Old);
         assert_eq!(Community12.drain_rule(), DrainRule::Community);
+        assert_eq!(CommunityBeta121.drain_rule(), DrainRule::Community);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_beta_exe_is_the_one_with_a_f73_or_avg_section() {
+        assert!(is_beta_exe(&named_exe(JMP_REL32, 0x1000, b".f73\0\0\0\0")));
+        assert!(is_beta_exe(&named_exe(0x69, 0x1000, b".avg\0\0\0\0")));
+        assert!(!is_beta_exe(&synthetic_exe(JMP_REL32, 0x1000)), "a plain .text");
+        assert!(!is_beta_exe(&named_exe(JMP_REL32, 0x1000, b".f7\0\0\0\0\0")), "no other name");
+        // Not a PE file, and nothing at all: false, not a panic.
+        assert!(!is_beta_exe(b""));
+        assert!(!is_beta_exe(b"MZ not a pe"));
+        assert!(!is_beta_exe(&[0x55, 0xAA, 0x13, 0x37, 0x99, 0x01, 0xFE]));
+        // The name sits in the section table, which may be past the file's end: still false.
+        let mut short = named_exe(JMP_REL32, 0x1000, b".f73\0\0\0\0");
+        short.truncate(0x60);
+        assert!(!is_beta_exe(&short), "the table is past the end");
     }
 
     #[test]

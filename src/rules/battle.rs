@@ -75,6 +75,9 @@ const MANEVRES_0_FACTOR: f64 = 1_164_546_049.0 * 1.5;
 const KILLING_STRIKE_PERCENT: i32 = 25;
 /// `Bleed`: the bleeding value a hit sets; each action start costs this % of AB + AS + MP.
 const BLEED_PERCENT: i32 = 75;
+/// The Community Update beta 1.2.1's Bleed: 66% of the largest of AB, AS and MP, not the sum
+/// (beta fix97: 0x4792048).
+const BETA_BLEED_PERCENT: i32 = 66;
 /// `Stun`: initiative modifier lost per hit, % of the current initiative.
 const STUN_PERCENT: i32 = 30;
 /// The older Community build's Stun: melee −25% (c27e93), magic −21% (c26e44), shots none (the
@@ -2352,9 +2355,17 @@ impl Battle {
         if f.bleed > 0 {
             // `(AB + AS + MP) × bleed / 100` (c2a53c). Razdor fixes the original's bug: it
             // divided unsigned, so a negative sum (EternalGift curses) bled about 43 million
-            // and the unit died; here a negative sum bleeds nothing.
-            let sum = f.base[Stat::AttackBlow] as i64 + f.base[Stat::AttackShot] as i64 + f.power as i64;
-            let loss = (sum * f.bleed as i64 / 100).clamp(0, f.hp.max(0) as i64) as i32;
+            // and the unit died; here a negative sum bleeds nothing. The beta 1.2.1 takes 66%
+            // of the largest of the three instead of 75% of their sum (beta fix97: 0x4792048).
+            let ab = f.base[Stat::AttackBlow] as i64;
+            let as_ = f.base[Stat::AttackShot] as i64;
+            let mp = f.power as i64;
+            let loss = if self.content.options.build.has_beta_features() {
+                (ab.max(as_).max(mp) * BETA_BLEED_PERCENT as i64 + 50) / 100
+            } else {
+                (ab + as_ + mp) * f.bleed as i64 / 100
+            };
+            let loss = loss.max(0).min(f.hp.max(0) as i64) as i32;
             let loss = if self.god && f.team == Team::Player { 0 } else { loss };
             if loss > 0 {
                 f.hp -= loss;
@@ -2908,6 +2919,7 @@ impl Battle {
         let god = self.god;
         let poisonable = self.poisonable(target);
         let has12 = self.content.options.build.has_12_features();
+        let has_beta = self.content.options.build.has_beta_features();
         let t = &mut self.fighters[target];
         if d > 1 {
             if a.has(&Bonus::PoisonArmorIgnore) && poisonable {
@@ -2917,8 +2929,10 @@ impl Battle {
                 t.bleed = t.bleed.max(BLEED_PERCENT);
             }
             if a.has(&Bonus::ArmorBreaker) {
+                // 25% of each defence goes (c292b7, c297a2, c29a6a); the beta 1.2.1 takes 40%.
+                let cut = if has_beta { 40 } else { 25 };
                 for st in [Stat::DefenceShot, Stat::DefenceBlow] {
-                    t.base[st] -= t.base[st] * 25 / 100;
+                    t.base[st] -= t.base[st] * cut / 100;
                 }
             }
             if a.has(&Bonus::KillingStrike) && t.base.max_hp() * KILLING_STRIKE_PERCENT / 100 >= t.hp && !(god && t.team == Team::Player) {
