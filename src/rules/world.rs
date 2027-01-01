@@ -507,6 +507,10 @@ pub struct Location {
     pub recruits: Vec<Recruit>,
     /// Recruiting any listed type is allowed (the "all types" flag).
     pub recruit_all_types: bool,
+    /// Beta function 32 changed the hiring (0x48b5d84): its slots are closed up, so a load
+    /// counts them instead of taking the map's.
+    #[serde(default)]
+    pub recruits_edited: bool,
     pub shop: Option<Shop>,
     /// Ruins: treasure gold and items; the demo's camps: reward and loot rolls.
     pub treasure_gold: i32,
@@ -568,6 +572,7 @@ impl Location {
             stationed: Vec::new(),
             recruits: Vec::new(),
             recruit_all_types: false,
+            recruits_edited: false,
             shop: None,
             treasure_gold: 0,
             treasure: Vec::new(),
@@ -1578,8 +1583,12 @@ impl World {
             // The scenario's garrison slots (skipped in saves) come back for beta function 30.
             l.garrison_slots.clone_from(&f.garrison_slots);
             l.map_goods.clone_from(&f.map_goods);
-            for (r, fr) in l.recruits.iter_mut().zip(&f.recruits) {
-                r.slot = fr.slot;
+            if l.recruits_edited {
+                l.recruits.iter_mut().enumerate().for_each(|(k, r)| r.slot = k as u8);
+            } else {
+                for (r, fr) in l.recruits.iter_mut().zip(&f.recruits) {
+                    r.slot = fr.slot;
+                }
             }
             if l.relations == UNKNOWN_RELATIONS {
                 l.relations = [l.attitude, f.relations[1], f.relations[2], f.relations[3]];

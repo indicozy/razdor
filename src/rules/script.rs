@@ -579,7 +579,10 @@ impl Game {
                     self.building_rules.push((id, g, m));
                 }
             }
-            10 => self.world.locations[l].recruits.clear(),
+            10 => {
+                self.world.locations[l].recruits.clear();
+                self.world.locations[l].recruits_edited = true;
+            }
             1001..=1999 => self.edit_hiring(l, g, m, &c),
             _ => {}
         }
@@ -696,6 +699,7 @@ impl Game {
             }
         }
         // Empty slots close up, the order stays.
+        loc.recruits_edited = true;
         for (k, r) in loc.recruits.iter_mut().enumerate() {
             r.slot = k as u8;
         }
@@ -6103,6 +6107,23 @@ mod tests {
         assert_eq!(beaten.world.locations[0].kind, LocationKind::Fort);
         assert!(beaten.world.locations[0].garrison.is_empty(), "no new garrison");
         assert_eq!((l.faction, l.attitude, l.relations), (3, 0, [0, 0, 0, 0]), "as the function 28's gold −1");
+    }
+
+    /// The beta's function 32: the changed hire slots keep their places after a load, where the
+    /// map's own slots would otherwise come back.
+    #[test]
+    fn beta_function_32_hire_slots_survive_a_load() {
+        let s = f32_scenario();
+        let mut g = f32_game(Build::CommunityBeta121, &s);
+        for (kind, m) in [(1004, 5), (1001, 3), (1002, 4), (1001, 0)] {
+            g.edit_building(2, kind, m, &[], &[]);
+        }
+        let slots = |g: &Game| g.world.locations[1].recruits.iter().map(|r| (r.unit.0, r.slot)).collect::<Vec<_>>();
+        assert_eq!(slots(&g), vec![(4, 0), (2, 1)]);
+        let mut h: Game = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+        h.content = g.content.clone();
+        h.world.restore_statics(crate::rules::world::World::from_scenario(&s, &g.content)).unwrap();
+        assert_eq!(slots(&h), vec![(4, 0), (2, 1)]);
     }
 
     /// The beta's map function 30: the kind, picture, size and ownership survive a save, and
