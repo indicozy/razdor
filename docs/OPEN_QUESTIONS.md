@@ -8,12 +8,10 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
 
 ## Open
 
-- **Function 20's landing rings (2027-01-01, beta 1.2.1 notes).** The exe moves the AI army in two
-  passes over the rings 0-4 around the place (the first pass flag 1, the second 0, for 0x48b3133);
-  0x48b3133 itself and the 14-ring case are not read. Razdor's `move_army_to` (`src/rules/script.rs`)
-  makes one pass of `nearest_passable` with radius 4 (`src/rules/map.rs`), and `passable` there
-  reads only the cost maps, not who stands on the cell.
-  To settle: read 0x48b3133 and the 14-ring case in the exe; test two armies landing on one cell.
+- **Function 20 for the player (2027-01-02, beta 1.2.1).** The exe writes the clamped cell with no
+  search (0xc33d50); Razdor's `teleport_player` (`src/rules/script.rs`) looks for a free cell up to
+  8 rings away, in 1.2 too. The 14-ring case of the beta's function 20 is not read.
+  To settle: teleport the player onto a taken or blocked cell in the exe, then decide.
 
 - **Function 22's passed-over screens (2027-01-01, beta 1.2.1 notes).** While the switch is set the
   exe keeps the formation by unit place (0x47a273c, 0x47a27b4) and passes over the defeat checks
@@ -29,18 +27,20 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
   Control marks (0x47a6813) without it.
   To settle: prove what 0x47a6d0f is in the exe, then decide whether Razdor keeps the route out.
 
-- **The map's looped sound during a battle (2027-01-01, beta 1.2.1 notes).** The spec silences the
-  map's looped channel for the battle; whether the exe pauses it, mutes it or stops it is not
-  checked. Razdor keeps the looped sound unheard while the battle music plays (`loop_waits` in
-  `src/ui/audio.rs`) and lets it go on after the battle (`Audio::battle_over`).
-  To settle: read the exe's `.snd` code (0x48a90b9) for the looped channel during a battle.
+- **The map's looped sound during a battle (2027-01-02, beta 1.2.1).** The exe pauses the looped
+  sound for a battle's own music and goes on from the same place (0x48b4fe2, 0x48b5108). Razdor's
+  sound output cannot pause: the sound runs on unheard (`loop_waits`, `src/ui/audio.rs`).
+  To settle: a pause in the sound layer, if a map ever needs it.
 
-- **Function 24's short glide (2027-01-01, beta 1.2.1 notes).** The exe queues a 900 ms glide to
-  the place; Razdor's `glide_distance` (`src/ui/world_view.rs`) skips the glide when the distance
-  is 300 px or less (the comment cites 0x4afa98), and whether the exe does the same is not checked.
-  The show itself is queued by `show_spell` (`src/rules/script.rs`) as `Event::EventShowSpell` for
-  the map view.
-  To settle: read the exe's glide code (0x4afa98, 0x47a2bdb) for a short distance.
+- **Suicide after a DeathCurse (2027-01-02, beta 1.2.1).** When the target's DeathCurse has already
+  removed the Suicide attacker, the exe calls the death routine 0x489f50 again with the same list
+  place, which may take the next unit. Razdor does not. A rare original bug.
+  To settle: provoke it in the exe; the owner decides whether Razdor copies it.
+
+- **Negative experience and the AI (2027-01-02, beta 1.2.1).** Function 13 can leave a unit's
+  experience below 0; the AI's square root of it (`src/rules/ai.rs`) is then not a number and the
+  unit is not picked. What the exe's own root gives there is not read.
+  To settle: read the exe's function for a negative value.
 
 - **The army count limit (2027-01-01, beta 1.2.1 notes).** The exe's refusal texts say 1022 armies
   (0x26e02eb, 0x26e0339) and the game ends above 1022 (0x26e01b1); the DTWX kind 1 routing takes

@@ -41,9 +41,9 @@ Amok/Taunt/Control (the last three: §3). 1.2's bonus list ends before them (com
 | Hunger (0x16) | the melee-kill heal has an address slip (community-patches.md) | A kill sets HP to max HP; the slip is gone. | 4790e3b |
 | HoldLine (0x2e) | the token exists, no code tests it (community-patches.md) | The row raise above: +25 per living HoldLine unit of the row. | 47902a6 |
 | CtrPoison (0x1a) | 20 less every time, adding up | Sets −15 unless the value is already −15 or lower. The poison writers: −20 (0xffffffec) at three places, −25 at three places, −15 kept as a floor at two. | c25c61 → 47905e1; 4790f16, 4790f31, 4790f4c; 4790f67, 4790f82, 4790f9d; 4790590, 47905e1 |
-| Suicide (0x1b) | writes 0 into HP, row and column | Death goes through the game's own death routine instead. | c261df, c262bf → 4791dcd, 489f50 |
+| Suicide (0x1b) | writes 0 into HP, row and column | The attacker and a killed target go through the game's own death routine at once, so the on-hit block no longer runs after the blow (a FateGift of the target does not save it). When the target's DeathCurse has already taken the attacker away, the routine is called a second time with the same list place, which may take the next unit. | c261df, c262bf → 4791dcd, 489f50 |
 | EternalGift (0x33) | the Life blessing subtracted from DB and DS | The Life blessing ADDS to DB and DS for good. Before a blessing and after a curse by a bearer (returning into the curse code), the target's DB, DS, AB, AS and initiative (record bytes 0x38, 0x3c, 0x2c, 0x30, 0x54; list) below 0 are raised to 0. | c2a04b, 4791e0e, 4791e9b, 4791e63, 48b1d1 |
-| FateGift (0x34) | the 1.2 rule (community-patches.md) | On each death prevented the unit gets full hits, then +25% of its stats: the ten fields 0x2c..0x4c, 0x5e; numbers 5, 6, 7 are +25 flat and, with number 9, capped at 99 (a value already 99 or more stays); the bonus is used up (+0x62 = 0), +0x89 grows by 5. The 25% are taken from the unit's stats remembered at the start (a table made at run time) and not from the present ones when that memory exists. Whether this is FateGift by its bonus number: not checked. | c33749, c3370e |
+| FateGift (0x34) | the 1.2 rule (community-patches.md) | Called from the three on-hit blocks after KillingStrike when the bonus is 0x34 and the hits are 0 or below. Actions = Manevres. Both attacks, magic power, both defences and max hits (+0x2c, +0x30, +0x34, +0x38, +0x3c, +0x4c): + trunc(25%) of the unit's own value. The three protections (+0x40, +0x44, +0x48): +25; regeneration (+0x5e): + trunc(25%) of its own value; these four stop at 99, a value already 99 or more stays. Then full hits, the bonus is used up (+0x62 = 0), the initiative modifier +0x89 grows by 5. "Own" = as the battle record was made, before the doubling of Garrison and Bastion (479038a). | c33749, c2939a, c29885, c29b4d, 498615, c33700 |
 | LifeDebt (0x36) | none | The hit is not taken from HP: it is summed per side and slot. owed = min(999, trunc((100 × sum + maxHP/2) / maxHP)); regeneration falls by owed − (owed so far). At the unit's regeneration tick, only when a debt is recorded (else the usual regeneration): regeneration += owed; HP += trunc((maxHP × regeneration ± 50) / 100) − sum, at most max; sum cleared. Kept per side, army slot and battle. | 4791461, 4791504 |
 | Redirect (0x37) | none | Max HP × 70/100, set in the stat rebuild after the drain. A hit on a non-Redirect unit in rows 1-2 goes to the first living Redirect unit of that row by column. Both parts are inside the damage routine, called from all five hits; the damage is worked out against the aimed unit; only the HP loss moves, capped at the HP of the unit that takes it. Poison, stun and on-hit effects stay on the aimed unit. If the Redirect unit has died of it, the first target's HP becomes 0 as well (it dies). | 4791392, 479124e, 47912f5, 47913da, 48a354, 48ad48, 48aff8, 48b12a, 48b280, 48b37f, 4917cb |
 | Herbalist (0x38) | none | Potion: the 21 effect fields doubled, and the healing unless it is beyond ±999. | 479162b, 47915a6 |
@@ -227,9 +227,10 @@ own (XP 0x53, gold 0x55, mana 0x59) and the second one (offsets 0x15, 0x13, 0x19
   unlocked. The selector works (above). **code**
 - **7** — keeps the 1.2 behaviour (events.md); the beta adds the selector. **code**
 - **8** — keeps the 1.2 behaviour (events.md). **code**
-- **9** — mana 1: the new mode, group 1-4 only: the army's group byte +0x16ab and its colour
-  +0x16af (not the colour for the player), then 4a26e8; a building: +0x151, +0x152. Any other mana:
-  the older code. **code** (Razdor differs: §6.)
+- **9** (48b56b5) — mana 1: the new mode, group 1-4 only, else nothing. The holder (army, player,
+  building) gets the group (+0x16ab; a building +0x151) and its four attitudes (+0x16af..+0x16b2; a
+  building +0x152) become that group's row of the map header's relation table; a header of sixteen
+  zeros = the default table (48b7898). Any other mana: the older code, the group only. **code**
 - **10** — keeps the 1.2 behaviour (events.md). **code**
 - **11** — taken over when mana is 1, 2 or below 0, or when a picked spell is "instant" (48b2702:
   spell +0x284, +0x288 or +0x30c not 0, and its byte in 48ba1a0, which is 1 for every spell that
@@ -250,21 +251,29 @@ own (XP 0x53, gold 0x55, mana 0x59) and the second one (offsets 0x15, 0x13, 0x19
   dead army. The selector works. **code**
 - **12** — keeps the 1.2 behaviour (events.md); the beta adds the selector; only the first match
   runs the event. **code**
-- **13** — keeps the 1.2 behaviour (events.md); the beta adds the selector, with 3000 and
-  4000-4999 too; with 3000+ the gold is slot + 100. **code**
+- **13** (c27f2d) — gold 99 and more = minus 100 and "with levels"; the selector takes 3000-4999 too
+  (48b6b31; the slot is then handed over as slot + 100). Mana below 0: experience += mana, may stay
+  below 0; with levels, while the experience is below 0 and the level (+0x10) above 0: one level
+  less, experience += that level's need (492720); a need of 0 or less still takes the level
+  (c27fe0). Mana 0 and above: the level-up routine 49273c as before. **code**
 - **14** — a condition; the beta's helper (c28075, 47a800e): x = army, g = unit slot (−1 = all; a
   slot past the count = "missing"), and the event's four spell picks (+0x5d..). Each picked spell is
   looked for in the unit's four spell slots (army +0x28, 8 bytes each). Mana 0: every looked-at unit
   has every pick; 1: none of them has any; 2: at least one has at least one; 3: at least one lacks
-  at least one; anything else = 0. (1.2's version compared not checked.) **code**
+  at least one; anything else = 0. Gold from 1000 on = the selector (48b24a6, 48b6c64) over the
+  matching units, dead ones too; no match = "lacks"; a building, no army or gold above 2999 = the
+  condition fails. **code**
 - **15-18** — keep the 1.2 behaviour (events.md). **code**
 - **19** — a condition; the beta's new check (c33b40): an army number past the last one = the
   condition fails (1.2 read past the table). **code**
 - **20** — mana 1..last army: moves that AI army to x:gold (x the cell), clamped to the map; mana
   <= 0: the older code (the player). A gone army (+4 = 0xfe): nothing. Not active yet: only its
   start and position change. Active: rings 0-4 around the place, row by row, first free tile, in two
-  passes (first pass flag 1, second 0, for 48b3133); none = nothing. Its units' hits are kept, a
-  patrol moves along with the same radius. (48b3133 and the 14-ring case not read.) **code**
+  passes (48b3133): free = on the map, not the player's cell, nobody standing or drawn there, and in
+  the first pass also a cell the army's own cost map (land or ship) lets it walk; the second pass
+  drops that last test; none = nothing. The target being its present cell = nothing (48b32a8). Its
+  units' hits are kept, a patrol moves along with the same radius. (The 14-ring case not read.)
+  **code**
 - **21** — a condition; the beta's fixed named-squad check (c2a9c0): the event's three required
   units (word lists read through 26e2415 and c2b651): each one set must be in the player's army,
   alive (hits not 0), with that kind AND that name/number (unit +0x14); one missing = the condition
@@ -286,8 +295,9 @@ own (XP 0x53, gold 0x55, mana 0x59) and the second one (offsets 0x15, 0x13, 0x19
   army that is on the map (else nothing), below 0 = building |x|; its top left tile (+0, +2) is the
   place. The spell = event +0x51 (1 .. count, else nothing). g not 0 = the camera stays. Mana 0 on an
   army = the spell acts, else only the picture. Queued: a glide of 900 ms (0x384) to the place, kept
-  inside the map (47a2bdb); for a target other than the hero the "show army" opening of radius 6 as
-  in 4af83c; then the spell's map animation (47a2d17, 4af2f8) which applies the spell to the army
+  inside the map (47a2bdb; always, unless the camera is there to the pixel: the 300 px of a cast
+  spell, 4afa98, are not asked); for a target other than the hero the "show army" opening of radius
+  6 as in 4af83c; then the spell's map animation (47a2d17, 4af2f8) which applies the spell to the army
   (4900fc) unless it is a picture only (0x10000: building, or mana not 0); gold 0 = a glide back to
   the hero, else the camera stays. The event's spell field +0x51 is then NOT cast on the hero as in
   an ordinary event (47a2dbd). It sets 68eca4 = 1 (cast by an event): on the hero the spell lasts
@@ -302,8 +312,7 @@ own (XP 0x53, gold 0x55, mana 0x59) and the second one (offsets 0x15, 0x13, 0x19
   nothing; gold 0-3 the mode (any other = 0), bit 2 = the looped channel; volume = mana, <= 0 or
   > 100 = 100. **code**
 - **26** — XP 1-255 the file, gold the screen mode, mana the repeats (at least 1); the playing is
-  `.snd` (48a97b4). **Razdor: in work** — the opcode does nothing yet (`26 => {}` in
-  `src/rules/events.rs`).
+  `.snd` (48a97b4). Razdor: `src/ui/gif_player.rs`. **code**
 - **27** — number below 0 or past the last army: nothing. Player: gold 0 stops them (mark "STOP" at
   +0x16bc), any other gold frees them. Army: gold below 0 = patrol off (+0x16bb = 0); gold >= 0 =
   patrol on with radius gold (+0x16bc) around a point: mana 1, or an army not active yet = its start
@@ -430,25 +439,16 @@ of the community installs checked here carries a DTWX (grep). **code**
 
 Notes against code (both places given, no choice made):
 
-1. **FateGift.** The notes describe the changed rule above (c33749, c3370e) but do not check that it
-   is FateGift by its bonus number. Razdor keeps the 1.2 rule in the on-hit block
-   (`src/rules/battle.rs`, the `has12` branch): the bonus used up, actions restored, +20 protection
-   and regeneration, +20% hits, +5 initiative — not the remembered-stats table.
-2. **EternalManeuvers.** The notes: the key of the CASTER's type. Razdor additionally requires the
-   caster to have EternalGift (`src/rules/battle.rs`, the blessing and curse branches).
-3. **Function 9.** The notes gate the new mode on mana 1 and write the army's colour +0x16af;
-   Razdor (`src/rules/events.rs`, opcode 9) applies the group change for every mana and writes no
-   colour byte.
-4. **Suicide.** The notes route the death through the game's own death routine (4791dcd → 489f50);
-   Razdor (`src/rules/battle.rs`, `suicide()`) keeps the 1.2 handling: HP 0, regeneration −99, and
-   the unit waits in its side's list until a counter blow or the next regeneration tick removes it.
-5. **Function 13's selector.** The notes give 3000 and 4000-4999 for function 13; Razdor
-   (`src/rules/events.rs`, the selector) accepts only 1001-1999 and 2001-2999 — for 13 the 3000 and
-   4000+ ranges pick nothing.
+1. **Suicide.** The second removal after a DeathCurse (§2) is an original bug: Razdor does not take
+   the next unit.
+2. **Looped map sounds.** The original pauses a looped sound for a battle's own music and goes on
+   from the same place (48b4fe2, 48b5108). Razdor cannot pause a sound: it runs on unheard.
+3. **Function 20 for the player.** The original writes the clamped cell with no search (c33d50);
+   Razdor's `teleport_player` looks for a free cell near it, in 1.2 too.
 
 Other open points:
 
-- 48b3133 and the 14-ring case of function 20: not read.
+- The 14-ring case of function 20: not read.
 - Function 22: the exact screens passed over not checked.
 - 4905de (function 23's end-of-army code): the rest not read.
 - The sections `.ter`, `.icons`, `.lb`, `.rc11`: not read.
@@ -469,10 +469,6 @@ Other open points:
   mana added, can go below 0 (c27f2d); function 20 for the player: column and row clamped to the map
   (c28807); the random draw c28db8 has a new formula (same range, even chances); the tag stem values
   (48b7460).
-- Function 14's own selector way: not read.
-- The meaning of 0x13a and 0x154 of DTWX kind 1 for army numbers above 255: the DTPL section above
-  answers the lookup tables; the remaining "guess: army numbers above 255 in points and garrisons"
-  stays a guess.
 
 ## 7. Razdor now → original
 
@@ -502,9 +498,9 @@ the unit keys), `src/rules/battle.rs` (the gates and the bonuses), `src/rules/ev
 | Redirect | the damage routine's two parts (0x479124e, 0x47912f5) | Same |
 | Herbalist | the potion path (0x479162b, 0x47915a6) | Same |
 | EternalGift | the curse floor (0x4791e9b); the blessing adds | Same (the pre-blessing raise 0x4791e0e is not cited in the code) |
-| EternalManeuvers | the curse and blessing branches require the caster's EternalGift as well | Differs (§6.2) |
-| FateGift | the 1.2 rule kept in the on-hit block | Differs (§6.1) |
-| Suicide | the 1.2 handling kept | Differs (§6.4) |
+| EternalManeuvers | the curse and blessing branches require the caster's EternalGift, as both hooks are reached only with it (c2a0c2, c29e6d) | Same |
+| FateGift | the on-hit block (c33749), `Fighter::own` | Same |
+| Suicide | the death at once (4791dcd) | Same, except the second removal (§6.1) |
 | ForceRow, AlwaysFirst, MagicMoves, GhostLimit, TentNoBuff | the unit keys and their rules | Same |
 | Amok, Taunt, Control | the marks, the moves, the AI, the screen control | Same, except the self-attack of a controlled unit (47a6d0f) is left out |
 | The "hero at 1 HP" condition at 0 hits | byte 145 also holds at 0 HP on the beta (0x47a261c) | Kept rule |
@@ -514,17 +510,17 @@ the unit keys), `src/rules/battle.rs` (the gates and the bonuses), `src/rules/ev
 | The sale and buy prices, the tags | `sell_price`, `location_tags`, `tags.rs` | Same |
 | Restock with tags, the wide search, the villages | the restock and `visit_village` paths | Same |
 | Functions 1-5 field widths | `beta_field_width` | Same |
-| The selectors | the selector before the functions 6, 7, 11, 12, 13, 23 | Differs: 13's 3000 and 4000-4999 pick nothing (§6.5) |
+| The selectors | the selector before the functions 6, 7, 11, 12, 13, 23; 13's 3000-4999 (0x48b6b31) | Same |
 | Function 6 (artefact cells) | the opcode 6 modes | Same |
-| Function 9 | the opcode 9 | Differs (§6.3) |
+| Function 9 | the opcode 9; mana 1 also writes the group's row of the map's relations (0x48b56b5) | Same |
 | Function 11 (timed and instant spells) | the opcode 11 modes and the instant part | Same |
-| Functions 14, 19, 21 conditions | the beta's helpers (0x47a800e, 0xc33b40, 0xc2a9c0) | Same |
-| Function 20 (move an army) | the opcode 20 modes | Same (48b3133 not read) |
+| Functions 13, 14, 19, 21 | levels taken with the experience (0xc27f2d); the beta's tests (0xc28070, 0x47a800e, 0xc33b40, 0xc2a9c0) | Same |
+| Function 20 (move an army) | the opcode 20 modes, the free cell in two passes (0x48b3133) | Same for an army; the player differs (§6.3) |
 | Function 22 (defeat switch) | the opcode 22 switch; the formation kept | Same |
 | Function 23 (hits change) | the opcode 23 and `change_unit_hp` | Same; Razdor also keeps the rule that the leader keeps 1 hit while others live (`leader_keeps`) — the original's code past 4905de not read, so parity unknown |
 | Function 24 (show a spell) | the opcode 24 queue | Same |
-| Function 25 (sounds and music) | the opcode 25 and the music paths | Same |
-| Function 26 | `26 => {}` does nothing | In work |
+| Function 25 (sounds and music) | the opcode 25 and the music paths | Same, except the pause (§6.2) |
+| Function 26 | `src/ui/gif_player.rs`: the GIF of the map's folder, once or looped | Same |
 | Functions 27-33 | the opcodes 27-33 and the world-side rules | Same |
 | Function 31 rules | `reward_rule` and the experience paths | Same |
 | DTEL | `dtm.rs` reads the long-event lists | Same |
