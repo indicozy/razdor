@@ -16,8 +16,9 @@ use std::collections::{BTreeSet, HashMap};
 
 /// 1-based event id, in file order.
 pub type EventId = u16;
-/// 1-based army id.
-pub type ArmyId = u8;
+/// 1-based army id. The file stores it in a byte (`src/dt/dtm.rs`); the world widens it to a
+/// word so a Community beta 1.2.1 map can carry more than 255 armies.
+pub type ArmyId = u16;
 
 /// Owner / side codes of the editor: 1 player, 2–5 a faction (code − 1).
 pub const SIDE_PLAYER: u8 = 1;
@@ -47,7 +48,7 @@ const FIRST_DIGIT: u8 = b'1';
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Place {
     Building(u16),
-    Point(u8),
+    Point(u16),
 }
 
 /// The answer to an event's yes/no question. Events without a question count as `Yes`.
@@ -93,7 +94,8 @@ pub fn find_unit(units: &[UnitRecord], pick: u8, named: u8, from: usize) -> Opti
 }
 
 /// The target of a Community opcode's first argument: the player's army (0), a scenario army
-/// (its id, 1–255) or a building (a negative number: minus its 1-based index).
+/// (its id; the file names up to 255, the world's ids reach further) or a building (a negative
+/// number: minus its 1-based index).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Holder {
     Player,
@@ -105,7 +107,7 @@ impl Holder {
     pub fn from_code(v: i16) -> Option<Holder> {
         match v {
             0 => Some(Holder::Player),
-            1..=255 => Some(Holder::Army(v as u8)),
+            1..=i16::MAX => Some(Holder::Army(v as u16)),
             v if v < 0 => Some(Holder::Building(v.unsigned_abs())),
             _ => None,
         }
@@ -398,6 +400,12 @@ pub trait EventWorld {
     fn army_inactive(&self, army: ArmyId) -> bool;
     /// It stands in its home building, or it has none.
     fn army_at_home(&self, army: ArmyId) -> bool;
+    /// Such an army is on the map. A Community opcode argument names armies up to 255 as the
+    /// file does; a number past that only counts when the world really holds it. The default
+    /// says no, so a world that keeps no army records (the mock) matches none past 255.
+    fn has_army(&self, _army: ArmyId) -> bool {
+        false
+    }
     /// Where the player stands: a building (his own, or the bridge he is on), else the event
     /// point under him.
     fn place(&self) -> Option<Place>;
@@ -809,6 +817,20 @@ fn beta_object_text(message: &str) -> String {
         .collect()
 }
 
+/// The army an opcode argument names: 1..=255 is the army the file always could name, and a
+/// number past 255 only when the world holds that army (the wider ids of the beta maps, which
+/// a world keeping no army records — the mock — never holds).
+fn army_number(v: i16, w: &dyn EventWorld) -> Option<ArmyId> {
+    if v < 1 {
+        None
+    } else if v <= 255 {
+        Some(v as u16)
+    } else {
+        let a = v as u16;
+        w.has_army(a).then_some(a)
+    }
+}
+
 /// A condition that failed, and whether it comes after the meet-army test (only those leave
 /// an army marked "meeting event waiting", 0x4a801a).
 struct Failed {
@@ -837,7 +859,7 @@ impl EventEngine {
             places.push((Place::Building(i as u16 + 1), b.event_list(pool)));
         }
         for p in &s.points {
-            places.push((Place::Point(p.id), p.event_list(pool)));
+            places.push((Place::Point(p.id as u16), p.event_list(pool)));
         }
         let events = s.events.iter().map(Event::for_play).collect();
         let mut g = EventEngine::from_parts(events, places, s.header.victory_event, s.header.defeat_event);
@@ -1610,7 +1632,7 @@ impl EventEngine {
     /// some event that needs a meeting with it is eligible and every condition checked
     /// before the meet-army test holds.
     pub fn meeting_waiting(&self, w: &dyn EventWorld, army: ArmyId) -> bool {
-        let waits = |id: EventId| self.ev(id).conditions.meet_army == army && self.meeting_mark_holds(id, w);
+        let waits = |id: EventId| self.ev(id).conditions.meet_army as u16 == army && self.meeting_mark_holds(id, w);
         army != 0 && (1..=self.events.len() as EventId).any(waits)
     }
 
@@ -1620,7 +1642,7 @@ impl EventEngine {
     pub fn meeting_marks(&self, w: &dyn EventWorld) -> Vec<ArmyId> {
         let mut marks: Vec<ArmyId> = Vec::new();
         for id in 1..=self.events.len() as EventId {
-            let army = self.ev(id).conditions.meet_army;
+            let army = self.ev(id).conditions.meet_army as u16;
             if army != 0 && !marks.contains(&army) && self.meeting_mark_holds(id, w) {
                 marks.push(army);
             }
@@ -1631,7 +1653,7 @@ impl EventEngine {
     /// The mark's check for one event: it is eligible and every condition before its meet-army
     /// test holds (a question asked at the meeting keeps it, `after_meeting`).
     fn meeting_mark_holds(&self, id: EventId, w: &dyn EventWorld) -> bool {
-        let army = self.ev(id).conditions.meet_army;
+        let army = self.ev(id).conditions.meet_army as u16;
         self.eligible(id, w).is_ok() && self.check(id, w, Some(army)).is_none_or(|f| f.after_meeting)
     }
 
@@ -1647,7 +1669,7 @@ impl EventEngine {
     /// The meeting's note for event `id`'s window: an event with a meet-army condition, run while
     /// that army is met (the condition is what made it eligible), names the army on its window.
     fn met_army_window(&self, id: EventId) -> Option<EventOutcome> {
-        let army = self.ev(id).conditions.meet_army;
+        let army = self.ev(id).conditions.meet_army as u16;
         (army != 0 && self.meeting == Some(army)).then_some(EventOutcome::MeetingArmy { event: id, army })
     }
 
@@ -1703,7 +1725,7 @@ impl EventEngine {
                 out.push(EventOutcome::ItemsLost { event: id, items: lost });
             }
         }
-        let from = (r.units_from_army != 0).then_some(r.units_from_army);
+        let from = (r.units_from_army != 0).then_some(r.units_from_army as u16);
         let alone = w.hero_alone();
         for (i, u) in r.units_add.iter().enumerate() {
             if *u != 0 {
@@ -1720,7 +1742,7 @@ impl EventEngine {
         // Units removed: nothing happens unless one slot finds a unit. The search would
         // reach the hero by a type match; Razdor never removes him *(guess: whether the
         // original could, events.md Unknowns)*.
-        let to = (r.removed_units_to_army != 0).then_some(r.removed_units_to_army);
+        let to = (r.removed_units_to_army != 0).then_some(r.removed_units_to_army as u16);
         let slots: Vec<(u8, u8)> = (0..4).filter(|&i| r.units_remove[i] != 0).map(|i| (r.units_remove[i], r.units_remove_named[i])).collect();
         let units = w.player_units();
         if slots.iter().any(|&(t, n)| find_unit(&units, t, n, 1).is_some()) {
@@ -1802,20 +1824,20 @@ impl EventEngine {
         }
         // 7. Activate, then deactivate.
         for a in nonzero(&r.activate_armies) {
-            w.activate_army(a);
+            w.activate_army(a as u16);
         }
         if r.deactivate_army != 0 {
-            self.deactivate(w, r.deactivate_army);
+            self.deactivate(w, r.deactivate_army as u16);
         }
         // 8. The patrol; in opcode mode the opcode is the delta all the same (the patch
         // reuses the byte and leaves this step alone).
         if r.patrol_army != 0 && r.patrol_delta != 0 {
-            w.change_patrol(r.patrol_army, r.patrol_delta);
+            w.change_patrol(r.patrol_army as u16, r.patrol_delta);
         }
         // 9–10. The shown army and the lanterns.
         let mut q = Queued::default();
         if r.show_army != 0 {
-            w.show_army(r.show_army);
+            w.show_army(r.show_army as u16);
             q.shown = true;
         }
         for p in nonzero(&r.light_lanterns) {
@@ -1845,9 +1867,9 @@ impl EventEngine {
         // 136, not 142) and the new class at once.
         q.spell = r.cast_spell;
         if r.move_to_hero != 0 && r.removed_units_to_army != 0 {
-            w.move_army_to_hero(r.removed_units_to_army);
+            w.move_army_to_hero(r.removed_units_to_army as u16);
         }
-        q.battle = r.start_battle_with;
+        q.battle = r.start_battle_with as u16;
         if r.new_hero_class != 0 {
             w.set_hero_class(r.new_hero_class);
         }
@@ -2067,15 +2089,15 @@ impl EventEngine {
                 }
             }
             19 => {
-                if let Ok(army @ 1..=255) = u8::try_from(x) {
+                if let Some(army) = army_number(x, w) {
                     w.set_army_target(army, g as i32, m as i32);
                 }
             }
             20 => {
-                // The beta moves a scenario army too (beta fix97: 0x48b3203): mana 1..=255
-                // names it, the column the XP, the row the gold. A mana past 255 names no
-                // army, so it falls to the player's move.
-                let army = if beta && m >= 1 { u8::try_from(m).ok() } else { None };
+                // The beta moves a scenario army too (beta fix97: 0x48b3203): mana names it
+                // (1..=255 the file's own, past 255 only one the world holds), the column the
+                // XP, the row the gold. A mana that names no army falls to the player's move.
+                let army = if beta { army_number(m, w) } else { None };
                 match army {
                     Some(army) => w.move_army_to(army, x as i32, g as i32),
                     // The player (mana 0 and below, 0xc28807); on the beta the cell is
@@ -2140,14 +2162,15 @@ impl EventEngine {
                 }
             }
             // The beta's function 27 (0x48b5a56): x == 0 the hero — g == 0 holds him, any
-            // other g frees him; x == 1..=255 an army — g < 0 its patrol off, g >= 0 on at
-            // radius g (m == 1 around the scenario start place); any other x: nothing.
+            // other g frees him; an army x (1..=255, or past 255 one the world holds) — g < 0
+            // its patrol off, g >= 0 on at radius g (m == 1 around the scenario start place);
+            // any other x: nothing.
             27 => {
                 if beta {
-                    match x {
-                        0 => w.set_hero_hold(g == 0),
-                        1..=255 => w.set_army_patrol(x as u8, g as i32, m == 1),
-                        _ => {}
+                    if x == 0 {
+                        w.set_hero_hold(g == 0);
+                    } else if let Some(army) = army_number(x, w) {
+                        w.set_army_patrol(army, g as i32, m == 1);
                     }
                 }
             }
@@ -2305,7 +2328,7 @@ impl EventEngine {
         let op = opcode(e).filter(|&o| has12 || !(16..=21).contains(&o));
         let before = |name| Some(Failed { name, after_meeting: false });
         let after = |name| Some(Failed { name, after_meeting: true });
-        if c.defeated_check != 0 && !nonzero(&c.defeated_armies).all(|a| w.player_defeated(a)) {
+        if c.defeated_check != 0 && !nonzero(&c.defeated_armies).all(|a| w.player_defeated(a as u16)) {
             return before("defeated by the player");
         }
         // The lists name events; times fired and the answer byte are read (an answer of 1 is
@@ -2323,16 +2346,16 @@ impl EventEngine {
         if c.not_happened_check != 0 && !nonzero(&c.not_happened).all(|id| times(id) == 0) {
             return before("not happened");
         }
-        if c.army_active != 0 && !w.army_active(c.army_active) {
+        if c.army_active != 0 && !w.army_active(c.army_active as u16) {
             return before("army active");
         }
-        if c.army_inactive != 0 && !w.army_inactive(c.army_inactive) {
+        if c.army_inactive != 0 && !w.army_inactive(c.army_inactive as u16) {
             return before("army inactive");
         }
-        if c.beaten_check != 0 && !nonzero(&c.beaten_armies).all(|a| w.army_beaten(a)) {
+        if c.beaten_check != 0 && !nonzero(&c.beaten_armies).all(|a| w.army_beaten(a as u16)) {
             return before("beaten by anyone");
         }
-        if c.meet_army != 0 && meeting != Some(c.meet_army) {
+        if c.meet_army != 0 && meeting != Some(c.meet_army as u16) {
             return before("meet army");
         }
         // Byte 145 is a condition: the hero's HP is exactly 1; on the beta it also holds
@@ -2343,7 +2366,7 @@ impl EventEngine {
                 return after("hero at 1 HP");
             }
         }
-        if c.army_at_home != 0 && !w.army_at_home(c.army_at_home) {
+        if c.army_at_home != 0 && !w.army_at_home(c.army_at_home as u16) {
             return after("army at home");
         }
         // Opcode 14 (c28048).
@@ -2370,7 +2393,7 @@ impl EventEngine {
             // byte names an army.
             let army = c.army_strength as u8;
             if has12 && r.no_meeting == 1 && r.patrol_delta <= 19 && army != 0 {
-                if !w.army_at(army, c.gold as i32, c.holiness_mana as i32) {
+                if !w.army_at(army as u16, c.gold as i32, c.holiness_mana as i32) {
                     return after("army at the cell");
                 }
             } else {
@@ -5426,15 +5449,15 @@ mod real_maps {
         let mut g = EventEngine::new(s, Build::Community12);
         let mut w =
             MockWorld { archetype: 1, level: 5, gold: 1000, mana: 100, squads: 6, strength: 3000, ..MockWorld::new() };
-        w.active.extend(s.armies.iter().filter(|a| a.is_active()).map(|a| a.id));
-        w.home.extend(s.armies.iter().map(|a| a.id));
+        w.active.extend(s.armies.iter().filter(|a| a.is_active()).map(|a| a.id as u16));
+        w.home.extend(s.armies.iter().map(|a| a.id as u16));
         for (i, b) in s.buildings.iter().enumerate() {
             if let Some(o) = b.owner() {
                 w.building_owner.insert(i as u16 + 1, o);
             }
         }
         let mut places: Vec<Place> = (1..=s.buildings.len() as u16).map(Place::Building).collect();
-        places.extend(s.points.iter().map(|p| Place::Point(p.id)));
+        places.extend(s.points.iter().map(|p| Place::Point(p.id as u16)));
         let mut run = Run { engine: g.clone(), questions: 0, rumours: 0, loop_guards: 0 };
         let start = s.header.start_time as u64;
         let mut yes = true;
@@ -5571,7 +5594,7 @@ mod real_maps {
         let s = m.load().unwrap();
         assert_eq!(s.events[53].results.artifacts_remove, [3, 0, 0, 0]);
         // The event sits on a point: the hero stands on it.
-        let place = s.points.iter().find(|p| p.events().any(|e| e == 54)).map(|p| Place::Point(p.id)).expect("event 54 on a point");
+        let place = s.points.iter().find(|p| p.events().any(|e| e == 54)).map(|p| Place::Point(p.id as u16)).expect("event 54 on a point");
         let mut g = EventEngine::new(&s, Build::Community12);
         // Event 53 asks after the player beat army 22 (the cursed knight); he says No, and 54 follows.
         let mut w = MockWorld { now: s.header.start_time as u64, place: Some(place), pack: vec![3], ..MockWorld::new() };

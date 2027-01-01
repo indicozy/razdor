@@ -1379,7 +1379,7 @@ impl<'a> Runner<'a> {
                 .armies
                 .iter()
                 .map(|r| {
-                    let id = r.id;
+                    let id = r.id as u16;
                     if let Some(a) = w.armies.iter().find(|a| a.id == id) {
                         army(a, true, true)
                     } else if let Some(a) = w.inactive.iter().find(|a| a.id == id) {

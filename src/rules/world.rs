@@ -255,7 +255,7 @@ impl LocationKind {
 pub enum Owner {
     Player,
     /// An army of the scenario, by its 1-based id.
-    Army(u8),
+    Army(u16),
     /// The building's own (neutral) owner.
     Neutral,
 }
@@ -302,7 +302,7 @@ pub struct EventInfo {
 /// refer to it by `id`; the hero standing on `tile` is "at the point".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapPoint {
-    pub id: u8,
+    pub id: u16,
     pub tile: Tile,
     /// Radius a lit lantern reveals.
     pub radius: i32,
@@ -727,8 +727,9 @@ impl Walk {
 /// An army on the map (an AI lord, a gang, peasants) or, in the demo, a bandit gang.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Army {
-    /// 1-based army id in the scenario; 0 for the demo's gangs.
-    pub id: u8,
+    /// 1-based army id in the scenario; 0 for the demo's gangs. The file stores it in a byte;
+    /// the world holds a word so a beta 1.2.1 map can carry more than 255 armies.
+    pub id: u16,
     /// Unique among the world's armies for the whole game (a spell's target is followed by it).
     pub uid: u32,
     /// Texts of the scenario: not saved, restored from it on load.
@@ -1038,6 +1039,11 @@ pub const GANG_REWARD: i32 = 30;
 const GANG_NAME: &str = n_("Bandit gang");
 /// Uids above the scenario's army ids (1..=255) go to the demo's gangs.
 const FIRST_GANG_UID: u32 = 256;
+/// What `next_uid` starts from on a scenario holding `ids`: above every army id the file holds,
+/// never below the demo's gangs. A map of 255 or fewer armies keeps 256 as it was.
+fn next_uid_after(ids: impl Iterator<Item = u16>) -> u32 {
+    ids.map(u32::from).max().unwrap_or(0).max(FIRST_GANG_UID)
+}
 /// Demo gangs carry this much gold; the victor takes `VictoryGoldDiv` of it.
 const GANG_GOLD: i32 = 2 * GANG_REWARD;
 /// A little slower than the hero.
@@ -1200,7 +1206,7 @@ impl World {
         world.points = s
             .points
             .iter()
-            .map(|p| MapPoint { id: p.id, tile: (p.x as i32, p.y as i32), radius: p.radius as i32, lit: p.active != 0 && p.radius != 0 })
+            .map(|p| MapPoint { id: p.id as u16, tile: (p.x as i32, p.y as i32), radius: p.radius as i32, lit: p.active != 0 && p.radius != 0 })
             .collect();
         // The building and army strings have their double spaces collapsed at load
         // (0x4b2aa1); the named characters' names are kept as they are.
@@ -1227,7 +1233,7 @@ impl World {
             l.owner = match b.owner() {
                 None => Owner::Neutral,
                 Some(0) => Owner::Player,
-                Some(k) => Owner::Army(k),
+                Some(k) => Owner::Army(k as u16),
             };
             l.faction = b.faction;
             l.attitude = b.relations[0];
@@ -1333,7 +1339,7 @@ impl World {
             let attitude = relation(towards, a.relations[0]);
             let home = (a.home_building as usize).checked_sub(1).filter(|&j| j < world.locations.len());
             let army = Army {
-                id: a.id,
+                id: a.id as u16,
                 uid: a.id as u32,
                 name: text(&a.name),
                 leader_name: text(&a.leader_name),
@@ -1397,6 +1403,9 @@ impl World {
                 world.inactive.push(army);
             }
         }
+        // The scenario's armies keep the uids of their ids; a spawned army or gang starts above
+        // the highest of them.
+        world.next_uid = next_uid_after(s.armies.iter().map(|a| a.id as u16));
         world.regions = world.map.regions().0;
         world
     }
@@ -1594,7 +1603,7 @@ impl World {
                 l.relations = [l.attitude, f.relations[1], f.relations[2], f.relations[3]];
             }
         }
-        let texts: HashMap<u8, &Army> = fresh.armies.iter().chain(fresh.inactive.iter()).filter(|a| a.id != 0).map(|a| (a.id, a)).collect();
+        let texts: HashMap<u16, &Army> = fresh.armies.iter().chain(fresh.inactive.iter()).filter(|a| a.id != 0).map(|a| (a.id, a)).collect();
         let respawning = self.respawns.iter_mut().map(|r| &mut r.army);
         for a in self.armies.iter_mut().chain(self.inactive.iter_mut()).chain(respawning) {
             match texts.get(&a.id) {
@@ -1637,7 +1646,7 @@ impl World {
                 }
                 // A package's spawned army (`rules::triggers`): the scenario has no such army, and
                 // the save carries all of it.
-                None if a.id >= super::triggers::PACKAGE_BASE => {}
+                None if a.id >= super::triggers::PACKAGE_BASE as u16 => {}
                 None => return Err(format!("army {} is not on the map", a.id)),
             }
         }
@@ -1766,7 +1775,7 @@ impl World {
     /// Hostile unless it is the player's (attitude −3, or 3 for the player's faction). It is an AI
     /// army: steered by the AI and its goals; its record is set up by `Game::fresh_mind`.
     #[allow(dead_code)] // S3-D..F of the Studio round call it (2026-12-01)
-    pub fn spawn_army(&mut self, id: u8, at: Tile, faction: u8, model: u8, troops: Vec<Troop>, speed: u32) {
+    pub fn spawn_army(&mut self, id: u16, at: Tile, faction: u8, model: u8, troops: Vec<Troop>, speed: u32) {
         self.next_uid = self.next_uid.max(FIRST_GANG_UID) + 1;
         self.armies.push(Army {
             id,
@@ -2473,9 +2482,9 @@ mod tests {
         let c = content();
         let mut w = World::from_scenario(&scenario(8, 8), &c);
         let last = w.armies.iter().map(|a| a.uid).max().unwrap_or(0);
-        w.spawn_army(crate::rules::triggers::PACKAGE_BASE + 1, (3, 4), 2, 0, vec![Troop::new(c.unit_ids().next().unwrap(), 1, Slot::new(Row::Front, 2))], 10);
+        w.spawn_army(crate::rules::triggers::PACKAGE_BASE as u16 + 1, (3, 4), 2, 0, vec![Troop::new(c.unit_ids().next().unwrap(), 1, Slot::new(Row::Front, 2))], 10);
         let a = w.armies.last().unwrap();
-        assert_eq!(a.id, crate::rules::triggers::PACKAGE_BASE + 1);
+        assert_eq!(a.id, crate::rules::triggers::PACKAGE_BASE as u16 + 1);
         assert!(a.uid > last, "a fresh uid above the last one");
         assert_eq!(a.uid, w.next_uid);
         assert_eq!(a.post, (3, 4));
@@ -2487,9 +2496,24 @@ mod tests {
         let c = content();
         let s = scenario(8, 8);
         let mut w = World::from_scenario(&s, &c);
-        w.spawn_army(crate::rules::triggers::PACKAGE_BASE + 1, (3, 4), 2, 0, vec![Troop::new(c.unit_ids().next().unwrap(), 1, Slot::new(Row::Front, 2))], 10);
+        w.spawn_army(crate::rules::triggers::PACKAGE_BASE as u16 + 1, (3, 4), 2, 0, vec![Troop::new(c.unit_ids().next().unwrap(), 1, Slot::new(Row::Front, 2))], 10);
         w.restore_statics(World::from_scenario(&s, &c)).unwrap();
-        assert!(w.armies.iter().any(|a| a.id == crate::rules::triggers::PACKAGE_BASE + 1));
+        assert!(w.armies.iter().any(|a| a.id == crate::rules::triggers::PACKAGE_BASE as u16 + 1));
+    }
+
+    #[test]
+    fn spawned_armies_start_above_the_highest_scenario_id() {
+        // A beta 1.2.1 map reaching past a byte: the spawned uids stay above every army id.
+        assert_eq!(next_uid_after(1..=300u16), 300);
+        // A map of 255 or fewer armies, and one with none, keep the demo's range from 256.
+        assert_eq!(next_uid_after(1..=255u16), FIRST_GANG_UID);
+        assert_eq!(next_uid_after(std::iter::empty()), FIRST_GANG_UID);
+        // What the helper hands the world, a spawned army takes above it.
+        let c = content();
+        let mut w = World::from_scenario(&scenario(8, 8), &c);
+        w.next_uid = next_uid_after(1..=300u16);
+        w.spawn_army(290, (3, 4), 2, 0, vec![Troop::new(c.unit_ids().next().unwrap(), 1, Slot::new(Row::Front, 2))], 10);
+        assert!(w.armies.last().unwrap().uid > 300);
     }
 }
 
@@ -2533,7 +2557,7 @@ mod real_maps {
             assert!(w.dropped_units <= 1, "{}: {} units dropped", m.name, w.dropped_units);
             // Exactly on the file's cell (0x4b2504), even where it cannot walk.
             for a in w.armies.iter().chain(&w.inactive) {
-                let d = s.armies.iter().find(|d| d.id == a.id).expect("its record");
+                let d = s.armies.iter().find(|d| d.id as u16 == a.id).expect("its record");
                 assert_eq!(a.tile(&w.map), (d.x as i32, d.y as i32), "{}", m.name);
                 assert!(a.figure <= 12, "{}: army {} figure {}", m.name, a.id, a.figure);
             }

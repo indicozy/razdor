@@ -167,9 +167,9 @@ pub(crate) fn compile_map(pkg: &Package, base: &Base, lang: &str, map_id: &str) 
     let names = MapNames {
         units: units.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
         items: items.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
-        armies: spec.army.iter().enumerate().map(|(i, a)| (a.get_ref().id.clone(), (i + 1) as u8)).collect(),
+        armies: spec.army.iter().enumerate().map(|(i, a)| (a.get_ref().id.clone(), (i + 1) as u16)).collect(),
         buildings: spec.building.iter().enumerate().map(|(i, b)| (b.get_ref().id.clone(), (i + 1) as u16)).collect(),
-        battles: spec.army.iter().enumerate().filter_map(|(i, a)| a.get_ref().battle.as_ref().map(|r| ((i + 1) as u8, r.clone()))).collect(),
+        battles: spec.army.iter().enumerate().filter_map(|(i, a)| a.get_ref().battle.as_ref().map(|r| ((i + 1) as u16, r.clone()))).collect(),
     };
     // The text is left out: only the studio reads it (see `keep_object_text`).
     Ok(Compiled { scenario, units: out_units, items: out_items, pictures, names, objects: ObjectOrder { text: String::new(), rows, sorted } })
@@ -188,12 +188,12 @@ pub fn keep_object_text(pkg: &Package, compiled: &mut Compiled, map_id: &str) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MapNames {
     /// The battle of each map army that names one (`[[army]] battle`), by the army's id.
-    pub battles: std::collections::BTreeMap<u8, String>,
+    pub battles: std::collections::BTreeMap<u16, String>,
     /// The package's units and items by their local ids.
     pub units: BTreeMap<String, u32>,
     pub items: BTreeMap<String, u32>,
     /// The map's armies and buildings by their ids in `map.toml`.
-    pub armies: BTreeMap<String, u8>,
+    pub armies: BTreeMap<String, u16>,
     pub buildings: BTreeMap<String, u16>,
 }
 
@@ -206,7 +206,7 @@ impl Resolve for MapNames {
         self.items.get(local).map(|&i| ItemId(i))
     }
 
-    fn army(&self, name: &str) -> Option<u8> {
+    fn army(&self, name: &str) -> Option<u16> {
         self.armies.get(name).copied()
     }
 

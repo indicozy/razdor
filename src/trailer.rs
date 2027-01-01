@@ -41,7 +41,7 @@ pub struct Values {
 pub enum Target {
     Cell(f32, f32),
     Hero(f32, f32),
-    Army(u8, f32, f32),
+    Army(u16, f32, f32),
 }
 
 /// The easing of a segment, named by the keyframe it ends at (`ease=`).
@@ -548,7 +548,7 @@ fn parse_target(v: &str) -> Result<Target, String> {
         let digits = army.find(|c: char| !c.is_ascii_digit()).unwrap_or(army.len());
         let (id, off) = army.split_at(digits);
         let bad = || format!("`{v}`: write army:<id>, or army:<id>+dx,dy (the id as --plan prints it, without the A)");
-        let id: u8 = id.parse().map_err(|_| bad())?;
+        let id: u16 = id.parse().map_err(|_| bad())?;
         let off = off.strip_prefix('+').unwrap_or(off);
         return if off.is_empty() { Ok(Target::Army(id, 0.0, 0.0)) } else { pair(off).map(|(x, y)| Target::Army(id, x, y)).ok_or_else(bad) };
     }

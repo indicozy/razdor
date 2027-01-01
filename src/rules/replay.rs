@@ -135,7 +135,7 @@ pub(crate) struct Driver {
     pub no_to: BTreeSet<EventId>,
     pub verbose: bool,
     /// Armies met so far, one entry per meeting (their scenario ids).
-    pub met_log: Vec<u8>,
+    pub met_log: Vec<u16>,
 }
 
 impl Driver {
@@ -296,7 +296,7 @@ impl Driver {
     }
 
     /// Chases army `id` until it is met or beaten (a friendly one is met).
-    pub fn reach_army(&mut self, id: u8) -> bool {
+    pub fn reach_army(&mut self, id: u16) -> bool {
         // Success is a new meeting with it, or it beaten, since this call began: the player
         // clicks the army ("click it to talk or fight"), so an army met before talks again.
         let meetings = self.met_log.iter().filter(|&&m| m == id).count();
@@ -729,7 +729,7 @@ fn smoke_every_map() {
                     break 'rounds;
                 }
             }
-            let armies: Vec<u8> = d.g.world.armies.iter().map(|a| a.id).filter(|&a| a != 0).collect();
+            let armies: Vec<u16> = d.g.world.armies.iter().map(|a| a.id).filter(|&a| a != 0).collect();
             for a in armies {
                 d.reach_army(a);
                 if d.ended.is_some() || started.elapsed().as_secs() > 240 {

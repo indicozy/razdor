@@ -1376,7 +1376,7 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             app.dialogs.push_back(d);
             // `RAZDOR_SCENE_MEET=<army id>`: the event as met on that army, through the outcome the
             // engine sends (its window names the army's leader under the picture).
-            if let Some(army) = std::env::var("RAZDOR_SCENE_MEET").ok().and_then(|v| v.trim().parse::<u8>().ok()) {
+            if let Some(army) = std::env::var("RAZDOR_SCENE_MEET").ok().and_then(|v| v.trim().parse::<u16>().ok()) {
                 // `RAZDOR_SCENE_LEADER=<name>`: that army's leader is named so (a long name, to see the
                 // caption fit its picture's column).
                 if let Ok(name) = std::env::var("RAZDOR_SCENE_LEADER") {

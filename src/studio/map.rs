@@ -170,7 +170,7 @@ fn name_of<T: Copy + PartialEq>(names: &BTreeMap<String, T>, value: T) -> Option
 pub fn hit(compiled: &Compiled, spec: &MapFile, (x, y): (i32, i32)) -> Option<Selection> {
     let s = &compiled.scenario;
     if let Some(i) = s.armies.iter().position(|a| a.x as i32 == x && a.y as i32 == y) {
-        return name_of(&compiled.names.armies, (i + 1) as u8).map(|id| Selection::Army(id.to_string()));
+        return name_of(&compiled.names.armies, (i + 1) as u16).map(|id| Selection::Army(id.to_string()));
     }
     if let Some(i) = s.buildings.iter().position(|b| footprint_cells((b.x as i32, b.y as i32), (b.size_x.max(1) as i32, b.size_y.max(1) as i32)).any(|c| c == (x, y))) {
         return name_of(&compiled.names.buildings, (i + 1) as u16).map(|id| Selection::Building(id.to_string()));

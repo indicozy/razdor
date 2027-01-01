@@ -1001,7 +1001,7 @@ fn rk2_the_peasant_offers_and_the_mines() {
         }
         g.drain_events();
     }
-    let ids: Vec<u8> = g.world.armies.iter().map(|a| a.id).collect();
+    let ids: Vec<u16> = g.world.armies.iter().map(|a| a.id).collect();
     for id in ids {
         crate::rules::events::EventWorld::deactivate_army(g, id);
     }

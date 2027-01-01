@@ -9779,7 +9779,7 @@ mod tests {
         for m in dt.maps.iter().filter(|m| m.name.starts_with("РК")) {
             let scenario = m.load().unwrap();
             let mut g = Game::from_scenario(content.clone(), &scenario, HeroClass::Knight);
-            let held: Vec<(usize, u8)> = g
+            let held: Vec<(usize, u16)> = g
                 .world
                 .locations
                 .iter()

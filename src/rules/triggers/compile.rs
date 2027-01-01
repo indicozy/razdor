@@ -229,7 +229,7 @@ impl Builder<'_> {
         for a in all {
             if let pt::Action::SpawnArmy { army, .. } = a {
                 if !self.spawns.contains_key(army) && self.spawns.len() < PACKAGE_SLOTS {
-                    self.spawns.insert(army.clone(), PACKAGE_BASE + self.spawns.len() as u8);
+                    self.spawns.insert(army.clone(), PACKAGE_BASE as u16 + self.spawns.len() as u16);
                 }
             }
         }

@@ -48,7 +48,7 @@ pub enum FoeRef {
     /// A garrison: the building's scenario id (`Location::id`).
     Garrison(u16),
     /// A scenario army (`Army::id`).
-    Army(u8),
+    Army(u16),
 }
 
 /// What an entry records.

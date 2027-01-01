@@ -524,7 +524,8 @@ impl Game {
     /// follows it, for when its file is missing (0x48b50af). Empty: the game's own music.
     pub(super) fn pick_battle_music(&mut self) -> Vec<(i16, i16)> {
         let own = match self.foe {
-            Some(Foe::Army(i)) => self.world.armies.get(i).map(|a| 1000 + a.id as i16),
+            // The key is a word: an army id past 31767 overflows it, and counts as no entry.
+            Some(Foe::Army(i)) => self.world.armies.get(i).and_then(|a| i16::try_from(1000 + a.id as u32).ok()),
             Some(Foe::Garrison(l)) => self.world.locations.get(l).and_then(|b| i16::try_from(b.id).ok()).map(|id| -id),
             None => None,
         };
@@ -822,6 +823,11 @@ impl EventWorld for Game {
     /// no home passes. An army Razdor no longer keeps passes too *(guess)*.
     fn army_at_home(&self, army: ArmyId) -> bool {
         self.army_records().find(|a| a.id == army).is_none_or(|a| a.home.is_none() || a.mind.standing == a.home)
+    }
+
+    /// Every record the game keeps: on the map, waiting, or beaten waiting for its respawn.
+    fn has_army(&self, army: ArmyId) -> bool {
+        self.army_records().any(|a| a.id == army)
     }
 
     fn place(&self) -> Option<Place> {
@@ -1140,7 +1146,7 @@ impl EventWorld for Game {
 
     fn light_lantern(&mut self, point: u16) {
         // A lantern without a radius reveals nothing (world.md §3, 0x4ab762).
-        if let Some(p) = self.world.points.iter().find(|p| p.id as u16 == point && p.radius > 0).copied() {
+        if let Some(p) = self.world.points.iter().find(|p| p.id == point && p.radius > 0).copied() {
             self.reveal_area(p.tile, p.radius);
         }
     }
@@ -1763,8 +1769,9 @@ impl EventWorld for Game {
 
     /// The beta's function 28 (0x48b5b3d): the building |x| changes its owner. x == 0 or no
     /// such building: nothing; g == −1 the building goes to no owner, its faction neutral;
-    /// g == 0 the player; g == 1..=255 that army's owner with its faction, an AI army
-    /// without a home taking the building as its home; below −1 or no such army: nothing.
+    /// g == 0 the player; g ≥ 1 that army's owner with its faction (an army that exists; an
+    /// AI army without a home taking the building as its home); below −1 or no such army:
+    /// nothing.
     fn set_building_owner(&mut self, x: i16, g: i16) {
         if x == 0 {
             return;
@@ -1778,8 +1785,8 @@ impl EventWorld for Game {
                 loc.take_sides(3, [0; 4]);
             }
             0 => self.world.give_to_player(l),
-            1..=255 => {
-                let Some(a) = self.army_records().find(|a| a.id == g as u8) else { return };
+            1..=i16::MAX => {
+                let Some(a) = self.army_records().find(|a| a.id == g as u16) else { return };
                 let (aid, faction, relations) = (a.id, a.faction, a.ai.relations);
                 let loc = &mut self.world.locations[l];
                 loc.take_sides(faction, relations);
@@ -1793,13 +1800,13 @@ impl EventWorld for Game {
         }
     }
 
-    /// The beta's function 29 (0x48b62d1): x == 0 marks the player, x == 1..=255 an army;
-    /// g > 0 sets the mark "serves without pay", g == 0 clears it.
+    /// The beta's function 29 (0x48b62d1): x == 0 marks the player, x ≥ 1 an army that
+    /// exists; g > 0 sets the mark "serves without pay", g == 0 clears it.
     fn set_free_pay(&mut self, x: i16, on: bool) {
         match x {
             0 => self.free_pay = on,
-            1..=255 => {
-                if let Some(a) = self.army_record_mut(x as u8) {
+            1..=i16::MAX => {
+                if let Some(a) = self.army_record_mut(x as u16) {
                     a.free_pay = on;
                 }
             }
@@ -1859,15 +1866,16 @@ impl EventWorld for Game {
         a.path.clear();
     }
 
-    /// The beta's function 33 (0x48b5c92): the target's text changes — an army x == 1..=255,
-    /// a building x < 0 (its id is |x|); g == 0 the name, 1 the army leader or the building
-    /// owner's name, 2 the description. x == 0, no such army or building, another g: nothing.
+    /// The beta's function 33 (0x48b5c92): the target's text changes — an army x ≥ 1 (one
+    /// that exists), a building x < 0 (its id is |x|); g == 0 the name, 1 the army leader or
+    /// the building owner's name, 2 the description. x == 0, no such army or building,
+    /// another g: nothing.
     /// The new texts are saved as overrides beside the scenario's texts and put back after a
     /// load (`World::restore_statics`).
     fn set_object_text(&mut self, x: i16, g: i16, text: &str) {
         if x > 0 {
-            // Armies are numbered 1..=255: an x past that names none (a u8 would truncate).
-            let Ok(id) = u8::try_from(x) else { return };
+            // An x past 255 names an army only when the world keeps it; the lookup is the gate.
+            let id = x as u16;
             // The buildings' tooltips name an army's leader from the table beside the armies.
             let leader_at = (id as usize).checked_sub(1).filter(|&k| k < self.world.army_leaders.len());
             if let Some(a) = self.army_record_mut(id) {
@@ -1927,7 +1935,9 @@ impl EventWorld for Game {
         // The target's cell and the army it may act on (an index into `world.armies`).
         let (at, aim) = match x {
             0 => (self.tile(), None),
-            1..=255 => match self.army_index(x as u8) {
+            // 1..=255 is the army the file always could name; past it, an army only when the
+            // world keeps it, and any other x falls to the building branch as before.
+            v if v > 0 && (v <= 255 || self.has_army(v as u16)) => match self.army_index(v as u16) {
                 Some(i) => (self.world.armies[i].tile(&self.world.map), Some(i)),
                 None => return,
             },
@@ -6812,6 +6822,71 @@ mod tests {
             assert_eq!(h.world.map.cost(t), Some(crate::rules::map::ROAD), "{t:?} is not road after the load");
         }
     }
+
+    /// A world of 300 armies, as a beta 1.2.1 map reaches past a byte: the scenario's 255 — the
+    /// numbers a file's own byte holds — and a package's spawned 256..=300. Army 290, a spawned
+    /// one whose number is past 255, moves (function 20, 0x48b3203), fights, is the target of
+    /// functions 7, 28 (0x48b5b3d) and 29 (0x48b62d1), owns a building, and survives a save and
+    /// a recording.
+    #[test]
+    fn a_world_of_300_armies_lets_army_290_act() {
+        use crate::rules::magic::CastTarget;
+        use crate::rules::recording::stream::{decode, encode, Entry, Input, PlayerAction, Stamp};
+        // Each event names army 290 in a different argument: the holder (7), the mana (20), the
+        // new owner (28) and the mark's target (29).
+        let mut s = world(vec![
+            op(7, 290, 0, 5),
+            op(20, 6, 8, 290),
+            op(28, 1, 290, 0),
+            op(29, 290, 1, 0),
+        ]);
+        // The scenario's armies 1..=255, one warrior each, on a cell away from the hero.
+        s.armies = (1..=255u8).map(|id| army(id, 3, 9, -2, &[troop(4, 0, 1)])).collect();
+        // The only building, the first: a village at (9, 2), id 1.
+        s.buildings = vec![building(BuildingType::Village, 9, 2, (1, 1))];
+        let mut g = fire(Build::CommunityBeta121, &s, |g| {
+            // The spawned armies 256..=300, a warrior each. Their ids sit at or above the
+            // package base, so a save carries them and `restore_statics` lets them through.
+            for id in 256..=300u16 {
+                g.world.spawn_army(id, (2, 9), 4, 4, vec![Troop::new(UnitId(4), 1, Slot::new(Row::Front, 1))], 10);
+            }
+        });
+        // All 300 stand on the map, army 290 among them, its number and uid past a byte.
+        assert_eq!(g.world.armies.len(), 300);
+        assert!(g.world.inactive.is_empty());
+        let uid = g.world.armies.iter().find(|a| a.id == 290).map(|a| a.uid).expect("army 290");
+        assert!(uid > 255, "army 290's uid is past a byte");
+        // Function 20 moved it to (6, 8); function 7 made its first unit a shooter.
+        let army = g.world.armies.iter().find(|a| a.id == 290).expect("army 290");
+        assert_eq!(army.tile(&g.world.map), (6, 8));
+        assert_eq!(army.troops[0].unit, UnitId(5));
+        // Function 28 gave the village to army 290, which took it as its home; function 29
+        // marked it serving without pay.
+        assert_eq!(g.world.locations[0].owner, Owner::Army(290));
+        assert_eq!(army.home, Some(0));
+        assert!(army.free_pay);
+        // It fights: a battle opens against it by its number past 255.
+        let foe = g.world.armies.iter().position(|a| a.id == 290).unwrap();
+        EventWorld::start_battle(&mut g, 290);
+        assert_eq!(g.foe, Some(Foe::Army(foe)), "the fight opens against army 290");
+        // The save and the load: army 290 and every change come back.
+        let json = serde_json::to_string(&g).unwrap();
+        let mut h: Game = serde_json::from_str(&json).unwrap();
+        h.content = g.content.clone();
+        h.world.restore_statics(crate::rules::world::World::from_scenario(&s, &g.content)).unwrap();
+        assert_eq!(h.world.armies.len(), 300, "the load keeps all 300");
+        let army = h.world.armies.iter().find(|a| a.id == 290).expect("army 290 after the load");
+        assert_eq!(army.uid, uid);
+        assert_eq!(army.tile(&h.world.map), (6, 8));
+        assert_eq!(army.troops[0].unit, UnitId(5));
+        assert_eq!(h.world.locations[0].owner, Owner::Army(290));
+        assert_eq!(army.home, Some(0));
+        assert!(army.free_pay);
+        // The recording: a spell on army 290 — its uid past 255 — round-trips through the stream.
+        let cast = Entry { at: Stamp::default(), input: Input::Player(PlayerAction::Cast { spell: 1, target: CastTarget::Army(uid) }) };
+        let bytes = encode(std::slice::from_ref(&cast));
+        assert_eq!(decode(&bytes).unwrap(), vec![cast]);
+    }
 }
 
 #[cfg(test)]
@@ -7223,7 +7298,7 @@ mod real_maps {
         let mut g = Game::from_scenario(c, &s, HeroClass::Knight);
         let _ = g.drain_events();
         close_windows(&mut g);
-        let tile_of = |g: &Game, id: u8| g.world.points.iter().find(|p| p.id == id).expect("the point").tile;
+        let tile_of = |g: &Game, id: u16| g.world.points.iter().find(|p| p.id == id).expect("the point").tile;
         assert_eq!(tile_of(&g, 11), (13, 114), "point 11 is the bridge's end");
         assert_eq!(tile_of(&g, 9), (15, 116), "point 9 is on the bridge");
         // Walks as a step does: the scan runs on each step, the windows are read as they open.

@@ -351,7 +351,7 @@ struct Pending {
 /// the order of their times, and the steps begun and not yet arrived. The game keeps it while
 /// a frame's budget stops the tick ([`Game::tick_within`]).
 pub(crate) struct AiMove {
-    queue: BTreeSet<(i64, u32, u8, u32)>,
+    queue: BTreeSet<(i64, u32, u16, u32)>,
     totals: BTreeMap<u32, i64>,
     pending: BTreeMap<u32, Pending>,
     /// The midnights not yet passed.
@@ -1712,7 +1712,7 @@ impl Game {
                 a.mind = AiMind { standing, defence, next_noon: noon, income: a.ai.extra_income, village_avg: 50, village_today: 50, buildings: vec![0; locations.len()], no_path: true, facing_none: stationary(a), stand_facing: (!stationary(a)).then_some(LOAD_FACING), ..AiMind::default() };
             }
         }
-        let incomes: Vec<(u8, i32)> = self.world.locations.iter().filter(|l| l.kind.capturable()).filter_map(|l| match l.owner {
+        let incomes: Vec<(u16, i32)> = self.world.locations.iter().filter(|l| l.kind.capturable()).filter_map(|l| match l.owner {
             Owner::Army(id) => Some((id, l.gold_income)),
             _ => None,
         }).collect();
@@ -1831,7 +1831,7 @@ impl Game {
         let threads = flood_pool::threads_for_tick(self.plans.load, (w * h) as usize, w.max(h) as u32, self.content.experimental.fast_ai);
         flood_pool::set_threads(threads);
         // The tick's start: every army banks it, the step clock's window opens.
-        let mut queue: BTreeSet<(i64, u32, u8, u32)> = BTreeSet::new();
+        let mut queue: BTreeSet<(i64, u32, u16, u32)> = BTreeSet::new();
         let mut totals: BTreeMap<u32, i64> = BTreeMap::new();
         let uids: Vec<u32> = self.world.armies.iter().filter(|a| managed(a)).map(|a| a.uid).collect();
         for uid in uids {
