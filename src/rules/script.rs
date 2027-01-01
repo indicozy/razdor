@@ -1491,6 +1491,84 @@ impl EventWorld for Game {
         }
     }
 
+    /// The beta's function 22 (0x47a261c): the defeat switch — m == 0 of opcode 22 switches
+    /// the defeat off, any other m on again.
+    fn set_defeat_off(&mut self, on: bool) {
+        self.defeat_off = on;
+    }
+
+    /// The beta's function 28 (0x48b5b3d): the building |x| changes its owner. x == 0 or no
+    /// such building: nothing; g == −1 the building goes to no owner, its faction neutral;
+    /// g == 0 the player; g == 1..=255 that army's owner with its faction, an AI army
+    /// without a home taking the building as its home; below −1 or no such army: nothing.
+    fn set_building_owner(&mut self, x: i16, g: i16) {
+        if x == 0 {
+            return;
+        }
+        let id = x.unsigned_abs();
+        let Some(l) = self.world.locations.iter().position(|b| b.id == id) else { return };
+        match g {
+            -1 => {
+                let loc = &mut self.world.locations[l];
+                loc.owner = super::world::Owner::Neutral;
+                loc.take_sides(3, [0; 4]);
+            }
+            0 => self.world.give_to_player(l),
+            1..=255 => {
+                let Some(a) = self.army_records().find(|a| a.id == g as u8) else { return };
+                let (aid, faction, relations) = (a.id, a.faction, a.ai.relations);
+                let loc = &mut self.world.locations[l];
+                loc.take_sides(faction, relations);
+                loc.owner = super::world::Owner::Army(aid);
+                loc.cleared = false;
+                let w = &mut self.world;
+                let army = w
+                    .armies
+                    .iter_mut()
+                    .chain(w.inactive.iter_mut())
+                    .chain(w.respawns.iter_mut().map(|r| &mut r.army))
+                    .find(|a| a.id == aid);
+                if let Some(a) = army.filter(|a| a.home.is_none()) {
+                    a.home = Some(l);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The beta's function 29 (0x48b62d1): x == 0 marks the player, x == 1..=255 an army;
+    /// g > 0 sets the mark "serves without pay", g == 0 clears it.
+    fn set_free_pay(&mut self, x: i16, on: bool) {
+        match x {
+            0 => self.free_pay = on,
+            1..=255 => {
+                if let Some(a) = self.army_mut(x as u8) {
+                    a.free_pay = on;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The beta's function 31 (0x48b5bf1): the reward rule (target x, kind g, value m),
+    /// g == 1..=4, replaces the rule of the same x and g.
+    fn set_reward_rule(&mut self, x: i16, g: i16, m: i16) {
+        match self.reward_rules.iter_mut().find(|(tx, tg, _)| *tx == x && *tg == g) {
+            Some((_, _, vm)) => *vm = m,
+            None => self.reward_rules.push((x, g, m)),
+        }
+    }
+
+    /// The beta's function 31 (0x48b2b4b): g == 0 with m == −1 removes the rules — x == 0
+    /// removes all of them, else the rules of that x.
+    fn clear_reward_rules(&mut self, x: i16) {
+        if x == 0 {
+            self.reward_rules.clear();
+        } else {
+            self.reward_rules.retain(|(tx, _, _)| *tx != x);
+        }
+    }
+
     /// The map's size in cells, for the clamping of opcode 20 (0xc28807).
     fn map_size(&self) -> Option<(i32, i32)> {
         Some((self.world.map.w, self.world.map.h))
@@ -4547,6 +4625,237 @@ mod tests {
             g.squad[1].xp = 100;
         });
         assert_eq!(g.squad[1].xp, 100);
+    }
+
+    // --- Community Update beta 1.2.1, part 3: functions 22, 28, 29 and 31 on the game side ----
+
+    /// The beta's function 22 (0x47a261c): opcode 22 with m == 0 switches the defeat off — a
+    /// lost battle no longer ends the game, it takes the way back to the map, the events run
+    /// at once and the units stay dead; any other m switches it on again. Community 1.2 does
+    /// none of it: a lost battle still ends the game and no event runs after it.
+    #[test]
+    fn beta_function_22_switches_the_defeat_off() {
+        // The revive: opcode 23 heals 100 percent to every unit, open only at 1 HP — on the
+        // beta the hero's 0 HP holds it too, so it fires in the scan after the defeat.
+        let mut revive = op(23, 0, -1, 100);
+        revive.results.hero_one_hp = 1;
+        let with_revive = {
+            let mut s = world(vec![op(22, 0, 0, 0), revive]);
+            s.armies = vec![army(2, 3, 2, -2, &[troop(4, 0, 1)])];
+            s
+        };
+        let without = {
+            let mut s = world(vec![op(22, 0, 0, 0)]);
+            s.armies = vec![army(2, 3, 2, -2, &[troop(4, 0, 1)])];
+            s
+        };
+        // A battle against the army, lost: every fighter of the player's falls.
+        let lose = |g: &mut Game| {
+            g.foe = Some(crate::rules::game::Foe::Army(0));
+            let mut b = g.start_battle();
+            b.begin();
+            for f in b.fighters.iter_mut().filter(|f| f.team == crate::rules::battle::Team::Player) {
+                f.hp = 0;
+            }
+            assert_eq!(g.resolve_battle(&b), crate::rules::game::BattleResult::Defeat);
+        };
+        // The beta: the switch is on, the lost battle does not end the game, and the revive
+        // fires at once — the whole squad lives again.
+        let mut g = start_on(Build::CommunityBeta121, &with_revive);
+        assert_eq!(fired(&read(&mut g)), vec![1], "opcode 22 fires, the revive waits for the hero's HP");
+        assert!(g.defeat_off);
+        lose(&mut g);
+        assert!(!g.army_fallen(), "the defeat is switched off");
+        assert_eq!(g.script_end(), None, "no event declared the defeat");
+        assert_eq!(fired(&read(&mut g)), vec![2], "the events run at once after the lost battle");
+        assert!(g.squad.iter().all(|u| u.alive()), "the revive brings the whole squad back");
+        assert_eq!(g.squad[1].hp, 50);
+        assert!(g.squad.iter().all(|u| u.died_at.is_none()));
+        // The switch on but nothing to revive: the units stay dead, the game does not end.
+        let mut g = start_on(Build::CommunityBeta121, &without);
+        assert_eq!(fired(&read(&mut g)), vec![1]);
+        assert!(g.defeat_off);
+        let now = g.clock.total_minutes() as u64;
+        lose(&mut g);
+        assert!(g.squad.iter().all(|u| !u.alive()), "the units stay dead");
+        assert_eq!(g.squad[1].died_at, Some(now));
+        assert!(!g.army_fallen(), "the defeat is switched off");
+        assert_eq!(g.script_end(), None);
+        assert!(read(&mut g).is_empty(), "no other event fires");
+        // On 1.2 opcode 22 does none of it: the fallen army ends the game, no event runs.
+        let mut g = start_on(Build::Community12, &with_revive);
+        assert_eq!(fired(&read(&mut g)), vec![1], "the opcode fires, its effect is the beta's alone");
+        assert!(!g.defeat_off);
+        lose(&mut g);
+        assert!(g.army_fallen(), "the army is fallen: the game is lost");
+        assert_eq!(g.script_end(), None);
+        assert!(read(&mut g).is_empty(), "no map event runs after a lost battle (events.md §11)");
+    }
+
+    /// A battle against a hero whose army has nobody alive is lost at once — no hang, no
+    /// panic (beta fix97's function 22 keeps the game running with a dead army, so the
+    /// battle itself must still settle). Community 1.2 loses it the same way.
+    #[test]
+    fn a_battle_with_a_dead_army_is_lost_at_once() {
+        let fallen = |g: &mut Game| {
+            let now = g.clock.total_minutes() as u64;
+            for u in g.squad.iter_mut() {
+                u.hp = 0;
+            }
+            g.squad[1].died_at = Some(now);
+        };
+        let scenario = {
+            let mut s = world(vec![op(22, 0, 0, 0)]);
+            s.armies = vec![army(2, 3, 2, -2, &[troop(4, 0, 1)])];
+            s
+        };
+        let fight = |g: &mut Game| {
+            g.foe = Some(crate::rules::game::Foe::Army(0));
+            let mut b = g.start_battle();
+            b.begin();
+            assert!(matches!(b.outcome(), crate::rules::battle::Outcome::Defeat), "lost at once");
+            assert_eq!(g.resolve_battle(&b), crate::rules::game::BattleResult::Defeat);
+        };
+        // The beta: the opening scan switches the defeat off while the army is alive, then
+        // the army falls: the battle is lost at once, the game goes on.
+        let mut g = fire(Build::CommunityBeta121, &scenario, |_| {});
+        assert!(g.defeat_off);
+        fallen(&mut g);
+        assert!(!g.army_fallen(), "the switch holds the game open");
+        fight(&mut g);
+        assert!(!g.army_fallen());
+        assert!(read(&mut g).is_empty());
+        // On 1.2: the same battle, the same loss, the fallen army stays fallen.
+        let mut g = fire(Build::Community12, &scenario, |_| {});
+        assert!(!g.defeat_off);
+        fallen(&mut g);
+        assert!(g.army_fallen());
+        fight(&mut g);
+        assert!(g.army_fallen());
+    }
+
+    /// The beta's function 28 (0x48b5b3d): opcode 28 passes the building |x| to its new owner
+    /// g — −1 to no owner with the faction neutral, 0 to the player, 1..=255 to that army's
+    /// owner with its faction (an AI army without a home takes it as its home); x == 0, no
+    /// such building, a g below −1 or an army that is not there: nothing. Community 1.2 does
+    /// none of it.
+    #[test]
+    fn beta_function_28_passes_a_building_to_its_new_owner() {
+        use crate::rules::world::Owner;
+        // The village at (9, 2): the only building, so id 1 at index 0. Army 2 waits hostile,
+        // without a home. The game starts with the village the player's and cleared.
+        let setup = |x: i16, g: i16, build: Build, first: Option<Owner>| {
+            let mut s = world(vec![op(28, x, g, 0)]);
+            s.buildings = vec![building(BuildingType::Village, 9, 2, (1, 1))];
+            s.armies = vec![army(2, 12, 10, -2, &[troop(4, 0, 1)])];
+            fire(build, &s, |g| {
+                g.world.give_to_player(0);
+                g.world.locations[0].cleared = true;
+                if let Some(o) = first {
+                    g.world.locations[0].owner = o;
+                }
+            })
+        };
+        let sides = |g: &Game| {
+            let l = &g.world.locations[0];
+            (l.owner, l.faction, l.attitude, l.relations, l.cleared)
+        };
+        let player = (Owner::Player, 1, 3, [3, 2, 1, -2], true);
+        // g == −1: no owner, the faction neutral as code has for unowned; cleared stays.
+        let g = setup(1, -1, Build::CommunityBeta121, None);
+        assert_eq!(sides(&g), (Owner::Neutral, 3, 0, [0; 4], true));
+        // g == 0: the player's, with his faction and attitudes (the first gave it to army 2).
+        let g = setup(1, 0, Build::CommunityBeta121, Some(Owner::Army(2)));
+        assert_eq!(sides(&g), player);
+        // g == 2: army 2's owner with its faction; the army without a home takes it.
+        let g = setup(1, 2, Build::CommunityBeta121, None);
+        assert_eq!(sides(&g), (Owner::Army(2), 4, -2, [-2, 0, 0, 0], false));
+        assert_eq!(g.world.armies[0].home, Some(0));
+        // x a negative: the building |x|, as the function reads it.
+        let g = setup(-1, -1, Build::CommunityBeta121, None);
+        assert_eq!(sides(&g), (Owner::Neutral, 3, 0, [0; 4], true));
+        // x == 0, no such building, a g below −1, an army that is not there: nothing.
+        for (x, owner) in [(0, 0), (5, 0), (1, -2), (1, 200)] {
+            let g = setup(x, owner, Build::CommunityBeta121, None);
+            assert_eq!(sides(&g), player, "x {x}, g {owner} changes nothing");
+        }
+        // On 1.2 the opcode does none of it.
+        let g = setup(1, 2, Build::Community12, None);
+        assert_eq!(sides(&g), player);
+    }
+
+    /// The beta's function 29 (0x48b62d1): opcode 29 marks the player (x == 0) or an army
+    /// (x == 1..=255) "serving without pay" at g > 0, clears the mark at g == 0. Community
+    /// 1.2 does none of it.
+    #[test]
+    fn beta_function_29_marks_serving_without_pay() {
+        use crate::rules::events::EventWorld as _;
+        let mut s = world(vec![op(29, 0, 1, 0), op(29, 2, 1, 0)]);
+        s.armies = vec![army(2, 12, 10, -2, &[troop(4, 0, 1)])];
+        let mut g = start_on(Build::CommunityBeta121, &s);
+        read(&mut g);
+        assert!(g.free_pay, "the player's mark is set");
+        assert!(g.world.armies[0].free_pay, "the army's mark is set");
+        // g == 0 clears: the marks go off one by one.
+        g.set_free_pay(0, false);
+        assert!(!g.free_pay);
+        g.set_free_pay(2, false);
+        assert!(!g.world.armies[0].free_pay);
+        // An army that is not there (99) and x below 1 (−1): nothing changes.
+        g.set_free_pay(0, true);
+        g.set_free_pay(2, true);
+        g.set_free_pay(99, true);
+        g.set_free_pay(-1, true);
+        assert!(g.free_pay && g.world.armies[0].free_pay);
+        // On 1.2 the opcode does none of it.
+        let mut g = start_on(Build::Community12, &s);
+        read(&mut g);
+        assert!(!g.free_pay);
+        assert!(g.world.armies.iter().all(|a| !a.free_pay));
+    }
+
+    /// The beta's function 31 (0x48b5bf1, 0x48b2b4b): opcode 31 saves the reward rules —
+    /// g 1..=4 replaces the rule of the same target and kind (a new one joins the list),
+    /// g == 0 with m == −1 removes the rules of x (all of them when x == 0); any other g
+    /// does nothing. [`Game::reward_rule`] reads them: the target's own rule when it has one
+    /// (a value below 0 reads as none, the general is not asked), else the general's.
+    /// Community 1.2 does none of it.
+    #[test]
+    fn beta_function_31_saves_the_reward_rules() {
+        let rules = |events: Vec<DtEvent>| {
+            let s = world(events);
+            fire(Build::CommunityBeta121, &s, |_| {})
+        };
+        // The same target and kind: the rule is replaced, not joined.
+        assert_eq!(rules(vec![op(31, 2, 1, 30), op(31, 2, 1, 70)]).reward_rules, vec![(2, 1, 70)]);
+        // Other targets and kinds join the list: an army, a building (a negative target),
+        // the general.
+        assert_eq!(rules(vec![op(31, 2, 1, 30), op(31, -1, 3, 50), op(31, 0, 2, 20)]).reward_rules, vec![(2, 1, 30), (-1, 3, 50), (0, 2, 20)]);
+        // g == 0 with another m, and any other g: nothing.
+        assert_eq!(rules(vec![op(31, 2, 1, 30), op(31, 2, 5, 30), op(31, 2, 0, 5)]).reward_rules, vec![(2, 1, 30)]);
+        // g == 0 with m == −1 removes the rules of x...
+        assert_eq!(rules(vec![op(31, 2, 1, 30), op(31, -1, 3, 50), op(31, 2, 0, -1)]).reward_rules, vec![(-1, 3, 50)]);
+        // ...and all of them when x == 0.
+        assert!(rules(vec![op(31, 2, 1, 30), op(31, 0, 0, -1)]).reward_rules.is_empty());
+        // On 1.2 the opcode does none of it.
+        let s = world(vec![op(31, 2, 1, 30), op(31, 0, 0, -1)]);
+        assert!(fire(Build::Community12, &s, |_| {}).reward_rules.is_empty());
+        // The lookup: the target's own rule when it has one, else the general's; a value
+        // below 0 reads as none and the general is not asked then.
+        let g = fire(Build::CommunityBeta121, &world(vec![]), |g| {
+            g.reward_rules = vec![(2, 1, 30), (0, 1, 10), (3, 2, -5), (0, 2, 40), (5, 4, 60)];
+        });
+        assert_eq!(g.reward_rule(2, 1), Some(30), "the target's own");
+        assert_eq!(g.reward_rule(5, 1), Some(10), "the general when the target has none");
+        assert_eq!(g.reward_rule(0, 1), Some(10), "the general itself");
+        assert_eq!(g.reward_rule(3, 2), None, "the own value below 0 reads as none");
+        assert_eq!(g.reward_rule(0, 2), Some(40));
+        assert_eq!(g.reward_rule(2, 3), None);
+        assert_eq!(g.reward_rule(0, 3), None);
+        // Kind 4 (0x48b46e6) reads like the others: the target's own rule, and none when it
+        // has none and no general stands behind it.
+        assert_eq!(g.reward_rule(5, 4), Some(60));
+        assert_eq!(g.reward_rule(6, 4), None);
     }
 }
 

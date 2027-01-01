@@ -689,9 +689,10 @@ impl Game {
     }
 
     /// Nobody of the hero's army lives: the game is lost (a world spell can do that; the
-    /// original then plays its defeat).
+    /// original then plays its defeat). The beta's function 22 (0x47a261c) can switch the
+    /// defeat off, then a lost battle only takes the way back to the map.
     pub fn army_fallen(&self) -> bool {
-        !self.squad.iter().any(Unit::alive)
+        !self.defeat_off && !self.squad.iter().any(Unit::alive)
     }
 }
 

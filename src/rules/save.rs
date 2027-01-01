@@ -57,8 +57,9 @@ use super::world::World;
 /// experimental rules, also carried between campaign maps; older saves use classic rules.
 /// 11: duplicate-item restriction, potion limit/counters and each unit's noncombatant mark.
 /// 12: six item cells per unit (the multiple rings or amulets rule); older saves hold four,
-/// read with two empty cells.
-pub const FORMAT_VERSION: u32 = 12;
+/// read with two empty cells. 13: the state of the beta's map functions; older saves load
+/// with defeat on, no free pay and no reward rules.
+pub const FORMAT_VERSION: u32 = 13;
 /// The oldest format still read.
 pub const OLDEST_VERSION: u32 = 1;
 pub const EXTENSION: &str = "rzsave";
@@ -1635,6 +1636,51 @@ pub(crate) mod tests {
         assert_eq!(loaded.experimental, super::super::content::ExperimentalRules::before_the_rules_were_saved());
         assert!(loaded.experimental.bless_once && loaded.experimental.rear_service_flat && !loaded.experimental.fast_ai);
         assert!(loaded.squad.iter().all(|u| !u.battle_disabled && u.potions_drunk == 0));
+    }
+
+    /// A save from before format 13 (no beta map-function state) loads with the defeat on, no
+    /// free pay and no reward rules.
+    #[test]
+    fn a_save_without_the_beta_fields_loads_with_the_defaults() {
+        let g = Game::new(demo(), HeroClass::Knight);
+        let mut old = serde_json::to_value(&g).unwrap();
+        let root = old.as_object_mut().unwrap();
+        root.remove("defeat_off");
+        root.remove("free_pay");
+        root.remove("reward_rules");
+        for key in ["armies", "inactive"] {
+            for a in old["world"][key].as_array_mut().into_iter().flatten() {
+                a.as_object_mut().map(|o| o.remove("free_pay"));
+            }
+        }
+        for r in old["world"]["respawns"].as_array_mut().into_iter().flatten() {
+            r["army"].as_object_mut().map(|o| o.remove("free_pay"));
+        }
+        let loaded: Game = serde_json::from_value(old).unwrap();
+        assert!(!loaded.defeat_off, "the defeat is on");
+        assert!(!loaded.free_pay);
+        assert!(loaded.reward_rules.is_empty());
+        assert!(loaded.world.armies.iter().all(|a| !a.free_pay));
+    }
+
+    /// The beta's map-function state — the defeat switch, the free-pay marks and the reward
+    /// rules — survives a save and its load (format 13).
+    #[test]
+    fn the_beta_map_functions_survive_a_save() {
+        let c = demo();
+        let mut g = Game::new(c.clone(), HeroClass::Knight);
+        assert!(!g.world.armies.is_empty(), "the demo's gangs carry the armies' mark");
+        g.defeat_off = true;
+        g.free_pay = true;
+        g.reward_rules = vec![(2, 1, 30), (-1, 3, 50), (0, 2, 20)];
+        for a in g.world.armies.iter_mut() {
+            a.free_pay = true;
+        }
+        let loaded = roundtrip(&g, c, None);
+        assert!(loaded.defeat_off);
+        assert!(loaded.free_pay);
+        assert_eq!(loaded.reward_rules, vec![(2, 1, 30), (-1, 3, 50), (0, 2, 20)]);
+        assert!(loaded.world.armies.iter().all(|a| a.free_pay));
     }
 
     /// The run's mark is saved with the run (1532): a save and its load keep it, and a load keeps

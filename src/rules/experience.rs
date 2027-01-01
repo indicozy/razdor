@@ -352,7 +352,18 @@ pub fn share(pool: i64, start_count: usize, row: Row, useful: i32, taken: i32, l
 /// rounded product before making it positive and capping it, so a huge product wrapped
 /// (the low word of `i32::MIN` stayed negative and gained nothing); here the cap comes first.
 pub fn player_gain(share: i32, hero_modificator: i32, difficulty: i32, correction: i32) -> i32 {
+    player_gain_scale(share, hero_modificator, difficulty, correction, None)
+}
+
+/// The same with the beta's function 31, kind 1 (0x48b4637): `scale` is the reward rule's
+/// value, multiplied into the float product as a percent before the rounding, the sign and
+/// the cap; `None` leaves the number as today.
+pub fn player_gain_scale(share: i32, hero_modificator: i32, difficulty: i32, correction: i32, scale: Option<i32>) -> i32 {
     let x = share as f64 * hero_modificator as f64 * difficulty as f64 * correction as f64 / 1_000_000.0;
+    let x = match scale {
+        Some(s) => x * s as f64 / 100.0,
+        None => x,
+    };
     round_half_even(x).unsigned_abs().min(MAX_BATTLE_XP as u64) as i32
 }
 
@@ -605,5 +616,18 @@ mod tests {
         assert_eq!(player_gain(1_073_741_827, 4, 1_000, 1_000), MAX_BATTLE_XP);
         assert_eq!(ai_gain(40, 100), 40);
         assert_eq!(ai_gain(45, 50), 22);
+    }
+
+    #[test]
+    fn the_reward_scale_moves_the_xp_inside_the_product() {
+        // The beta's function 31, kind 1 (0x48b4637): the rule's value multiplies into the
+        // float product as a percent, before the rounding, the sign and the cap.
+        assert_eq!(player_gain_scale(40, 50, 120, 100, None), 24, "None leaves the number as today");
+        assert_eq!(player_gain_scale(40, 50, 120, 100, Some(50)), 12, "half of it");
+        assert_eq!(player_gain_scale(40, 50, 120, 100, Some(200)), 48, "twice of it");
+        assert_eq!(player_gain_scale(40, 50, 120, 100, Some(-50)), 12, "a negative scale, made positive");
+        assert_eq!(player_gain(5000, 100, 100, 100), 5000, "below the cap as today");
+        assert_eq!(player_gain_scale(5000, 100, 100, 100, Some(200)), MAX_BATTLE_XP, "the cap stands after the scale");
+        assert_eq!(player_gain_scale(1_000_000, 100, 100, 100, Some(100)), MAX_BATTLE_XP);
     }
 }

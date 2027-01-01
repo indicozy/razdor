@@ -688,6 +688,11 @@ pub struct Battle {
     start: [SideStart; 2],
     /// The beaten army's experience correction for the player's XP (100 for a garrison).
     xp_correction: i32,
+    /// The beta's function 31, kind 1 (0x48b4637): the reward rule's value scales the
+    /// player's battle XP inside the float product (`None`: no rule, as today).
+    reward_scale: Option<i32>,
+    /// The beta's function 31, kind 2: the reward rule's value caps every unit's XP.
+    reward_cap: Option<i32>,
     /// A battle on screen (4ed424): only there do melee, shots and hostile spells record a
     /// Splash, and only its actions refresh Flock's side blocks. False for AI-vs-AI battles
     /// and the pre-simulation.
@@ -871,6 +876,8 @@ impl Battle {
             current: None,
             start: [SideStart::default(); 2],
             xp_correction: 100,
+            reward_scale: None,
+            reward_cap: None,
             interactive: true,
             screen_object: true,
             splash: Splash::default(),
@@ -925,6 +932,14 @@ impl Battle {
     /// player's XP (experience.md §3). A garrison's is 100.
     pub fn set_xp_correction(&mut self, percent: i32) {
         self.xp_correction = percent;
+    }
+
+    /// The beta's function 31 (0x48b4637): kind 1's value scales the player's XP inside the
+    /// float product, kind 2's caps every unit's XP after it; `None` leaves the number as
+    /// today.
+    pub fn set_reward_rules(&mut self, scale: Option<i32>, cap: Option<i32>) {
+        self.reward_scale = scale;
+        self.reward_cap = cap;
     }
 
     /// A battle between AI armies, played off screen in a battle object of its own: no
@@ -3811,7 +3826,13 @@ impl Battle {
         let o = self.opt();
         self.xp_awards(Team::Player)
             .into_iter()
-            .map(|a| XpAward { xp: experience::player_gain(a.xp, o.hero_experience_modificator, o.difficulty_factor, self.xp_correction), ..a })
+            .map(|a| {
+                // The beta's function 31: kind 1 scales the XP inside the float product
+                // (0x48b4637), kind 2 caps every unit's XP after it.
+                let xp = experience::player_gain_scale(a.xp, o.hero_experience_modificator, o.difficulty_factor, self.xp_correction, self.reward_scale);
+                let xp = self.reward_cap.map_or(xp, |cap| xp.min(cap));
+                XpAward { xp, ..a }
+            })
             .collect()
     }
 

@@ -411,6 +411,21 @@ pub struct Game {
     /// (saves before this field). Opcode 7 never writes it.
     #[serde(default)]
     pub(crate) hero_figure: Option<u8>,
+    /// Beta function 22 (0x47a261c): opcode 22 with m == 0 switches the defeat off (the army
+    /// falling never ends the game, the lost battle only takes the way back to the map);
+    /// any other m switches it on again. `false` on every new map: the defeat on.
+    #[serde(default)]
+    pub defeat_off: bool,
+    /// Beta function 29 (0x48b62d1, 0x48b20b8): opcode 29 with g > 0 on the player (x == 0)
+    /// or an army marks it as serving without pay: at the noon pay the gold stops at 0 and
+    /// everybody counts as paid.
+    #[serde(default)]
+    pub(crate) free_pay: bool,
+    /// Beta function 31 (0x48b5bf1, 0x48b2b4b): opcode 31 saves the reward rules as a list of
+    /// (target x, kind g, value m): g == 1..=4 replaces the rule of the same x and g,
+    /// g == 0 with m == -1 removes all rules (x == 0) or the rules of that x.
+    #[serde(default)]
+    pub(crate) reward_rules: Vec<(i16, i16, i16)>,
     /// The minutes of the hero's next orthogonal step as the original works them out when he
     /// comes onto his cell (0x497c68: the cell's cost × his speed, ×1.5 at the step if it is
     /// diagonal), on the map his at-sea flag chose *before* that arrival updated it: coming
@@ -878,6 +893,9 @@ impl Game {
             noon_due: None,
             speed_set: None,
             hero_figure: None,
+            defeat_off: false,
+            free_pay: false,
+            reward_rules: Vec::new(),
             step_base: None,
             step_from: None,
             step_flag: false,
@@ -2915,6 +2933,25 @@ impl Game {
         here.map(|l| &self.world.locations[l]).filter(|l| l.owned() || l.attitude > 0).map_or(0, |l| l.garrison_defence)
     }
 
+    /// The beta's function 31 (0x48b5bf1): the reward rule of `target` and `kind` — the
+    /// target's own rule when it has one (a value below 0 reads as none, the general is not
+    /// asked), else the general's (target 0, a value below 0 reads as none), else none.
+    pub fn reward_rule(&self, target: i16, kind: i16) -> Option<i32> {
+        let find = |t: i16| {
+            self.reward_rules
+                .iter()
+                .find(|(tx, tk, _)| *tx == t && *tk == kind)
+                .map(|(_, _, m)| *m as i32)
+        };
+        if let Some(m) = find(target) {
+            return (m >= 0).then_some(m);
+        }
+        if target != 0 {
+            return find(0).and_then(|m| (m >= 0).then_some(m));
+        }
+        None
+    }
+
     /// Battle against the pending foe. Unpaid units refuse to fight. Walking into a garrison
     /// makes the player the attacker (the building's extra defence helps the garrison); an
     /// army that catches the player attacks.
@@ -3003,6 +3040,15 @@ impl Game {
         let fighting: Vec<usize> = player.iter().map(|p| p.0).collect();
         b.set_bench((0..self.squad.len()).filter(|i| !fighting.contains(i)).map(|i| self.squad[i].slot).collect());
         b.set_xp_correction(correction);
+        // The beta's function 31 (0x48b5bf1): the reward rules of the beaten army or
+        // garrison scale (kind 1, 0x48b4637) and cap (kind 2) the player's battle XP; the
+        // general's rule stands in when the foe names none.
+        let reward_target = match self.foe {
+            Some(Foe::Army(i)) => self.world.armies[i].id as i16,
+            Some(Foe::Garrison(l)) => -(self.world.locations[l].id as i16),
+            None => 0,
+        };
+        b.set_reward_rules(self.reward_rule(reward_target, 1), self.reward_rule(reward_target, 2));
         b.set_improved_ai(self.improved_ai);
         b.set_max_ai(self.max_ai);
         b.set_max_guard(self.max_guard);
@@ -3339,6 +3385,13 @@ impl Game {
         self.auto_promote_squad();
         let mut dropped_left = 0;
         let foe = self.foe.take();
+        // The beta's function 31 (0x48b47e8): kind 3 caps the gold the won battle pays —
+        // the beaten army's or garrison's gold, its treasury's and its units' money together.
+        let gold_cap = match foe {
+            Some(Foe::Garrison(l)) => self.reward_rule(-(self.world.locations[l].id as i16), 3),
+            Some(Foe::Army(i)) => self.reward_rule(self.world.armies[i].id as i16, 3),
+            None => None,
+        };
         // The opponent's record is recounted too (0x4d21fd), a garrison's as well.
         if let Some(Foe::Garrison(l)) = foe {
             self.world.locations[l].strengths_bare = false;
@@ -3364,8 +3417,9 @@ impl Game {
                 let worn: Vec<ItemId> = loc.garrison.iter_mut().flat_map(|t| t.worn.iter_mut().filter_map(Option::take)).collect();
                 loc.garrison.clear();
                 // The garrison's gold (ruins: their treasure), the building's stock and one
-                // day's income; no division.
+                // day's income; no division. The beta's kind 3 caps it (0x48b47e8).
                 let reward = std::mem::take(&mut loc.treasure_gold) + std::mem::take(&mut loc.tribute_gold) + loc.gold_income.max(0);
+                let reward = gold_cap.map_or(reward, |cap| reward.min(cap));
                 let treasure = std::mem::take(&mut loc.treasure);
                 let rolls = std::mem::take(&mut loc.loot_rolls);
                 // Whatever it is (castle, fort, ruins…), a place whose garrison is beaten is
@@ -3384,7 +3438,10 @@ impl Game {
             }
             (Outcome::Victory, Some(Foe::Army(i))) => {
                 let (gold, wages) = self.player_victory_gold(&self.world.armies[i]);
+                // The beta's kind 3 caps the reward (0x48b47e8); the army still loses its
+                // full gold.
                 let reward = gold + wages;
+                let reward = gold_cap.map_or(reward, |cap| reward.min(cap));
                 // An army whose home castle or fort stands empty loses it to the player.
                 let home = self.world.armies[i].home.filter(|&h| {
                     let l = &self.world.locations[h];

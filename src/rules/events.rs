@@ -508,6 +508,22 @@ pub trait EventWorld {
     /// The beta's opcode 23 (beta fix97: 0x47a2633): the unit(s)' hit points move by the
     /// mana percent of their maximum, `unit` the slot (None: every unit).
     fn change_unit_hp(&mut self, _holder: Holder, _unit: Option<u8>, _mana: i64) {}
+    /// The beta's opcode 22 (0x47a261c): m == 0 switches the defeat off, any other m on
+    /// again; while it is off a lost battle only takes the way back to the map.
+    fn set_defeat_off(&mut self, _on: bool) {}
+    /// The beta's opcode 28 (0x48b5b3d): the building |x| changes its owner — x == 0 or no
+    /// such building: nothing; g == −1 the faction neutral, g == 0 the player, g == 1..=255
+    /// that army's owner with its faction (an AI army without a home takes it as its home).
+    fn set_building_owner(&mut self, _x: i16, _g: i16) {}
+    /// The beta's opcode 29 (0x48b62d1): x == 0 the player, x == 1..=255 an army; g > 0
+    /// sets the mark "serves without pay", g == 0 clears it.
+    fn set_free_pay(&mut self, _x: i16, _on: bool) {}
+    /// The beta's opcode 31 (0x48b5bf1): the reward rule (target x, kind g, value m),
+    /// g == 1..=4, replaces the rule of the same x and g.
+    fn set_reward_rule(&mut self, _x: i16, _g: i16, _m: i16) {}
+    /// The beta's opcode 31 (0x48b2b4b): g == 0 with m == −1 removes the rules — x == 0
+    /// removes all of them, else the rules of that x.
+    fn clear_reward_rules(&mut self, _x: i16) {}
     /// The map's size in cells, for the clamping of opcode 20 (0xc28807); None: unknown.
     fn map_size(&self) -> Option<(i32, i32)> {
         None
@@ -1839,8 +1855,8 @@ impl EventEngine {
         }
         let r = &e.results;
         let (x, g, m) = (r.experience, r.gold, r.mana);
-        // The beta's functions run to 33; 23 is the beta's HP function, 24–33 do nothing
-        // for now and fall to the match.
+        // The beta's functions run to 33; 23 is the beta's HP function, 24–33 fall to the
+        // match (the beta's 28, 29 and 31 act there, the rest do nothing).
         if !((6..=22).contains(&op) || w.build().has_beta_features() && (23..=33).contains(&op)) {
             // The pokes (c2669e, c26826): opcodes 1, 2 and the negative ones poke with the
             // first setting, every other opcode with the second when its action is 1, 2 or
@@ -2021,10 +2037,41 @@ impl EventEngine {
                     }
                 }
             }
+            // The beta's defeat switch (0x47a261c): m == 0 switches the defeat off, any
+            // other m on again.
+            22 => {
+                if beta {
+                    w.set_defeat_off(m == 0);
+                }
+            }
+            // The beta's building owner (0x48b5b3d): the building |x| changes its owner.
+            28 => {
+                if beta {
+                    w.set_building_owner(x, g);
+                }
+            }
+            // The beta's "serves without pay" mark (0x48b62d1): x the player (0) or an army,
+            // g > 0 sets the mark, g == 0 clears it.
+            29 => {
+                if beta {
+                    w.set_free_pay(x, g > 0);
+                }
+            }
+            // The beta's reward rules (0x48b5bf1, 0x48b2b4b): g 1..=4 replaces the rule of
+            // the same x and g, g == 0 with m == −1 removes the rules of x (all when x == 0);
+            // anything else does nothing.
+            31 => {
+                if beta {
+                    match g {
+                        1..=4 => w.set_reward_rule(x, g, m),
+                        0 if m == -1 => w.clear_reward_rules(x),
+                        _ => {}
+                    }
+                }
+            }
             // The beta's own functions: later.
-            24..=33 => {}
-            // 14 is a condition, 18 draws its digit at the finish, 21 is a condition, 22
-            // does nothing.
+            24..=27 | 30 | 32 | 33 => {}
+            // 14 is a condition, 18 draws its digit at the finish, 21 is a condition.
             _ => {}
         }
     }
@@ -2165,9 +2212,13 @@ impl EventEngine {
         if c.meet_army != 0 && meeting != Some(c.meet_army) {
             return before("meet army");
         }
-        // Byte 145 is a condition: the hero's HP is exactly 1.
-        if r.hero_one_hp != 0 && w.hero_hp() != 1 {
-            return after("hero at 1 HP");
+        // Byte 145 is a condition: the hero's HP is exactly 1; on the beta it also holds
+        // at 0 HP (0x47a261c).
+        if r.hero_one_hp != 0 {
+            let hp = w.hero_hp();
+            if hp != 1 && !(w.build().has_beta_features() && hp == 0) {
+                return after("hero at 1 HP");
+            }
         }
         if c.army_at_home != 0 && !w.army_at_home(c.army_at_home) {
             return after("army at home");
@@ -2403,6 +2454,11 @@ pub(crate) mod mock {
         UnitSpells(Holder, Option<u8>, i64, Vec<u8>),
         MoveArmy(ArmyId, i32, i32),
         ChangeHp(Holder, Option<u8>, i64),
+        DefeatOff(bool),
+        BuildingOwner(i16, i16),
+        FreePay(i16, bool),
+        RewardRule(i16, i16, i16),
+        ClearRewardRules(i16),
     }
 
     #[derive(Clone, Debug, Default)]
@@ -2689,6 +2745,21 @@ pub(crate) mod mock {
         }
         fn change_unit_hp(&mut self, holder: Holder, unit: Option<u8>, mana: i64) {
             self.log.push(Fx::ChangeHp(holder, unit, mana));
+        }
+        fn set_defeat_off(&mut self, on: bool) {
+            self.log.push(Fx::DefeatOff(on));
+        }
+        fn set_building_owner(&mut self, x: i16, g: i16) {
+            self.log.push(Fx::BuildingOwner(x, g));
+        }
+        fn set_free_pay(&mut self, x: i16, on: bool) {
+            self.log.push(Fx::FreePay(x, on));
+        }
+        fn set_reward_rule(&mut self, x: i16, g: i16, m: i16) {
+            self.log.push(Fx::RewardRule(x, g, m));
+        }
+        fn clear_reward_rules(&mut self, x: i16) {
+            self.log.push(Fx::ClearRewardRules(x));
         }
         fn map_size(&self) -> Option<(i32, i32)> {
             self.map_size
@@ -4595,6 +4666,101 @@ mod tests {
         assert!(run(Build::CommunityBeta121, 300, 20).is_empty());
         // On 1.2 opcode 23 pokes, it changes no hit points.
         assert!(run(Build::Community12, -1, 20).is_empty());
+    }
+
+    /// The beta's function 22 (0x47a261c): opcode 22 switches the defeat off at m == 0 and on
+    /// at any other m. Community 1.2 does none of it.
+    #[test]
+    fn beta_opcode_22_switches_the_defeat() {
+        let run = |build: Build, m: i16| {
+            let mut g = engine(vec![op(22, 0, 0, m)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        assert_eq!(run(Build::CommunityBeta121, 0), vec![Fx::DefeatOff(true)]);
+        assert_eq!(run(Build::CommunityBeta121, 1), vec![Fx::DefeatOff(false)]);
+        assert_eq!(run(Build::CommunityBeta121, -1), vec![Fx::DefeatOff(false)]);
+        assert!(run(Build::Community12, 0).is_empty());
+        assert!(run(Build::Community12, 5).is_empty());
+    }
+
+    /// The beta's function 28 (0x48b5b3d): opcode 28 passes the building (x) and the new
+    /// owner (g) as they are. Community 1.2 does none of it.
+    #[test]
+    fn beta_opcode_28_passes_the_building_and_its_owner() {
+        let run = |build: Build, x: i16, g: i16| {
+            let mut g = engine(vec![op(28, x, g, 0)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        assert_eq!(run(Build::CommunityBeta121, -7, -1), vec![Fx::BuildingOwner(-7, -1)]);
+        assert_eq!(run(Build::CommunityBeta121, 7, 0), vec![Fx::BuildingOwner(7, 0)]);
+        assert_eq!(run(Build::CommunityBeta121, -7, 3), vec![Fx::BuildingOwner(-7, 3)]);
+        assert!(run(Build::Community12, -7, 3).is_empty());
+    }
+
+    /// The beta's function 29 (0x48b62d1): opcode 29 passes the target (x) as it is; g > 0
+    /// sets the "serves without pay" mark, any other g clears it. Community 1.2 does none of
+    /// it.
+    #[test]
+    fn beta_opcode_29_marks_serving_without_pay() {
+        let run = |build: Build, x: i16, g: i16| {
+            let mut g = engine(vec![op(29, x, g, 0)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        assert_eq!(run(Build::CommunityBeta121, 0, 1), vec![Fx::FreePay(0, true)]);
+        assert_eq!(run(Build::CommunityBeta121, 4, 7), vec![Fx::FreePay(4, true)]);
+        assert_eq!(run(Build::CommunityBeta121, 0, 0), vec![Fx::FreePay(0, false)]);
+        assert_eq!(run(Build::CommunityBeta121, 4, -1), vec![Fx::FreePay(4, false)]);
+        assert!(run(Build::Community12, 0, 1).is_empty());
+    }
+
+    /// The beta's function 31 (0x48b5bf1, 0x48b2b4b): opcode 31 passes the rules as they are —
+    /// g 1..=4 sets the rule (x, g, m), g == 0 with m == −1 clears the rules of x (all when
+    /// x == 0). Any other g does nothing. Community 1.2 does none of it.
+    #[test]
+    fn beta_opcode_31_passes_the_reward_rules() {
+        let run = |build: Build, x: i16, g: i16, m: i16| {
+            let mut g = engine(vec![op(31, x, g, m)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        for kind in 1..=4 {
+            assert_eq!(run(Build::CommunityBeta121, -3, kind, 50), vec![Fx::RewardRule(-3, kind, 50)]);
+        }
+        assert_eq!(run(Build::CommunityBeta121, 0, 0, -1), vec![Fx::ClearRewardRules(0)]);
+        assert_eq!(run(Build::CommunityBeta121, -3, 0, -1), vec![Fx::ClearRewardRules(-3)]);
+        // g == 0 with another m, and any other g: nothing.
+        assert!(run(Build::CommunityBeta121, 0, 0, 5).is_empty());
+        assert!(run(Build::CommunityBeta121, -3, 5, 50).is_empty());
+        assert!(run(Build::CommunityBeta121, -3, 0, 50).is_empty());
+        assert!(run(Build::Community12, -3, 2, 50).is_empty());
+        assert!(run(Build::Community12, 0, 0, -1).is_empty());
+    }
+
+    /// The beta's function 22 (0x47a261c): byte 145's condition also holds at 0 HP on the
+    /// beta; on 1.2 only 1 HP holds.
+    #[test]
+    fn hero_one_hp_holds_at_zero_on_the_beta() {
+        let run = |build: Build, hp: i64| {
+            let mut e = global();
+            e.results.hero_one_hp = 1;
+            let mut g = engine(vec![e]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            w.hp = hp;
+            !tick_at(&mut g, &mut w, 0).is_empty()
+        };
+        assert!(run(Build::CommunityBeta121, 1));
+        assert!(run(Build::CommunityBeta121, 0), "0 HP holds on the beta too");
+        assert!(!run(Build::CommunityBeta121, 2));
+        assert!(run(Build::Community12, 1));
+        assert!(!run(Build::Community12, 0), "0 HP does not hold on 1.2");
+        assert!(!run(Build::Community12, 2));
     }
 
     /// Opcode 13's negative XP passes through the engine on both builds (the beta clamps it to

@@ -1133,6 +1133,40 @@ fn short_gold_at_noon_leaves_the_cheapest_unpaid_and_old_unpaid_ones_desert() {
 }
 
 #[test]
+fn the_marked_army_is_paid_at_a_short_noon_beside_the_unmarked_one() {
+    // The beta's function 29 (0x48b62d1, 0x48b20b8): a marked army serves without pay — at
+    // a noon its gold would fall below 0 it becomes 0, everybody counts as paid, nobody
+    // leaves and the mana-short flag clears. The unmarked one beside it leaves the cheapest
+    // unpaid, as ever.
+    let mut s = map();
+    let mut a = army(1, (30, 10), 4, ENEMY, 0, &[troop(4, 0, 1), troop(6, 0, 1)]);
+    a.leader_unit = 6;
+    let mut b = army(2, (32, 12), 4, ENEMY, 0, &[troop(4, 0, 1), troop(6, 0, 1)]);
+    b.leader_unit = 6;
+    s.armies = vec![a, b];
+    let mut g = start(&s);
+    let now = g.clock.total_minutes();
+    for i in 0..2 {
+        g.world.armies[i].gold = 10;
+    }
+    // The marked one (army 1) serves without pay.
+    g.world.armies[0].free_pay = true;
+    // Wages 6 (unit 4) and 100 (unit 6), the leader none: 10 − 106 falls below 0 for both.
+    g.ai_noon(0, now);
+    g.ai_noon(1, now);
+    let marked = &g.world.armies[0];
+    assert_eq!(marked.gold, 0, "the gold stops at 0");
+    assert_eq!(marked.troops.iter().map(|t| t.unpaid).collect::<Vec<_>>(), [false, false, false], "everybody counts as paid");
+    assert_eq!(marked.troops.len(), 3, "nobody leaves");
+    assert!(!g.mana_short, "the mana-short flag clears");
+    // The unmarked one beside it leaves the cheapest unpaid, as ever.
+    let unmarked = &g.world.armies[1];
+    assert_eq!(unmarked.gold, 0);
+    assert_eq!(unmarked.troops.iter().map(|t| t.unpaid).collect::<Vec<_>>(), [false, true, true]);
+    assert_eq!(unmarked.troops.len(), 3, "at this noon nobody is old enough to leave");
+}
+
+#[test]
 fn an_armys_rear_service_is_its_own() {
     // Unit 8 a quartermaster (Rear Service). The original's bug cut an AI army's wages by
     // the *player's* Rear Service and stored income; Razdor reads the army's own.
@@ -1209,7 +1243,7 @@ fn ai_units_take_the_upgrade_tree_with_the_originals_rolls() {
     // Below the level: no promotion, but the roll is drawn (a militia's single Rand(3)).
     let mut rng = Rng::new(7);
     let mut t = Troop::new(UnitId(4), 1, slot(0));
-    ai_gain_xp(&c, &mut rng, &mut t, 50, 100, &mut pool);
+    ai_gain_xp(&c, &mut rng, &mut t, 50, 100, None, &mut pool);
     assert_eq!((t.unit, t.level, t.xp), (UnitId(4), 1, 50));
     let mut once = Rng::new(7);
     once.random(3);
@@ -1219,7 +1253,7 @@ fn ai_units_take_the_upgrade_tree_with_the_originals_rolls() {
     for _ in 0..60 {
         let mut t = Troop::new(UnitId(9), 1, slot(0));
         t.worn[0] = Some(ItemId(7));
-        ai_gain_xp(&c, &mut rng, &mut t, 70, 100, &mut pool);
+        ai_gain_xp(&c, &mut rng, &mut t, 70, 100, None, &mut pool);
         assert_eq!((t.level, t.xp, t.worn[0]), (1, 0, None));
         *picks.entry(t.unit.0).or_insert(0) += 1;
     }
@@ -1230,11 +1264,11 @@ fn ai_units_take_the_upgrade_tree_with_the_originals_rolls() {
     let first = r.random(3);
     let mut rng = Rng::new(1);
     let mut m = Troop::new(UnitId(4), 1, slot(0));
-    ai_gain_xp(&c, &mut rng, &mut m, 60, 100, &mut pool);
+    ai_gain_xp(&c, &mut rng, &mut m, 60, 100, None, &mut pool);
     assert_eq!(m.unit, UnitId(if first == 0 { 5 } else { 6 }));
     let mut rng = Rng::new(1);
     let mut q = Troop::new(UnitId(8), 1, slot(0));
-    ai_gain_xp(&c, &mut rng, &mut q, 60, 100, &mut pool);
+    ai_gain_xp(&c, &mut rng, &mut q, 60, 100, None, &mut pool);
     assert_eq!(q.unit, UnitId(if first == 0 { 6 } else { 5 }));
 }
 
@@ -1253,7 +1287,7 @@ fn a_troops_level_and_promotion_rescale_its_wounds() {
     assert_eq!((t.level, t.hurt), (2, 22));
     // Promoted to a 50 HP shooter at 33 of 55: 50 × 33 / 55 = 30, 20 lacking.
     let (mut rng, mut pool) = (Rng::new(3), Vec::new());
-    ai_gain_xp(&c, &mut rng, &mut t, 0, 100, &mut pool);
+    ai_gain_xp(&c, &mut rng, &mut t, 0, 100, None, &mut pool);
     assert_eq!((t.unit, t.level, t.hurt), (UnitId(21), 1, 20));
 }
 

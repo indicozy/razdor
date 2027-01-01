@@ -3392,6 +3392,14 @@ impl Game {
         let a_left = bt.strength_now(Team::Player);
         let b_left = bt.strength_now(Team::Enemy);
         let stamp = now as u64;
+        // The beta's function 31, kind 4 (0x48b46e6): the reward rule of the gaining army
+        // or garrison scales its XP; the player's units left in a garrison gain by the
+        // garrison's rule, as the original's garrison record reaches them.
+        let rule_att = self.reward_rule(self.world.armies[att].id as i16, 4);
+        let rule_def = match def {
+            Defender::Army(j) => self.reward_rule(self.world.armies[j].id as i16, 4),
+            Defender::Garrison(l) => self.reward_rule(-(self.world.locations[l].id as i16), 4),
+        };
         // Write back: HP and deaths.
         {
             let a = &mut self.world.armies[att];
@@ -3456,7 +3464,7 @@ impl Game {
             for (n, &k) in fought_a.iter().enumerate().filter(|&(n, _)| bt.fighters[n].alive()) {
                 let xp = award(Team::Player, n);
                 let t = &mut self.world.armies[att].troops[k];
-                ai_gain_xp(&c, &mut self.rng, t, xp, pct, &mut pool);
+                ai_gain_xp(&c, &mut self.rng, t, xp, pct, rule_att, &mut pool);
             }
             let a = &mut self.world.armies[att];
             revive_leader(&c, &mut a.troops);
@@ -3514,7 +3522,7 @@ impl Game {
                 Defender::Army(j) => {
                     for (n, &k) in fought_b.iter().enumerate().filter(|&(n, _)| bt.fighters[na + n].alive()) {
                         let xp = award(Team::Enemy, na + n);
-                        ai_gain_xp(&c, &mut self.rng, &mut self.world.armies[j].troops[k], xp, pct, &mut pool);
+                        ai_gain_xp(&c, &mut self.rng, &mut self.world.armies[j].troops[k], xp, pct, rule_def, &mut pool);
                     }
                     let b = &mut self.world.armies[j];
                     revive_leader(&c, &mut b.troops);
@@ -3525,14 +3533,14 @@ impl Game {
                 Defender::Garrison(l) => {
                     for (n, &k) in fought_b.iter().enumerate().filter(|&(n, _)| bt.fighters[na + n].alive()) {
                         let xp = award(Team::Enemy, na + n);
-                        ai_gain_xp(&c, &mut self.rng, &mut self.world.locations[l].garrison[k], xp, pct, &mut pool);
+                        ai_gain_xp(&c, &mut self.rng, &mut self.world.locations[l].garrison[k], xp, pct, rule_def, &mut pool);
                     }
                     // The player's units left here are in the same garrison record in the
                     // original: its survivors gain, and roll for promotion, by the AI's rule.
                     let first = na + fought_b.len();
                     let loc = &mut self.world.locations[l];
                     for (m, &k) in fought_s.iter().enumerate().filter(|&(m, _)| bt.fighters.get(first + m).is_some_and(|f| f.alive())) {
-                        stationed_gain_xp(&c, &mut self.rng, &mut loc.stationed[k].unit, award(Team::Enemy, first + m), pct, &mut pool);
+                        stationed_gain_xp(&c, &mut self.rng, &mut loc.stationed[k].unit, award(Team::Enemy, first + m), pct, rule_def, &mut pool);
                     }
                     for t in loc.garrison.iter_mut().filter(|t| !t.alive()) {
                         pool.extend(t.worn.iter_mut().filter_map(Option::take));
@@ -3863,6 +3871,12 @@ impl Game {
         let mut flag = self.mana_short;
         let a = &mut self.world.armies[i];
         a.gold -= bill;
+        if a.free_pay {
+            // The beta's function 29 (0x48b20b8): with the mark a gold below 0 becomes 0, and
+            // the mana-short flag is cleared whatever the gold, so everybody is paid.
+            a.gold = a.gold.max(0);
+            flag = false;
+        }
         if a.gold >= 0 {
             for t in a.troops.iter_mut() {
                 t.last_paid = now;
@@ -3973,9 +3987,16 @@ fn follow_rebuild(c: &Content, t: &mut Troop, (hp, old_max): (i32, i32)) {
 const MAX_LEVELS_AT_ONCE: i32 = 200;
 
 /// An AI unit's gain (0x4a4a7c): `award × pct div 100` XP, then one try at the upgrade tree
-/// ([`ai_promote`]), the roll made even when nothing was gained.
-pub fn ai_gain_xp(c: &Content, rng: &mut Rng, t: &mut Troop, award: i32, pct: i32, pool: &mut Vec<ItemId>) {
-    troop_gain_xp(c, t, (pct as i64 * award as i64 / 100) as i32);
+/// ([`ai_promote`]), the roll made even when nothing was gained. The beta's function 31,
+/// kind 4 (0x48b46e6): with the reward rule of the gaining army or garrison, the gain is
+/// the rule's value × the gain / 100 truncated, at most 5256; without one it stays as today.
+pub fn ai_gain_xp(c: &Content, rng: &mut Rng, t: &mut Troop, award: i32, pct: i32, rule: Option<i32>, pool: &mut Vec<ItemId>) {
+    let mut gain = (pct as i64 * award as i64 / 100) as i32;
+    if let Some(m) = rule {
+        gain = (gain as i64 * m as i64 / 100) as i32;
+        gain = gain.min(super::experience::MAX_BATTLE_XP);
+    }
+    troop_gain_xp(c, t, gain);
     ai_promote(c, rng, t, pool);
 }
 
@@ -3989,7 +4010,7 @@ fn ai_hire_gain(c: &Content, rng: &mut Rng, t: &mut Troop, xp: i32, pool: &mut V
             t.xp = left;
             return;
         }
-        ai_gain_xp(c, rng, t, need, 100, pool);
+        ai_gain_xp(c, rng, t, need, 100, None, pool);
         left -= need;
         if left == 0 {
             return;
@@ -4056,9 +4077,14 @@ fn ai_pick(c: &Content, rng: &mut Rng, unit: UnitId, level: i32) -> Option<UnitI
 /// it holds out against an AI army (0x4a4c68 → 0x4a4a7c): the share × `AIExpiriencePercent`
 /// div 100, then the AI's roll in the upgrade tree, which may promote it, its worn items to
 /// the battle's pool. The original keeps the player's units in the garrison record, so the
-/// AI's rule reaches them too.
-fn stationed_gain_xp(c: &Content, rng: &mut Rng, u: &mut Unit, award: i32, pct: i32, pool: &mut Vec<ItemId>) {
-    u.gain_xp(c, (pct as i64 * award as i64 / 100) as i32);
+/// AI's rule reaches them too (beta function 31, kind 4, 0x48b46e6).
+fn stationed_gain_xp(c: &Content, rng: &mut Rng, u: &mut Unit, award: i32, pct: i32, rule: Option<i32>, pool: &mut Vec<ItemId>) {
+    let mut gain = (pct as i64 * award as i64 / 100) as i32;
+    if let Some(m) = rule {
+        gain = (gain as i64 * m as i64 / 100) as i32;
+        gain = gain.min(super::experience::MAX_BATTLE_XP);
+    }
+    u.gain_xp(c, gain);
     if let Some(target) = ai_pick(c, rng, u.def, u.level) {
         let before = u.max_hp(c);
         u.def = target;
