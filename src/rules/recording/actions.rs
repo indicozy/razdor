@@ -860,7 +860,7 @@ const NOT_PLAYER_GAME: &[&str] = &[
 /// setup's), the rest must be recorded.
 #[cfg(test)]
 const NOT_PLAYER_BATTLE: &[&str] = &[
-    "begin", "ai_step", "auto_play_to_end", "set_max_ai", "set_max_guard", "set_bench", "set_xp_correction",
+    "begin", "ai_step", "auto_play_to_end", "set_max_ai", "set_max_guard", "set_bench", "set_xp_correction", "set_reward_rules",
     "set_improved_ai", "set_building_defence", "set_bare_strengths", "auto_arrange", "set_simulation",
     // Lab only: the plain-roles flag of a side (setup, not a player's action).
     "use_plain_roles",
