@@ -11,8 +11,9 @@ use super::ai;
 use super::content::{Bonus, Content, HeroClass, ItemId, Nature, Source, WageKind};
 use super::game::{Currency, Event, Game, Price, Tribute};
 use super::magic;
+use super::tags;
 use super::units::{Stats, Unit};
-use super::world::{Army, Good, Location, LocationKind, Recruit, Shop};
+use super::world::{Army, Good, Location, LocationKind, Recruit, Shop, MARKET_PLACES};
 
 /// Delphi's `Round`: halves go to the even neighbour (2.5 → 2, 3.5 → 4).
 pub fn delphi_round(x: f64) -> i64 {
@@ -116,6 +117,22 @@ pub fn rear_service(bill: i32, factor: i32) -> i32 {
     bill * factor / 256
 }
 
+/// The Community Update beta 1.2.1's wage cut of a gold bill: a WarEconomy in the army
+/// halves it, `(bill × 50 + 50) div 100`, else a Rear Service takes 30% of it,
+/// `(bill × 70 + 50) div 100`; never both, and no ×78 income case on the beta. The same cut
+/// goes to an AI army's pay (`ai::AiMind::ai_pay_wages`); hiring takes ×67 on its own
+/// ([`Game::hire_price`]).
+pub(crate) fn beta_bill_cut(bill: i32, war: bool, add: bool) -> i32 {
+    if war {
+        // The products in i64.
+        (((bill as i64) * 50 + 50) / 100) as i32
+    } else if add {
+        (((bill as i64) * 70 + 50) / 100) as i32
+    } else {
+        bill
+    }
+}
+
 /// Daily heals: a Medic in any army at midnight, the Ranger hero at noon and again when the
 /// noon report is shown (percent of max HP).
 pub const MEDIC_PERCENT: i32 = 10;
@@ -152,6 +169,106 @@ fn market_candidates(c: &Content, pool: &[ItemId], kind: LocationKind, lo: i32, 
             type_ok && d.cost >= 0 && !death && !amulet_150 && lo <= d.cost && d.cost <= hi
         })
         .collect()
+}
+
+/// The tag kind bit of an item kind (the tags' kind words, e.g. кольца → [`tags::KIND_RING`]).
+fn kind_bits(k: super::content::ArtefactType) -> u16 {
+    use super::content::ArtefactType as T;
+    match k {
+        T::BlowWeapon => tags::KIND_BLOW,
+        T::ShotWeapon => tags::KIND_SHOT,
+        T::Armor => tags::KIND_ARMOR,
+        T::Helm => tags::KIND_HELM,
+        T::Shield => tags::KIND_SHIELD,
+        T::Staff => tags::KIND_STAFF,
+        T::Amulet => tags::KIND_AMULET,
+        T::Ring => tags::KIND_RING,
+        T::Potion => tags::KIND_POTION,
+        T::Item => tags::KIND_ITEM,
+    }
+}
+
+/// Whether the building's "forbid" list forbids `id`, by its number or its kind
+/// (Community Update beta 1.2.1, 0x48b480e).
+fn forbidden_good(t: &tags::Tags, c: &Content, id: ItemId) -> bool {
+    // An id the install does not have is no kind (it leaves the shelf after the restock).
+    let bits = c.try_item(id).map_or(0, |d| kind_bits(d.kind));
+    t.forbid.iter().any(|e| match e {
+        tags::Entry::Num(n) => *n as u32 == id.0,
+        tags::Entry::Kind(m) => bits & m != 0,
+    })
+}
+
+/// The Community Update beta 1.2.1's wide search (0x48b480e): rounds k = 1..=33 with the
+/// shift s = k & 15, until a round finds two or more candidates (else the last round's
+/// list): goods worth more than 0 of the building's kinds — towns no Death goods and the
+/// kinds up to the ring, churches no Death goods and only amulets and potions, markets the
+/// kinds up to the ring, the others no "other" kind — not forbidden while k <= 16, priced
+/// at or above (min >> s) and, unless k % 17 >= 15 leaves the check out, at or below the
+/// shop's own max. min and max are the shop's own (shop.price).
+fn wide_candidates(c: &Content, pool: &[ItemId], kind: LocationKind, price: (i32, i32), forbidden: &dyn Fn(ItemId) -> bool) -> Vec<ItemId> {
+    use super::content::{ArtefactType as T, MagicSchool};
+    let (mn, mx) = price;
+    let mut last = Vec::new();
+    for k in 1..=33 {
+        let s = (k & 15) as u32;
+        let list: Vec<ItemId> = pool
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let d = c.item(i);
+                let type_ok = match kind {
+                    LocationKind::Town => !matches!(d.kind, T::Potion | T::Item) && d.magic != Some(MagicSchool::Death),
+                    LocationKind::Church => matches!(d.kind, T::Amulet | T::Potion) && d.magic != Some(MagicSchool::Death),
+                    LocationKind::Market => !matches!(d.kind, T::Potion | T::Item),
+                    _ => d.kind != T::Item,
+                };
+                type_ok && d.cost > 0 && (k > 16 || !forbidden(i)) && d.cost >= mn >> s && (k % 17 >= 15 || d.cost >> s <= mx)
+            })
+            .collect();
+        if list.len() >= 2 {
+            return list;
+        }
+        last = list;
+    }
+    last
+}
+
+/// The Community Update beta 1.2.1's candidate list of a tag kind (0x48b3aed): rounds
+/// s = 0..=13, until a round finds two or more candidates (else the last round's list):
+/// valid goods of the kind worth more than 0, not forbidden, not one of the "only" numbers,
+/// no Death goods in a town or church, at or above (min >> s) and at or below the shop's
+/// max — its own, or 5000 when that is 0 or above it.
+fn tag_candidates(c: &Content, pool: &[ItemId], kind: LocationKind, price: (i32, i32), t: &tags::Tags, mask: u16) -> Vec<ItemId> {
+    use super::content::MagicSchool;
+    let (mn, mx_word) = price;
+    let mx = if mx_word == 0 || mx_word >= PRICE_CAP { PRICE_CAP } else { mx_word };
+    let only_nums: Vec<u32> = t
+        .only
+        .iter()
+        .flatten()
+        .filter_map(|e| match e {
+            tags::Entry::Num(n) => Some(*n as u32),
+            _ => None,
+        })
+        .collect();
+    let mut last = Vec::new();
+    for s in 0..=13u32 {
+        let list: Vec<ItemId> = pool
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let d = c.item(i);
+                let death = d.magic == Some(MagicSchool::Death) && matches!(kind, LocationKind::Town | LocationKind::Church);
+                kind_bits(d.kind) & mask != 0 && d.cost > 0 && !forbidden_good(t, c, i) && !only_nums.contains(&i.0) && !death && d.cost >= mn >> s && (d.cost >> s) <= mx
+            })
+            .collect();
+        if list.len() >= 2 {
+            return list;
+        }
+        last = list;
+    }
+    last
 }
 
 /// The price band of random good `i` of `r` (0x4be178): with `A = (MX − MN)/180 + 1` and
@@ -249,6 +366,19 @@ impl VillageOffer {
     pub fn result_window(self) -> bool {
         matches!(self, VillageOffer::Furs | VillageOffer::Witch | VillageOffer::Innkeeper)
     }
+
+    /// The Community Update beta 1.2.1's description tag bit of the offer's kind: the kind
+    /// words of a village description ask for the offers (закл → blessing, лечен/исцел →
+    /// priest, шкур → furs, маги/ман → witch, жалован → innkeeper; «бонус» asks for all).
+    pub fn tag_bit(self) -> u16 {
+        match self {
+            VillageOffer::Blessing => tags::KIND_BLESS,
+            VillageOffer::Priest => tags::KIND_PRIEST,
+            VillageOffer::Furs => tags::KIND_FURS,
+            VillageOffer::Witch => tags::KIND_WITCH,
+            VillageOffer::Innkeeper => tags::KIND_INN,
+        }
+    }
 }
 
 /// What accepting an offer gave.
@@ -332,7 +462,17 @@ impl Game {
     /// Service; the payment and every display read this one function, so they cannot drift.
     pub fn daily_wages(&self) -> i32 {
         let bill = self.bills().0;
-        if self.squad_has_any(&Bonus::AddPayment) { self.rear_cut(bill) } else { bill }
+        if self.content.options.build.has_beta_features() {
+            // Beta 1.2.1: a living WarEconomy halves the bill, else a living Rear Service
+            // takes 30% of it; never both, and no ×78 income case on the beta.
+            let war = self.squad_living_has(&Bonus::WarEconomy);
+            let add = self.squad_living_has(&Bonus::AddPayment);
+            beta_bill_cut(bill, war, add)
+        } else if self.squad_has_any(&Bonus::AddPayment) {
+            self.rear_cut(bill)
+        } else {
+            bill
+        }
     }
 
     /// Mana wages due at the next noon (elementals).
@@ -471,12 +611,45 @@ impl Game {
         self.squad.iter().any(|u| u.stats(&self.content).has(b))
     }
 
-    /// The `Merchant` discount applies: a unit of the army has the bonus ([`squad_has_any`],
-    /// the original's rule), or an item with the bonus lies in the hero's pack. The pack part
-    /// is Razdor's deviation, the owner's wish (2026-10-20); the original counts only the army.
+    /// Any *living* unit of the player's army has bonus `b`: the Community Update beta 1.2.1's
+    /// wage, hire and payment checks read the living units only.
+    pub(crate) fn squad_living_has(&self, b: &Bonus) -> bool {
+        self.squad.iter().filter(|u| u.alive()).any(|u| u.stats(&self.content).has(b))
+    }
+
+    /// The Community Update beta 1.2.1's `MasterMerchant`: the better Merchant (buy −45%,
+    /// sell +65%), counted where [`Game::has_merchant`] counts (the army's living units only
+    /// on the beta, 0x47a3d00, or the pack's item under `merchant_item`). It wins over the
+    /// `Merchant` in the prices.
+    pub(crate) fn has_master_merchant(&self) -> bool {
+        self.content.options.build.has_beta_features()
+            && (self.squad_living_has(&Bonus::MasterMerchant)
+                || (self.content.experimental.merchant_item
+                    && self.pack.iter().any(|i| self.content.try_item(i).is_some_and(|d| d.bonus == Some(Bonus::MasterMerchant)))))
+    }
+
+    /// The trade tags of building `l` (Community Update beta 1.2.1), parsed from its
+    /// description; empty tags on any other build.
+    pub(crate) fn location_tags(&self, l: usize) -> tags::Tags {
+        if self.content.options.build.has_beta_features() {
+            tags::parse(&self.world.locations[l].description).0
+        } else {
+            tags::Tags::default()
+        }
+    }
+
+    /// The `Merchant` discount applies: a unit of the army has the bonus, or an item with the
+    /// bonus lies in the hero's pack. The beta 1.2.1 counts the living units only (0x47a3d00);
+    /// the other builds keep the dead Merchant ([`squad_has_any`], the original's rule). The
+    /// pack part is Razdor's deviation, the owner's wish (2026-10-20); the original counts only
+    /// the army.
     pub(crate) fn has_merchant(&self) -> bool {
-        self.squad_has_any(&Bonus::Merchant)
-            || (self.content.experimental.merchant_item && self.pack.iter().any(|i| self.content.try_item(i).is_some_and(|d| d.bonus == Some(Bonus::Merchant))))
+        let army = if self.content.options.build.has_beta_features() {
+            self.squad_living_has(&Bonus::Merchant)
+        } else {
+            self.squad_has_any(&Bonus::Merchant)
+        };
+        army || (self.content.experimental.merchant_item && self.pack.iter().any(|i| self.content.try_item(i).is_some_and(|d| d.bonus == Some(Bonus::Merchant))))
     }
 
     /// The factor Rear Service cuts a bill by (economy.md §1 step 7, 0xc250e4 → 0xc25001): ×178 when
@@ -552,31 +725,97 @@ impl Game {
     // Prices
     // ---------------------------------------------------------------------------------------
 
-    /// Price to buy `item` here: its cost times the building's relation factor
-    /// ([`relation_price`]); a `Merchant` (army or pack, [`has_merchant`]) takes 30% off.
+    /// The price here of a good of `cost`, without the merchant's cut (beta fix 0x48b4d0e):
+    /// the building's price tag replaces the relation price — `(cost × percent + 50) div 100`
+    /// in i64, or the cost itself when the cost is above 10,000,000 — else the relation price
+    /// ([`relation_price`]). A build without the beta features never has a tag
+    /// ([`location_price_tag`]), so it keeps the plain relation price.
+    fn price_base(&self, cost: i32, attitude: i8, own: bool) -> i64 {
+        match self.location_price_tag() {
+            Some(percent) => {
+                if cost > 10_000_000 {
+                    cost as i64
+                } else {
+                    ((cost as i64) * percent as i64 + 50) / 100
+                }
+            }
+            None => relation_price(cost, attitude, own) as i64,
+        }
+    }
+
+    /// Price to buy `item` here: [`price_base`] — the beta's price tag replaces the relation
+    /// price, the other builds keep it — then the merchant's cut: a `Merchant` (army or pack,
+    /// [`has_merchant`]) takes 30% off, a `MasterMerchant` ([`has_master_merchant`]) wins over
+    /// it with 45%.
     pub fn buy_price(&self, item: ItemId) -> i32 {
         let (attitude, own) = self.location.map_or((3, true), |l| {
             let l = &self.world.locations[l];
             (l.attitude, l.owned())
         });
-        let p = relation_price(self.content.item(item).cost, attitude, own);
-        if self.has_merchant() {
+        let p = self.price_base(self.content.item(item).cost, attitude, own) as i32;
+        if self.has_master_merchant() {
+            p - p * 45 / 100
+        } else if self.has_merchant() {
             merchant_price(p)
         } else {
             p
         }
     }
 
-    /// Price a market pays for `item`: `Cost × ItemSaleCost × F / 10000`, a `Merchant` adds
-    /// half of that again. The relation does not count.
+    /// The price tag of the building the hero stands in, if any (beta 1.2.1 only).
+    fn location_price_tag(&self) -> Option<u32> {
+        if !self.content.options.build.has_beta_features() {
+            return None;
+        }
+        self.location.and_then(|l| self.location_tags(l).price)
+    }
+
+    /// Price a market pays for `item`: `Cost × ItemSaleCost × F / 10000`, the relation does
+    /// not count; a `Merchant` adds half of that again, a `MasterMerchant` 65% of it on top.
+    /// On the Community Update beta 1.2.1 (0x4b9e18, 0x48b4de0) the sale then goes through the
+    /// building's own prices, with or without tags: in a building the price here of a good of
+    /// cost 1000 ([`price_base`], no merchant's cut) scales it down — бесплатно sells at 0 —
+    /// and the sale never passes the item's own price here less the merchant's cut.
     pub fn sell_price(&self, item: ItemId) -> i32 {
         let cost = self.content.item(item).cost.max(0) as i64;
-        let p = (cost * self.content.options.item_sale_cost as i64 * self.difficulty() as i64 / 10_000) as i32;
-        if self.has_merchant() {
-            p + p / 2
+        let base = (cost * self.content.options.item_sale_cost as i64 * self.difficulty() as i64 / 10_000) as i32;
+        let sell = if self.has_master_merchant() {
+            base + base * 65 / 100
+        } else if self.has_merchant() {
+            base + base / 2
         } else {
-            p
+            base
+        };
+        if !self.content.options.build.has_beta_features() || sell <= 0 {
+            return sell;
         }
+        let Some(l) = self.location else { return sell };
+        let loc = &self.world.locations[l];
+        let (attitude, own) = (loc.attitude, loc.owned());
+        // The scale: the price here of a good of cost 1000, no merchant's cut.
+        let p = self.price_base(1000, attitude, own);
+        if p == 0 {
+            return 0; // the бесплатно tag: nothing is paid
+        }
+        if p < 0 {
+            return sell;
+        }
+        let sell = sell as i64;
+        // The sale scaled down by p, in the exe's integer steps.
+        let s2 = sell * 10 / p * 100 + (sell * 10 % p) * 100 / p;
+        if s2 <= sell {
+            return s2 as i32;
+        }
+        // The cap: the item's own price here, less the merchant's cut (truncated) when one
+        // counts; the sale never passes it, but not below what the merchant left.
+        let mut cap = self.price_base(self.content.item(item).cost, attitude, own);
+        if self.has_master_merchant() {
+            cap -= cap * 45 / 100;
+        } else if self.has_merchant() {
+            cap -= cap * 30 / 100;
+        }
+        let out = if s2 > cap { cap.max(sell) } else { s2 };
+        out as i32
     }
 
     /// Only items worth more than 1 can be sold (personal items have a negative price).
@@ -625,7 +864,14 @@ impl Game {
     }
 
     fn draw_goods(&mut self, c: &Content, l: usize, shop: &mut Shop) {
+        // Beta 1.2.1: the description's tags answer the restock — the forbid leaves its goods
+        // out of every candidate list and the wide search (0x48b480e), and the written
+        // must/only lists answer the drawn places (0x48b49dc); a price tag alone leaves the
+        // stocking as it was. The other builds keep the plain restock, its rng calls included.
+        let beta = self.content.options.build.has_beta_features();
+        let t = self.location_tags(l);
         let kind = self.world.locations[l].kind;
+        let price = shop.price;
         let places = &mut shop.places;
         let mut r = shop.random as i32;
         for p in places.iter_mut() {
@@ -679,11 +925,33 @@ impl Game {
                 *lo = (*lo).max(mn);
             }
         };
+        // Beta 1.2.1 (0x48b480e): the forbid leaves its goods out of every candidate list;
+        // a list under two candidates counts as thin, and the twentieth thin one in a row
+        // is replaced by the wide search. The other builds keep the plain lists, their rng
+        // calls included.
+        let mut thin = 0;
+        let build = |lo: i32, u: i32, thin: &mut usize| -> Vec<ItemId> {
+            let mut list = market_candidates(c, &pool, kind, lo, u);
+            if !beta {
+                return list;
+            }
+            list.retain(|&id| !forbidden_good(&t, c, id));
+            if list.len() < 2 {
+                *thin += 1;
+                if *thin >= 20 {
+                    *thin = 0;
+                    return wide_candidates(c, &pool, kind, price, &|id: ItemId| forbidden_good(&t, c, id));
+                }
+            } else {
+                *thin = 0;
+            }
+            list
+        };
         let (mut lo, mut ran_down) = (mx, false);
         for i in 1..=r {
             let mut u;
             (u, lo) = price_band(i, r, mn, mx, kind == LocationKind::Church, ran_down, lo);
-            let mut cands = Candidates::new(market_candidates(c, &pool, kind, lo, u));
+            let mut cands = Candidates::new(build(lo, u, &mut thin));
             let mut rounds = 0;
             while cands.last < 0 || self.rng.random(cands.last + 1) == 0 {
                 // Fewer than two items that can ever fit: the original never leaves this
@@ -693,7 +961,7 @@ impl Game {
                     break;
                 }
                 widen(&mut u, &mut lo);
-                cands = Candidates::new(market_candidates(c, &pool, kind, lo, u));
+                cands = Candidates::new(build(lo, u, &mut thin));
             }
             if rounds > STOCK_HANG {
                 continue;
@@ -731,9 +999,15 @@ impl Game {
                     break;
                 }
                 if cands.last == 0 {
-                    // The list ran down to one: widened once more and rebuilt.
-                    widen(&mut u, &mut lo);
-                    cands = Candidates::new(market_candidates(c, &pool, kind, lo, u));
+                    // The list ran down to one: on the beta the wide search (0x48b480e)
+                    // replaces the widening, the other builds widen once more and rebuild.
+                    if beta {
+                        cands = Candidates::new(wide_candidates(c, &pool, kind, price, &|id: ItemId| forbidden_good(&t, c, id)));
+                        thin = 0;
+                    } else {
+                        widen(&mut u, &mut lo);
+                        cands = Candidates::new(market_candidates(c, &pool, kind, lo, u));
+                    }
                     ran_down = true;
                 }
                 if ok || tries > STOCK_TRIES {
@@ -745,6 +1019,116 @@ impl Game {
             }
             // Stored even when refused (after 26 tries).
             places[slot] = (item >= 0).then(|| Good { item: ItemId(item as u32 + 1), fixed: false });
+        }
+        // The written lists answer the drawn places on the beta (0x48b49dc); a price tag
+        // alone leaves the stocking as it was.
+        if beta && t.offers() {
+            self.apply_trade_tags(c, shop, &t, &pool, kind);
+        }
+    }
+
+    /// The Community Update beta 1.2.1's written lists answering the drawn places
+    /// (0x48b49dc), after the plain restock has run: the forbidden random goods leave (an
+    /// "only" tag empties every random place, the fixed goods always stay), then the must
+    /// list fills the room it leaves, then the only list. A "random" good is one that is not
+    /// fixed, a "valid" one that exists.
+    fn apply_trade_tags(&mut self, c: &Content, shop: &mut Shop, t: &tags::Tags, pool: &[ItemId], kind: LocationKind) {
+        let places = &mut shop.places;
+        // The forbidden random goods leave; an "only" tag empties every random place.
+        let only_tag = t.only.is_some();
+        for p in places.iter_mut() {
+            if p.is_some_and(|g| !g.fixed && (only_tag || forbidden_good(t, c, g.item))) {
+                *p = None;
+            }
+        }
+        // The room: the random count, at most the market's places, less the fixed goods.
+        let fixed = places.iter().filter(|p| p.is_some_and(|g| g.fixed)).count();
+        let room = shop.random.min(MARKET_PLACES).saturating_sub(fixed) as i32;
+        let mut random_count = places.iter().filter(|p| p.is_some_and(|g| !g.fixed)).count() as i32;
+        // The must list, in the written order: a kind a place (a fixed one too) already holds
+        // resolves to that good, otherwise to one drawn from the kind's candidates; a number
+        // resolves to itself when it exists.
+        let mut resolved: Vec<ItemId> = Vec::new();
+        for e in &t.must {
+            let id = match e {
+                tags::Entry::Num(n) => {
+                    let id = ItemId(*n as u32);
+                    if c.try_item(id).is_none() {
+                        continue; // not a valid good: the entry is skipped
+                    }
+                    id
+                }
+                tags::Entry::Kind(m) => {
+                    match places.iter().filter_map(|p| p.as_ref()).find(|g| c.try_item(g.item).is_some_and(|d| kind_bits(d.kind) & m != 0)) {
+                        Some(g) => g.item,
+                        None => {
+                            let cands = tag_candidates(c, pool, kind, shop.price, t, *m);
+                            if cands.is_empty() {
+                                continue; // nothing to draw: the entry is skipped
+                            }
+                            cands[self.rng.random(cands.len() as i32) as usize]
+                        }
+                    }
+                }
+            };
+            resolved.push(id);
+            if places.iter().any(|p| p.is_some_and(|g| g.item == id)) {
+                continue; // already on a place: nothing is done
+            }
+            if random_count < room {
+                if let Some(k) = places.iter().position(|p| p.is_none()) {
+                    places[k] = Some(Good { item: id, fixed: false });
+                    random_count += 1;
+                }
+            } else {
+                // The room is full: the good replaces a random one that is not an earlier
+                // resolved must entry; with none, the must handling stops.
+                let victims: Vec<usize> = places
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.is_some_and(|g| !g.fixed && !resolved[..resolved.len() - 1].contains(&g.item)))
+                    .map(|(k, _)| k)
+                    .collect();
+                if victims.is_empty() {
+                    break;
+                }
+                let k = victims[self.rng.random(victims.len() as i32) as usize];
+                places[k] = Some(Good { item: id, fixed: false });
+            }
+        }
+        // The only list: the valid not-forbidden numbers in ascending order, then the kinds'
+        // candidates. A good the places hold as many as the limit allows (two, one with a
+        // window above 500) leaves the list; the rest fill the empty places.
+        if let Some(only) = &t.only {
+            let mut list: Vec<ItemId> = Vec::new();
+            let mut nums: Vec<u32> = only.iter().filter_map(|e| match e { tags::Entry::Num(n) => Some(*n as u32), _ => None }).collect();
+            nums.sort_unstable();
+            for n in nums {
+                let id = ItemId(n);
+                if c.try_item(id).is_some() && !forbidden_good(t, c, id) && !list.contains(&id) {
+                    list.push(id);
+                }
+            }
+            let kinds: u16 = only.iter().filter_map(|e| match e { tags::Entry::Kind(m) => Some(*m), _ => None }).fold(0, |a, b| a | b);
+            if kinds != 0 {
+                for id in tag_candidates(c, pool, kind, shop.price, t, kinds) {
+                    if !list.contains(&id) {
+                        list.push(id);
+                    }
+                }
+            }
+            let limit = if shop.price.1 > 500 { 1 } else { 2 };
+            while random_count < room && !list.is_empty() {
+                let k = self.rng.random(list.len() as i32) as usize;
+                let id = list[k];
+                let n = places.iter().filter(|p| p.is_some_and(|g| g.item == id)).count();
+                if n >= limit {
+                    list.swap_remove(k);
+                } else if let Some(slot) = places.iter().position(|p| p.is_none()) {
+                    places[slot] = Some(Good { item: id, fixed: false });
+                    random_count += 1;
+                }
+            }
         }
     }
 
@@ -881,6 +1265,13 @@ impl Game {
     /// first that passes is offered. Every roll is drawn until one passes, also for the kind
     /// offered last time, which cannot pass. "Last" then becomes what was offered, or none
     /// when nothing was, so a kind can come back after an empty visit.
+    ///
+    /// On the Community Update beta 1.2.1 the village's description tags answer first
+    /// (0x48b703b): its must kinds, less the forbid kinds (furs out with a full pack), in
+    /// the order blessing, priest, furs, witch, innkeeper, are offered at one random pick,
+    /// with no conditions, no "only" check and no "last" check. With no must kinds, or with
+    /// none of them left, the visit rolls as it always did, and the rolled offer is then
+    /// cancelled when the forbid kinds hold it, or the only kinds (when written) lack it.
     pub(crate) fn visit_village(&mut self, l: usize) {
         self.offer = None;
         let v = &self.world.locations[l];
@@ -889,10 +1280,46 @@ impl Game {
         }
         use VillageOffer::*;
         let mut picked = None;
-        for (o, n) in [(Innkeeper, 2), (Priest, 3), (Blessing, 6), (Furs, 6), (Witch, 6)] {
-            if self.rng.random(n) == 0 && self.offer_fits(o) && self.last_offer != Some(o) {
-                picked = Some(o);
-                break;
+        let mut tagged = false; // the beta's must path answered, the plain roll not to run
+        // The description's kind masks on the beta (0x48b703b), none on the other builds.
+        let (only, forbid) = if self.content.options.build.has_beta_features() {
+            let t = tags::parse(&v.description).0;
+            let bits = |list: &[tags::Entry]| {
+                list.iter().filter_map(|e| match e {
+                    tags::Entry::Kind(m) => Some(*m),
+                    tags::Entry::Num(_) => None,
+                }).fold(0, |a, m| a | m) & 0x7c00 // the village kind bits only
+            };
+            let (must, only, forbid) = (bits(&t.must), bits(t.only.as_deref().unwrap_or(&[])), bits(&t.forbid));
+            if must != 0 {
+                // One of them by `rng.random(n)`; the "only" kinds do not matter here.
+                let cands: Vec<VillageOffer> = [Blessing, Priest, Furs, Witch, Innkeeper]
+                    .into_iter()
+                    .filter(|o| {
+                        let bit = o.tag_bit();
+                        must & bit != 0 && forbid & bit == 0 && (*o != Furs || self.pack.len() <= 24)
+                    })
+                    .collect();
+                if !cands.is_empty() {
+                    tagged = true;
+                    picked = Some(cands[self.rng.random(cands.len() as i32) as usize]);
+                }
+            }
+            (only, forbid)
+        } else {
+            (0, 0)
+        };
+        if !tagged {
+            for (o, n) in [(Innkeeper, 2), (Priest, 3), (Blessing, 6), (Furs, 6), (Witch, 6)] {
+                if self.rng.random(n) == 0 && self.offer_fits(o) && self.last_offer != Some(o) {
+                    // The rolled offer is cancelled when forbidden, or when the only kinds
+                    // are written and lack it (0x48b703b).
+                    let bit = o.tag_bit();
+                    if forbid & bit == 0 && (only == 0 || only & bit != 0) {
+                        picked = Some(o);
+                    }
+                    break;
+                }
             }
         }
         self.last_offer = picked;
@@ -1025,6 +1452,12 @@ pub(crate) fn army_has(c: &super::content::Content, a: &Army, b: &Bonus) -> bool
     a.troops.iter().any(|t| Stats::of_level(c, t.unit, t.level.max(1)).has(b))
 }
 
+/// Any *living* troop of an AI army has bonus `b`: the Community Update beta 1.2.1's wage
+/// checks read the living troops only (its bill does too, [`Game::bills`] for the player's).
+pub(crate) fn army_living_has(c: &super::content::Content, a: &Army, b: &Bonus) -> bool {
+    a.troops.iter().filter(|t| t.alive()).any(|t| Stats::of_level(c, t.unit, t.level.max(1)).has(b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1034,6 +1467,20 @@ mod tests {
     fn delphi_rounding_goes_to_even() {
         assert_eq!([0.5, 1.5, 2.5, 3.5, 2.4, 2.6, -2.5].map(delphi_round), [0, 2, 2, 4, 2, 3, -2]);
         assert_eq!([(5, 2), (7, 2), (9, 4), (11, 4), (1, 3)].map(|(n, d)| round_ratio(n, d)), [2, 4, 2, 3, 0]);
+    }
+
+    /// The Community Update beta 1.2.1's bill cut: a WarEconomy in the army halves it, else a
+    /// Rear Service takes 30% of it; never both, and neither leaves the bill as it is.
+    #[test]
+    fn beta_bill_cut_halves_or_takes_30_percent_never_both() {
+        assert_eq!(beta_bill_cut(100, true, false), 50, "WarEconomy: (100 × 50 + 50) div 100");
+        assert_eq!(beta_bill_cut(100, false, true), 70, "Rear Service: (100 × 70 + 50) div 100");
+        assert_eq!(beta_bill_cut(100, false, false), 100, "neither: the bill as it is");
+        assert_eq!(beta_bill_cut(100, true, true), 50, "WarEconomy wins, never both");
+        assert_eq!(beta_bill_cut(59, true, false), 30);
+        assert_eq!(beta_bill_cut(59, false, true), 41);
+        assert_eq!(beta_bill_cut(1, true, false), 1, "(1 × 50 + 50) div 100");
+        assert_eq!(beta_bill_cut(0, true, true), 0);
     }
 
     #[test]

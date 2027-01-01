@@ -3836,9 +3836,11 @@ impl Game {
         }
     }
 
-    /// A feudal army pays its gold wage bill (economy.md §1), cut by its own Rear Service,
-    /// and its elementals' mana bill out of the *player's* mana (raising the mana-short flag
-    /// when he has none). With the gold not below 0 everyone is paid (with the flag up the
+    /// A feudal army pays its gold wage bill (economy.md §1), cut by its own Rear Service
+    /// (the Community Update beta 1.2.1 cuts it by a living WarEconomy's half or the Rear
+    /// Service's 30%, never both), and its elementals' mana bill out of the *player's* mana
+    /// (raising the mana-short flag when he has none). With the gold not below 0 everyone is
+    /// paid (with the flag up the
     /// elementals go unpaid, and the flag is cleared); else the paid units of kind 1 or 2,
     /// not Elementals, with the lowest full wage (the earliest of equals, corpses included)
     /// are refunded and go unpaid until it is not, the gold is set to 0, and every unit last
@@ -3848,7 +3850,14 @@ impl Game {
     fn ai_pay_wages(&mut self, i: usize, now: u64) {
         let c = self.content.clone();
         let mut bill = self.army_totals(i).wages;
-        if super::economy::army_has(&c, &self.world.armies[i], &Bonus::AddPayment) {
+        if c.options.build.has_beta_features() {
+            // Beta 1.2.1: a living WarEconomy in the army halves the bill, else a living
+            // Rear Service takes 30% of it; never both, and no ×78 income case (the player's
+            // `daily_wages` takes the same cut).
+            let war = super::economy::army_living_has(&c, &self.world.armies[i], &Bonus::WarEconomy);
+            let add = super::economy::army_living_has(&c, &self.world.armies[i], &Bonus::AddPayment);
+            bill = super::economy::beta_bill_cut(bill, war, add);
+        } else if super::economy::army_has(&c, &self.world.armies[i], &Bonus::AddPayment) {
             bill = self.rear_cut(bill);
         }
         // The mana bill is one global in the original, rebuilt by every army's totals; this

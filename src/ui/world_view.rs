@@ -22,6 +22,7 @@ use razdor::rules::clock::duration_label;
 use razdor::rules::game::{Event, Foe, Game};
 use razdor::rules::idle;
 use razdor::rules::magic::{spell_lines, CastOutcome, CastTarget, SpellLine};
+use razdor::rules::tags;
 use razdor::dt::cards::Card;
 use razdor::rules::map::{object_class, Decoration, Grid, Tile, TileMap, ROAD};
 use razdor::rules::world::{Army, Location, LocationKind, Owner, Troop};
@@ -6481,7 +6482,16 @@ fn location_tooltip(game: &Game, l: &Location) -> Tooltip {
     }
     if !l.description.trim().is_empty() {
         // The original fills #HERONAME in building/army descriptions at map load (0x4b2930, 0x4b2a46).
-        text.push((game.fill_text(&l.description), Ink::Label));
+        let desc = game.fill_text(&l.description);
+        // Beta 1.2.1 hides the trade tags from the shown description; other builds show it whole.
+        if game.content.options.build.has_beta_features() {
+            let desc = tags::visible(&desc);
+            if !desc.trim().is_empty() {
+                text.push((desc, Ink::Label));
+            }
+        } else {
+            text.push((desc, Ink::Label));
+        }
     }
     if l.kind == LocationKind::Village && l.tribute_gold <= 0 && l.tribute_mana <= 0 {
         text.push((info("VillageEmptyGold", n_("(tribute already collected)")), Ink::Note));

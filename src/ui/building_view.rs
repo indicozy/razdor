@@ -18,6 +18,7 @@ use razdor::rules::economy::VillageOffer;
 use razdor::rules::pack_order::{alphabet_key, ItemGroup};
 use razdor::rules::game::{Currency, Game, HireError, TradeError, Tribute};
 use razdor::rules::script::HallEntry;
+use razdor::rules::tags;
 use razdor::rules::town::{ServiceError, Tab};
 use razdor::rules::units::Unit;
 use razdor::rules::world::LocationKind;
@@ -715,6 +716,8 @@ fn hall_offers_in_face(game: &mut Game, f: &Frame, view: &mut BuildingView, mess
         if let Some(l) = game.location {
             // The original fills #HERONAME in building/army descriptions at map load (0x4b2930, 0x4b2a46).
             let desc = game.fill_text(&game.world.locations[l].description);
+            // Beta 1.2.1 hides the trade tags from the shown description; other builds show it whole.
+            let desc = if game.content.options.build.has_beta_features() { tags::visible(&desc) } else { desc };
             description_box(&desc, panel.x, panel.y, panel.w, panel.h, &mut view.desc_scroll);
         }
         return None;

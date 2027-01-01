@@ -7,7 +7,7 @@ use crate::frame_probe::{self, Stage};
 use super::ai::{self, AiNews, AiStats, Beaten};
 use super::battle::{patch_globals, set_patch_globals, Battle, Outcome, Team};
 use super::clock::{Clock, Tick};
-use super::content::{Content, HeroClass, ItemId, Source, Stat, UnitId, WageKind};
+use super::content::{Bonus, Content, HeroClass, ItemId, Source, Stat, UnitId, WageKind};
 use super::economy::VillageOffer;
 use super::events::{ArmyId, EventEngine, EventOutcome};
 use super::fog::{self, Fog};
@@ -2824,9 +2824,18 @@ impl Game {
         (self.clock.total_minutes() >= noon).then_some(day)
     }
 
-    /// Price to hire unit type `kind`: its `Cost` (in mana for elementals).
+    /// Price to hire unit type `kind`: its `Cost` (in mana for elementals). On the Community
+    /// Update beta 1.2.1 a living WarEconomy in the army takes ×67% of it
+    /// (`(cost × 67 + 50) div 100`, economy.rs `beta_bill_cut`'s hiring sibling).
     pub fn hire_price(&self, kind: UnitId) -> Price {
-        Price::for_unit(&self.content, kind, self.content.unit(kind).cost.max(0))
+        let cost = self.content.unit(kind).cost.max(0);
+        let cost = if self.content.options.build.has_beta_features() && self.squad_living_has(&Bonus::WarEconomy) {
+            // The product in i64.
+            (((cost as i64) * 67 + 50) / 100) as i32
+        } else {
+            cost
+        };
+        Price::for_unit(&self.content, kind, cost)
     }
 
     /// Hire a unit type offered here, at its `Cost`, into the first free cell. The
