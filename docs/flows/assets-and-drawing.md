@@ -1086,6 +1086,13 @@ against the commit before the feature). The mill sails do not turn: the depth cu
   switch leaves one idle thread that plays nothing; the watcher cannot see a stream error inside
   quad-snd, so a stream that dies without a default change is not re-opened. Not tested on a
   Windows machine with two outputs (the logic is unit-tested in `follow::tests`).
+- The beta build's function 25 drives the music and the sounds from a map event (the spec:
+  `docs/reference/original-mechanics/community-beta-1.2.1.md` §5): `set_sounds` in
+  `src/rules/script.rs` sorts the keys — the battle keys (4, 5, above 1000, below 0) go to the
+  battle music list (`pick_battle_music`, the picks through `Game::battle_tracks`), the rest to a
+  map sound event (`Event::EventSound`), which `src/ui/world_view.rs` passes to `map_sound`
+  (`src/ui/audio.rs`) with the mode 0-3 (`sound_action`). The battle starts on
+  `Audio::battle_started` and ends on `Audio::battle_over`.
 
 ## Fonts
 

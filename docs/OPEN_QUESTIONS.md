@@ -8,6 +8,47 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
 
 ## Open
 
+- **Function 20's landing rings (2027-01-01, beta 1.2.1 notes).** The exe moves the AI army in two
+  passes over the rings 0-4 around the place (the first pass flag 1, the second 0, for 0x48b3133);
+  0x48b3133 itself and the 14-ring case are not read. Razdor's `move_army_to` (`src/rules/script.rs`)
+  makes one pass of `nearest_passable` with radius 4 (`src/rules/map.rs`), and `passable` there
+  reads only the cost maps, not who stands on the cell.
+  To settle: read 0x48b3133 and the 14-ring case in the exe; test two armies landing on one cell.
+
+- **Function 22's passed-over screens (2027-01-01, beta 1.2.1 notes).** While the switch is set the
+  exe keeps the formation by unit place (0x47a273c, 0x47a27b4) and passes over the defeat checks
+  (0x47a2867, 0x47a288b, 0x47a28a3), but the exact screens passed over are not checked. Razdor's
+  `set_defeat_off` (`src/rules/script.rs`) sets `defeat_off`; `army_fallen` (`src/rules/magic.rs`)
+  skips the defeat and `settle_battle` (`src/rules/game.rs`) rebuilds the formation (the test
+  `beta_function_22_switches_the_defeat_off` in `src/rules/script.rs`).
+  To settle: read the three screens in the exe and compare a lost battle under the switch.
+
+- **A controlled unit attacking itself (2027-01-01, beta 1.2.1 notes).** In the exe the second
+  mouse event on the controlled enemy unit's own card (0x47a6d0f, most likely the right button, not
+  proven) makes it attack itself. Razdor leaves this route out; `src/ui/battle_view.rs` handles the
+  Control marks (0x47a6813) without it.
+  To settle: prove what 0x47a6d0f is in the exe, then decide whether Razdor keeps the route out.
+
+- **The map's looped sound during a battle (2027-01-01, beta 1.2.1 notes).** The spec silences the
+  map's looped channel for the battle; whether the exe pauses it, mutes it or stops it is not
+  checked. Razdor keeps the looped sound unheard while the battle music plays (`loop_waits` in
+  `src/ui/audio.rs`) and lets it go on after the battle (`Audio::battle_over`).
+  To settle: read the exe's `.snd` code (0x48a90b9) for the looped channel during a battle.
+
+- **Function 24's short glide (2027-01-01, beta 1.2.1 notes).** The exe queues a 900 ms glide to
+  the place; Razdor's `glide_distance` (`src/ui/world_view.rs`) skips the glide when the distance
+  is 300 px or less (the comment cites 0x4afa98), and whether the exe does the same is not checked.
+  The show itself is queued by `show_spell` (`src/rules/script.rs`) as `Event::EventShowSpell` for
+  the map view.
+  To settle: read the exe's glide code (0x4afa98, 0x47a2bdb) for a short distance.
+
+- **The army count limit (2027-01-01, beta 1.2.1 notes).** The exe's refusal texts say 1022 armies
+  (0x26e02eb, 0x26e0339) and the game ends above 1022 (0x26e01b1); the DTWX kind 1 routing takes
+  an index below 0x404 (= 1028); another count seen goes to 1023. Razdor has no army-count limit
+  (no `1022` or `0x404` in `src/rules` and `src/dt`; the `1..=1023` in `src/rules/tags.rs` is item
+  numbers).
+  To settle: find the real check in the exe and say which of 1022, 1023 and 1028 is the limit.
+
 - **Windows crash 0xC0000005 two seconds after a map opens (1.7.4, telemetry, 2026-12-17, backlog 1742).** One report,
   one device (Windows 11, AMD graphics), map «Начало пути». Cause unknown.
   - Known: the fault is at razdor+0xcdde34, an instruction boundary that does not exist in the code as compiled, reached by a

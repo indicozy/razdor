@@ -107,6 +107,18 @@ delay ends it until the next tick (`delay_queued`). Finishes outside the scan go
 (events.md §2, §8). Text placeholders: only `#HERONAME`
 (`Game::fill_text`).
 
+**Beta 1.2.1 events** (the spec: `docs/reference/original-mechanics/community-beta-1.2.1.md` §5).
+On the beta build the event functions grow the beta's own numbers (20 and 22-33; 26, the GIF, is the
+map view's film, `src/ui/gif_player.rs`) and field widths of their own: `beta_field_width` reads
+the width of each field from the original's table, so a word or a dword write stays whole. Before
+the functions 6, 7, 11, 12, 13 and 23 a selector picks units by kind or by name (gold 1001-1999 the
+kind, 2001-2999 the named one); for function 13 the 3000 and 4000+ ranges pick nothing. Among the
+new opcodes, 20 moves an AI army, 22 switches the defeat off, 23 moves hits, 24 queues a spell show
+(`show_spell`) and 27-33 the world rules (the victory reward rules are `reward_rule`); the sound
+opcode 25 is covered in `docs/flows/assets-and-drawing.md`. The map file's long event lists are
+read in `src/dt/dtm.rs` (`LONG_EVENTS_MARK`, `read_long_events`, `marker_events`, `event_list`);
+the blocks DTWX and DTPL are not read.
+
 **Clock and daily moments** (world.md §6). `Clock::advance` reports `Tick::Midnight` and
 `Tick::Noon`. Midnight (`Game::midnight`) runs inside the AI's advance at its moment
 (`economy_midnight`, `ai_midnight`). The hero's noon waits for a scan in which nothing fired and no

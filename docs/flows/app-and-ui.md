@@ -56,6 +56,12 @@ four option rows are `Option0`…`Option3`, not `OptionSld0`…`OptionSld4`, wit
 row (`ui/main_menu.rs` `options_window`). Its tests run with `RAZDOR_EVO_DIR`
 (`dt::install::evolution_mod`).
 
+The Community Update beta 1.2.1 build is told apart the same way (`src/dt/install.rs`):
+`is_beta_exe` looks for a `.f73` or an `.avg` section in the exe's section table (`BETA_SECTIONS`),
+and `build` names it `Build::CommunityBeta121` (`src/dt/data.rs`); every beta rule is behind
+`Build::has_beta_features`. Community 1.2 stays the default build. The build's rules are in
+`docs/reference/original-mechanics/community-beta-1.2.1.md`.
+
 ## Android and iOS (experimental)
 
 iOS mirrors Android, with no permission. `scripts/dist-ios.sh` (on a Mac; the `ios` job of

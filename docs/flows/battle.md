@@ -127,6 +127,16 @@ differ too: Fortify 20 (`OLD_FORTIFY_PERCENT`), Stun 25% on a blow, 21% on a spe
 events read the build through `EventWorld::build`: opcodes 16–21 do nothing and opcode 14's unit
 byte is signed (`events.rs`).
 
+The beta build 1.2.1 changes the battle rules again (the spec:
+`docs/reference/original-mechanics/community-beta-1.2.1.md` §1, §3), behind
+`Build::has_beta_features`: one blow raises the attacker's AB and AS and the defender's DB and DS
+by a percent of the neighbours and the row (`neighbour_percent`, `hold_line_percent`,
+`raise_percent`, both sides of the blow in `physical_damage`); Bastion doubles AB, DB, DS and the
+magic power once when the battle record is made, in its own building of defence 10 or more, not
+every turn; ArmorBreaker takes 40% off the defender's DB and DS for the blow; Bleed takes 66% of the largest attack; CtrPoison stops at −15.
+The new tokens (the Blades, Immunity, the Enchants, LifeDebt, Redirect, Herbalist) and the Amok,
+Taunt and Control marks are in the same spec; the rules live in `src/rules/battle.rs`.
+
 ## 4. One action
 
 All actions cost one action point and go through the same frame:
