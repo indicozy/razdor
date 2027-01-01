@@ -1303,6 +1303,10 @@ pub struct GlobalOptions {
     pub row2_def: i32,
     /// Battle turn limit.
     pub battle_end_turn: i32,
+    /// Community beta 1.2.1: rounds a mark lasts, 0 ends it with the battle (0x47a67ef).
+    pub amok_rounds: i32,
+    pub taunt_rounds: i32,
+    pub control_rounds: i32,
     pub zero_density: i32,
     /// Heal cost in percent of unit cost.
     pub healing_const: i32,
@@ -1421,6 +1425,9 @@ impl Default for GlobalOptions {
             crazy_ai: 0,
             row2_def: 5,
             battle_end_turn: 25,
+            amok_rounds: 0,
+            taunt_rounds: 0,
+            control_rounds: 0,
             zero_density: 5,
             healing_const: 50,
             healing_time: 60,
@@ -1507,6 +1514,9 @@ impl GlobalOptions {
         set(&mut o.crazy_ai, "CrazyAI");
         set(&mut o.row2_def, "Row2Def");
         set(&mut o.battle_end_turn, "BattleEndTurn");
+        set(&mut o.amok_rounds, "AmokRounds");
+        set(&mut o.taunt_rounds, "TauntRounds");
+        set(&mut o.control_rounds, "ControlRounds");
         set(&mut o.zero_density, "ZeroDensity");
         set(&mut o.healing_const, "HealingConst");
         set(&mut o.healing_time, "HealingTime");

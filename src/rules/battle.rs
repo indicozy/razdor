@@ -307,6 +307,23 @@ enum AiRole {
     Mage,
 }
 
+/// Community beta 1.2.1: the three marks a marked unit's hit can put on its target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum MarkKind {
+    Amok,
+    Taunt,
+    Control,
+}
+
+/// A mark on a unit (beta: 0x47a6083): `by` is the record index of the fighter that put it,
+/// `until` the last round it lasts, 0 for the end of the battle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Mark {
+    kind: MarkKind,
+    until: u32,
+    by: usize,
+}
+
 #[derive(Debug)]
 pub struct Fighter {
     pub unit: UnitId,
@@ -378,6 +395,8 @@ pub struct Fighter {
     pub surrender: i32,
     /// Left the field by surrendering.
     pub surrendered: bool,
+    /// The Community beta 1.2.1 mark this unit carries (Amok, Taunt, Control; 0x47a6083).
+    mark: Option<Mark>,
     /// Tactical cost at the start (experience.md §1), for the sides' strength.
     pub tactical: i32,
     /// Role in the side's strength sum, set at the start.
@@ -435,6 +454,7 @@ impl Fighter {
             // A byte: the side test is "not 0" and the mana adds the bytes (48b6ba, 48bfb4).
             surrender: content.unit(unit.def).surrender as u8 as i32,
             surrendered: false,
+            mark: None,
             tactical: 1,
             role: Role::Melee,
             useful: 0,
@@ -1447,6 +1467,61 @@ impl Battle {
         (0..self.fighters.len()).filter(|&i| self.fighters[i].listed() && self.fighters[i].team == team).collect()
     }
 
+    /// The mark `id` carries while it lasts (beta: 0x47a6083): its round has not passed and
+    /// the fighter that put it is still alive.
+    fn mark_of(&self, id: usize) -> Option<Mark> {
+        let m = self.fighters[id].mark?;
+        ((m.until == 0 || m.until >= self.round) && self.fighters[m.by].hp > 0).then_some(m)
+    }
+
+    /// The mark bonus `id` carries, Amok first, then Taunt, then Control (beta: 0x47a6531).
+    fn mark_bonus(&self, id: usize) -> Option<MarkKind> {
+        let f = &self.fighters[id];
+        if f.has(Bonus::Amok) {
+            Some(MarkKind::Amok)
+        } else if f.has(Bonus::Taunt) {
+            Some(MarkKind::Taunt)
+        } else if f.has(Bonus::Control) {
+            Some(MarkKind::Control)
+        } else {
+            None
+        }
+    }
+
+    /// Puts `kind`'s mark on `target`, put by `by`, replacing any older mark (beta:
+    /// 0x47a65e6): it lasts the option's rounds past the current one, `until` 0 for the end
+    /// of the battle. A second Control frees the first one the same fighter put (0x47a665e).
+    fn set_mark(&mut self, target: usize, kind: MarkKind, by: usize) {
+        if kind == MarkKind::Control {
+            for f in self.fighters.iter_mut() {
+                if f.mark.is_some_and(|m| m.kind == MarkKind::Control && m.by == by) {
+                    f.mark = None;
+                }
+            }
+        }
+        let rounds = match kind {
+            MarkKind::Amok => self.opt().amok_rounds,
+            MarkKind::Taunt => self.opt().taunt_rounds,
+            MarkKind::Control => self.opt().control_rounds,
+        };
+        // The last round is a byte there (0x47a66ab): past 255 the mark has no end.
+        let last = self.round as i64 + rounds as i64 - 1;
+        let until = if rounds > 0 && last <= 255 { last as u32 } else { 0 };
+        self.fighters[target].mark = Some(Mark { kind, until, by });
+    }
+
+    /// Community beta 1.2.1 (beta: 0x47a6813): the side whose AI plays `id` — an Amok unit
+    /// has none (the AI plays it for itself), a Control unit follows the side of the unit
+    /// that marked it, the rest their own.
+    pub fn commander(&self, id: usize) -> Option<Team> {
+        let f = &self.fighters[id];
+        match self.mark_of(id) {
+            Some(m) if m.kind == MarkKind::Amok => None,
+            Some(m) if m.kind == MarkKind::Control => Some(self.fighters[m.by].team),
+            _ => Some(f.team),
+        }
+    }
+
     /// The record index (0-based) of fighter `i` in its side's list.
     fn record_index(&self, i: usize) -> usize {
         let team = self.fighters[i].team;
@@ -2101,6 +2176,47 @@ impl Battle {
             .filter(move |&s| self.is_open(team, s))
     }
 
+    /// The attack a marked unit makes on its own side (beta: 0x47a60b9): a shot when it has
+    /// an AttackShot, a melee when an AttackBlow, a strike or a curse when a mage that hits
+    /// enemies has power; `None` when it has no attack at all.
+    fn own_attack(&self, id: usize, target: usize) -> Option<ActionKind> {
+        let f = &self.fighters[id];
+        let s = &f.stats;
+        if f.base[Stat::AttackShot] > 0 {
+            Some(ActionKind::Shot)
+        } else if f.base[Stat::AttackBlow] > 0 {
+            Some(ActionKind::Melee)
+        } else if s.is_mage() && s.magic_direction().hits_enemies() && f.power > 0 {
+            Some(if self.fighters[target].weakened() { ActionKind::Strike } else { ActionKind::Curse })
+        } else {
+            None
+        }
+    }
+
+    /// The mark's distance between two cells (beta: 0x47a60eb): the greater of the row-number
+    /// and the column differences.
+    fn mark_distance(&self, from: Slot, to: Slot) -> i32 {
+        from.row.number().abs_diff(to.row.number()).max(u32::from(from.col.abs_diff(to.col))) as i32
+    }
+
+    /// Whether `t` is within the reach of `id`'s own-side attack (beta: 0x47a610c): another
+    /// living unit of its side in the front or back row, and the attack reaches it — a shot
+    /// at any distance, a melee within one cell, magic from two.
+    fn own_side(&self, id: usize, t: usize) -> bool {
+        let f = &self.fighters[id];
+        let tf = &self.fighters[t];
+        if t == id || tf.team != f.team || !tf.alive() || !tf.slot.row.is_active() {
+            return false;
+        }
+        let Some(kind) = self.own_attack(id, t) else { return false };
+        let d = self.mark_distance(f.slot, tf.slot);
+        match kind {
+            ActionKind::Shot => true,
+            ActionKind::Melee => d <= 1,
+            _ => d >= 2,
+        }
+    }
+
     /// What `id`, standing on `from`, would do to `target`: one action per cell, as in the
     /// original's cell map. Where several fit, later ones win as there: melee, then a shot,
     /// then hostile magic, then Flying's melee (c29150), then a Ghost's cast (48555b).
@@ -2111,6 +2227,53 @@ impl Battle {
         // original's grid cell still holds it, community-patches.md, Unknowns).
         if !f.standing() || !t.standing() {
             return None;
+        }
+        // Community beta 1.2.1 (0x47a618e): a marked unit's cell map changes with its mark.
+        if self.content.options.build.has_beta_features() {
+            if let Some(m) = self.mark_of(id) {
+                match m.kind {
+                    // Amok off the reserve: the enemies as today; its own side only the units
+                    // its own-side attack reaches, nothing on itself.
+                    MarkKind::Amok if from.row != Row::Reserve => {
+                        if t.team == f.team {
+                            return if target != id && self.own_side(id, target) { self.own_attack(id, target) } else { None };
+                        }
+                    }
+                    // Amok in the reserve: no enemy targets; its own side only the reserve
+                    // units of another column, and only when it has nowhere to move.
+                    MarkKind::Amok => {
+                        if t.team != f.team || !self.moves(id).is_empty() {
+                            return None;
+                        }
+                        return if target != id && t.slot.row == Row::Reserve && t.slot.col != from.col {
+                            self.own_attack(id, target)
+                        } else {
+                            None
+                        };
+                    }
+                    // Taunt: of the enemies only the unit that marked it, and only when it was
+                    // a target anyway (the rules below decide); friendly actions only on
+                    // itself.
+                    MarkKind::Taunt => {
+                        if t.team != f.team {
+                            if target != m.by {
+                                return None;
+                            }
+                        } else if target != id {
+                            return None;
+                        }
+                    }
+                    // Control off the reserve: its own side's units within the reach of its
+                    // own-side attack get that attack instead of a friendly action; the
+                    // reserve and everything else stay as today.
+                    MarkKind::Control if from.row != Row::Reserve => {
+                        if t.team == f.team && self.own_side(id, target) {
+                            return self.own_attack(id, target);
+                        }
+                    }
+                    MarkKind::Control => {}
+                }
+            }
         }
         let s = &f.stats;
         if t.team != f.team {
@@ -2249,6 +2412,22 @@ impl Battle {
             return Vec::new();
         }
         let from = f.slot;
+        // Community beta 1.2.1 (0x47a618e): a marked Amok moves only within the front and
+        // back rows, and not at all while it stands on the field.
+        if self.content.options.build.has_beta_features() {
+            if let Some(m) = self.mark_of(id) {
+                if m.kind == MarkKind::Amok {
+                    if from.row != Row::Reserve {
+                        return Vec::new();
+                    }
+                    return self
+                        .grid(f.team)
+                        .filter(|&s| s != from && self.at(f.team, s).is_none() && self.shows_move(f.team, s))
+                        .filter(|&s| f.reserve_move && s.row.is_active())
+                        .collect();
+                }
+            }
+        }
         self.grid(f.team)
             .filter(|&s| s != from && self.at(f.team, s).is_none() && self.shows_move(f.team, s))
             .filter(|s| match (from.row, s.row) {
@@ -2758,8 +2937,28 @@ impl Battle {
         let mut hit = Hit::new(target, kind);
         if self.start_action(id) {
             self.fighters[id].useful += 1;
+            // Community beta 1.2.1 (0x47a6531): a hostile hit of an Amok, Taunt or Control
+            // unit on the other side can mark its target; the target's HP before the hit is
+            // remembered.
+            let mark_kind = if self.content.options.build.has_beta_features() {
+                self.mark_bonus(id).filter(|_| self.fighters[target].team != self.fighters[id].team && kind.is_hostile())
+            } else {
+                None
+            };
+            let mark_hp = mark_kind.map(|_| self.fighters[target].hp);
             let s = self.run_case(id, target, kind, &mut hit.counter);
             (hit.kind, hit.amount, hit.buff, hit.killed) = (s.kind, s.amount, s.buff, s.killed);
+            // beta 0x47a65e6: the mark goes on while both units live, when the hit lowered the
+            // target's HP or a Strike or Curse of any bonus but Taunt marks it anyway.
+            if let (Some(bonus), Some(hp)) = (mark_kind, mark_hp) {
+                if self.fighters[id].alive() && self.fighters[target].alive() {
+                    let lowered = self.fighters[target].hp < hp;
+                    let spell = matches!(kind, ActionKind::Strike | ActionKind::Curse) && bonus != MarkKind::Taunt;
+                    if lowered || spell {
+                        self.set_mark(target, bonus, id);
+                    }
+                }
+            }
             self.splash_follow_ups(id, kind, &mut hit);
         }
         hit.actor_died = !self.fighters[id].alive();
@@ -3607,6 +3806,19 @@ impl Battle {
     fn plan(&self, hero: bool) -> Option<Plan> {
         let id = self.active()?;
         let hero = hero && self.fighters[id].team == Team::Player;
+        // Community beta 1.2.1 (0x47a62ef): a marked unit's plan comes from its mark, before
+        // the reserve and the ForceRow rules.
+        if self.content.options.build.has_beta_features() {
+            if let Some(m) = self.mark_of(id) {
+                return Some(self.marked_plan(id, m, hero));
+            }
+        }
+        self.plan_today(id, hero)
+    }
+
+    /// The plan of a unit without a mark; the Taunt's fallback reads it too, on the same cell
+    /// map, which the mark has already changed (0x489d80 builds it before the AI, 0x489d9e).
+    fn plan_today(&self, id: usize, hero: bool) -> Option<Plan> {
         let opts = self.all_options(id);
         // A reserve unit goes straight to the moves (4864e0), a Ghost's cast included.
         if self.fighters[id].slot.row == Row::Reserve {
@@ -3704,6 +3916,81 @@ impl Battle {
             return Some(self.own_cell_plan(id));
         }
         Some(self.ai_move(id, &opts))
+    }
+
+    /// The AI's plan for a marked unit (beta: 0x47a62ef). Amok in the reserve with moves
+    /// steps to the first cell (front before back, left to right); otherwise it hits the best
+    /// of both sides, the enemy's first on a tie (0x47a6420), passing when it has no target. Control
+    /// answers the best of its own side only. Taunt answers the unit that marked it when it is
+    /// still a target, else keeps the usual plan when that is a
+    /// move or an action on its own side, and passes otherwise.
+    fn marked_plan(&self, id: usize, m: Mark, hero: bool) -> Plan {
+        let f = &self.fighters[id];
+        match m.kind {
+            MarkKind::Amok => {
+                if let Some(cell) = self.moves(id).into_iter().min_by_key(|s| (s.row.number(), s.col)) {
+                    return Plan::Move(cell);
+                }
+                // One comparison over both sides, the enemy's looked at first (0x47a638f).
+                match self.mark_best(id, &[f.team.other(), f.team]) {
+                    Some((t, k)) => Plan::Act(t, k),
+                    None => Plan::Pass,
+                }
+            }
+            MarkKind::Control => match self.mark_best(id, &[f.team]) {
+                Some((t, k)) => Plan::Act(t, k),
+                None => Plan::Pass,
+            },
+            MarkKind::Taunt => {
+                // The unit that marked it, when it is still a target (0x47a62ef).
+                if let Some((t, k)) = self.all_options(id).into_iter().find(|&(t, _)| t == m.by) {
+                    return Plan::Act(t, k);
+                }
+                // Otherwise the usual plan stays when it moves or acts on its own side.
+                match self.plan_today(id, hero) {
+                    Some(plan @ Plan::Move(_)) => plan,
+                    Some(Plan::Act(t, k)) if self.fighters[t].team == f.team => Plan::Act(t, k),
+                    _ => Plan::Pass,
+                }
+            }
+        }
+    }
+
+    /// The marked unit's AI's best target on `sides` (beta: 0x47a6420): over the hostile
+    /// options whose target stands on one of them, side by side in that order, scanned rows 1-3 then columns left to right,
+    /// the lowest (penalty, score) wins and the first wins a tie. The penalty is 0 when the
+    /// actor has no AttackShot, else 1 for an own-side target farther than one cell and for
+    /// an enemy target that is not both in the front row within one column. The score is the
+    /// target's tactical × HP over its max HP, truncated.
+    fn mark_best(&self, id: usize, sides: &[Team]) -> Option<(usize, ActionKind)> {
+        let f = &self.fighters[id];
+        let shooter = f.base[Stat::AttackShot] > 0;
+        let mut best_key = None;
+        let mut best: Option<(usize, ActionKind)> = None;
+        for (t, k) in self.all_options(id) {
+            let tf = &self.fighters[t];
+            let Some(side) = sides.iter().position(|&s| s == tf.team).filter(|_| k.is_hostile()) else { continue };
+            let penalty = if !shooter {
+                0
+            } else if tf.team == f.team {
+                i32::from(self.mark_distance(f.slot, tf.slot) > 1)
+            } else {
+                let near = tf.slot.row == Row::Front && f.slot.row == Row::Front && f.slot.col.abs_diff(tf.slot.col) <= 1;
+                i32::from(!near)
+            };
+            let max_hp = tf.max_hp();
+            let score = if max_hp <= 0 {
+                tf.hp as i64
+            } else {
+                tf.tactical as i64 * tf.hp as i64 / max_hp as i64
+            };
+            let key = (penalty, score, side, tf.slot.row.number(), tf.slot.col);
+            if best_key.is_none_or(|b| key < b) {
+                best_key = Some(key);
+                best = Some((t, k));
+            }
+        }
+        best
     }
 
     /// A front-row unit that is not a warrior, with more than one action and an AttackBlow

@@ -688,6 +688,15 @@ impl Battle {
         let id = self.active()?;
         let threads = max_threads();
         let side = self.fighters[id].team;
+        // Community beta 1.2.1 (0x47a62ef): an Amok or Control unit plays its mark's plan
+        // instead of the search.
+        if self.content.options.build.has_beta_features() {
+            if let Some(m) = self.mark_of(id) {
+                if matches!(m.kind, MarkKind::Amok | MarkKind::Control) {
+                    return Some(MaxReport::recorded(MaxMove(self.plan(false))));
+                }
+            }
+        }
         if let Some(m) = mopup::mopup_plan(self, side) {
             return Some(MaxReport::recorded(m));
         }

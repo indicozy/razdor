@@ -41,6 +41,7 @@ impl Clone for Fighter {
             suicided: false,
             surrender: 0,
             surrendered: false,
+            mark: None,
             tactical: 0,
             role: self.role,
             useful: 0,
@@ -87,6 +88,7 @@ impl Clone for Fighter {
             suicided,
             surrender,
             surrendered,
+            mark,
             tactical,
             role,
             useful,
@@ -127,6 +129,7 @@ impl Clone for Fighter {
         self.suicided = *suicided;
         self.surrender = *surrender;
         self.surrendered = *surrendered;
+        self.mark = *mark;
         self.tactical = *tactical;
         self.role = *role;
         self.useful = *useful;
