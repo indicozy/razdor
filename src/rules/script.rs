@@ -1679,9 +1679,15 @@ impl EventWorld for Game {
     /// The beta's opcode 20 (beta fix97: 0x48b3203): the army moves to the cell — the column
     /// the XP, the row the gold — clamped to the map. A defeated or removed army stays; an
     /// army not active yet only changes its start and its position; an active one goes to
-    /// the nearest free tile, the rings 0..=4 around the place each taken row by row from
-    /// the top left, and none free leaves it. Its units' HP is kept, its patrol centre moves
-    /// along and its route is dropped.
+    /// the first free cell of the rings 0..=4 around the place, each ring whole and row by
+    /// row from the top left (the order of `nearest_passable`): free when the cell is on the
+    /// map, not the player's, carries no army, hero or parked ship, and the army's own cost
+    /// map — the ship map when it sails (0x4a2044), the land map otherwise — is not 0 there
+    /// (beta fix97: 0x48b3133). When no cell is free that way the rings run again without
+    /// the terrain; when still nothing is free the army stays. When the place IS its cell
+    /// nothing happens at all (beta fix97: 0x48b32a8), and its own old cell counts as taken
+    /// by itself until a cell was found (beta fix97: 0x48b3406). Its units' HP is kept, its
+    /// patrol centre moves along and its route is dropped.
     fn move_army_to(&mut self, army: ArmyId, x: i32, y: i32) {
         if self.army_beaten_by_anyone(army) {
             return;
@@ -1693,9 +1699,40 @@ impl EventWorld for Game {
         let to = (x.clamp(0, w - 1), y.clamp(0, h - 1));
         match self.army_index(army) {
             Some(i) => {
-                let Some(t) = self.world.map.nearest_passable(to, 4) else { return };
+                let map = &self.world.map;
+                let here = self.world.armies[i].tile(map);
+                if to == here {
+                    // The place IS its cell: nothing happens, the route too (beta fix97: 0x48b32a8).
+                    return;
+                }
+                // The free-cell test (beta fix97: 0x48b3133): the cell on the map, not the
+                // player's — the hero's, which is also an occupant — and carrying no army,
+                // hero or parked ship; the first pass also asks the army's own cost map. Its
+                // own old cell stands in `world.armies`, so it counts as taken by itself
+                // until a cell was found (beta fix97: 0x48b3406).
+                let hero = self.tile();
+                let parked = self.parked_ship();
+                let taken = |t: super::map::Tile| t == hero || parked == Some(t) || self.world.armies.iter().any(|a| a.tile(map) == t);
+                let sails = self.world.armies[i].sails();
+                let walkable = |t: super::map::Tile| if sails { map.water_cost(t).is_some() } else { map.cost(t).is_some() };
+                // The rings 0..=4 around the place, each whole and row by row from the top
+                // left: the order of `nearest_passable`.
+                let g = map.grid;
+                let cells: Vec<super::map::Tile> = (0..=4)
+                    .flat_map(|r| g.disk(to, r).into_iter().filter(move |&n| g.distance(to, n) == r))
+                    .collect();
+                let Some(t) = cells
+                    .iter()
+                    .copied()
+                    .find(|&t| map.in_bounds(t) && !taken(t) && walkable(t))
+                    .or_else(|| cells.iter().copied().find(|&t| map.in_bounds(t) && !taken(t)))
+                else {
+                    // No cell free in either pass: the army stays where it is.
+                    return;
+                };
+                let pos = map.center(t);
                 let a = &mut self.world.armies[i];
-                a.pos = self.world.map.center(t);
+                a.pos = pos;
                 a.post = t;
                 a.box_centre = None;
                 a.path.clear();
@@ -2650,8 +2687,9 @@ fn is_weak(s: i64, strengths: &[i64]) -> bool {
 mod tests {
     use super::*;
     use crate::rules::events::Answer;
-    use crate::dt::dtm::{BuildingType, Event as DtEvent, Scenario};
+    use crate::dt::dtm::{BuildingType, Event as DtEvent, Scenario, Surface};
     use crate::rules::content::HeroClass;
+    use crate::rules::ships::Ship;
     use crate::rules::world::testkit::*;
     use std::sync::Arc;
 
@@ -4984,6 +5022,100 @@ mod tests {
         let a = &g.world.armies[0];
         assert_eq!(a.tile(&g.world.map), (5, 2));
         assert_eq!(a.troops[0].hurt, 20);
+    }
+
+    /// The beta's opcode 20 free-cell test (beta fix97: 0x48b3133): an active army takes the
+    /// first cell of the rings 0..=4 around the place — each ring whole, row by row from the
+    /// top left — that is on the map, not the player's, carries no army, hero or parked ship,
+    /// and its own cost map allows: the ship map when it sails, the land map otherwise. When
+    /// no cell is free that way the rings run again without the terrain, and when still
+    /// nothing is free the army stays. The place IS its cell and nothing happens at all
+    /// (beta fix97: 0x48b32a8).
+    #[test]
+    fn beta_opcode_20_the_army_takes_the_first_free_cell() {
+        // The place itself is free: the army takes it, its route dropped.
+        let mut s = world(vec![op(20, 9, 7, 3)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, |g| {
+            g.world.armies[0].path = vec![(1, 1), (2, 2)];
+        });
+        let a = &g.world.armies[0];
+        assert_eq!((a.tile(&g.world.map), a.post), ((9, 7), (9, 7)));
+        assert!(a.path.is_empty(), "the route is dropped");
+        // The place taken by another army: the next cell in ring order — ring 1's top left.
+        let mut s = world(vec![op(20, 9, 7, 3)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)]), army(4, 9, 7, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (8, 6));
+        // The place is the player's cell — the hero at (2, 2) stands on it.
+        let mut s = world(vec![op(20, 2, 2, 3)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (1, 1));
+        // The place carries the hero's parked ship.
+        let mut s = world(vec![op(20, 9, 7, 3)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, |g| {
+            g.ship = Some(Ship { tile: (9, 7), aboard: false });
+        });
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (8, 6));
+        // A ship army — it stands on water at the start (ai.md §13) — lands on the water
+        // place; a land army does not: the water fails its cost map, ring 1's grass takes it.
+        let mut s = world(vec![op(20, 9, 7, 3)]);
+        set(&mut s, 5, 2, Surface::ShallowsFords);
+        set(&mut s, 9, 7, Surface::ShallowsFords);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (9, 7), "the ship army lands on water");
+        let mut s = world(vec![op(20, 9, 7, 3)]);
+        set(&mut s, 9, 7, Surface::ShallowsFords);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (8, 6), "a land army does not");
+        // Only blocked cells around — deep sea over the whole 9×9 of the rings: pass 1 finds
+        // nothing, pass 2 puts the army on the blocked place itself.
+        let mut s = world(vec![op(20, 9, 7, 3)]);
+        for y in 3..=11 {
+            for x in 5..=13 {
+                set(&mut s, x, y, Surface::DeepSea);
+            }
+        }
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (9, 7), "pass 2: the blocked place");
+        // Everything taken — the hero at (0, 0) and eight armies on the whole 3×3 map, the
+        // moving one at (2, 2) among them: nothing found in either pass, it stays.
+        let mut s = scenario(3, 3);
+        s.header.heroes[0] = hero(0, 0, 100, &[troop(4, 0, 1)]);
+        s.events = vec![op(20, 1, 1, 3)];
+        s.armies = vec![
+            army(3, 2, 2, -2, &[troop(4, 0, 2)]),
+            army(4, 1, 0, -2, &[troop(4, 0, 2)]),
+            army(5, 2, 0, -2, &[troop(4, 0, 2)]),
+            army(6, 0, 1, -2, &[troop(4, 0, 2)]),
+            army(7, 1, 1, -2, &[troop(4, 0, 2)]),
+            army(8, 2, 1, -2, &[troop(4, 0, 2)]),
+            army(9, 0, 2, -2, &[troop(4, 0, 2)]),
+            army(10, 1, 2, -2, &[troop(4, 0, 2)]),
+        ];
+        let g = fire(Build::CommunityBeta121, &s, |g| {
+            g.world.armies[0].path = vec![(0, 0)];
+        });
+        let a = &g.world.armies[0];
+        assert_eq!(a.tile(&g.world.map), (2, 2), "nothing found: it stays");
+        assert_eq!(a.path, vec![(0, 0)], "the route too");
+        // The place IS its cell: nothing happens, the route and the patrol box too.
+        let mut s = world(vec![op(20, 5, 2, 3)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, |g| {
+            let a = &mut g.world.armies[0];
+            a.path = vec![(1, 1), (2, 2)];
+            a.box_centre = Some((12, 10));
+        });
+        let a = &g.world.armies[0];
+        assert_eq!((a.tile(&g.world.map), a.post), ((5, 2), (5, 2)));
+        assert_eq!(a.path, vec![(1, 1), (2, 2)], "the route too");
+        assert_eq!(a.box_centre, Some((12, 10)), "the patrol box too");
     }
 
     /// The beta's opcode 23 moves hit points (beta fix97: 0x47a2633): the mana percent of
