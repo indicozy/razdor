@@ -1265,7 +1265,8 @@ fn show_fallback_art(game: &Game, spell: u32, at: Tile) -> &'static str {
 }
 
 /// The beta's function 24's show on its way: the camera glides to the cell (the original's
-/// 900 ms cosine, 0x4af96c, skipped within 300 of its pixels, 0x4afa98), the spell's animation
+/// 900 ms cosine, 0x47a2bdb, skipped only when it is there already: the 300 px of a cast spell,
+/// 0x4afa98, are not asked), the spell's animation
 /// plays there with its sound, then the camera glides back to the hero — unless the show
 /// stays (0x47a2dbd). All its timing is the presentation clock ([`MapView::show_clock`]), the
 /// one the reveals run on, so time stands still with it (the map's tick waits).
@@ -1316,9 +1317,8 @@ impl SpellShowFx {
             from: view.look.unwrap_or(game.display_pos()),
             art,
         };
-        // Within 300 of the original's pixels there is no glide (0x4afa98): the effect plays
-        // at once.
-        if glide_distance(game, show.from, center) <= 300.0 {
+        // The camera there already, to the pixel: no glide (0x47a2c6f), the effect plays at once.
+        if glide_distance(game, show.from, center) < 1.0 {
             show.phase = ShowPhase::Play;
             show.begin_play(game, show_now);
         }

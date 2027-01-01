@@ -1963,7 +1963,7 @@ impl MapSounds {
             }
         };
         let volume = match l.slot {
-            LoadSlot::Looped(_) if self.loop_waits() => 0.0,
+            LoadSlot::Looped(takes_music) if self.loop_waits(takes_music) => 0.0,
             _ => map_volume(gain, l.volume),
         };
         if log {
@@ -1988,7 +1988,7 @@ impl MapSounds {
         if self.single.as_ref().is_some_and(|(s, _)| s.ends <= now) {
             self.single = None;
         }
-        let looped = if self.loop_waits() { 0.0 } else { gain };
+        let looped = if self.looped.as_ref().is_some_and(|(_, takes)| self.loop_waits(*takes)) { 0.0 } else { gain };
         let sounds = self.single.iter_mut().map(|(s, _)| (s, gain)).chain(self.looped.iter_mut().map(|(s, _)| (s, looped))).chain(self.battle.iter_mut().map(|s| (s, gain)));
         for (s, gain) in sounds {
             let volume = map_volume(gain, s.volume);
@@ -2004,10 +2004,11 @@ impl MapSounds {
         self.battle.is_some() || self.loading.iter().any(|l| l.slot == LoadSlot::Battle)
     }
 
-    /// The looped sound is not heard: a mode 1 single plays, or the battle has music of its own
-    /// (a file, or the game's theme asked for).
-    fn loop_waits(&self) -> bool {
-        self.single.as_ref().is_some_and(|(_, mode)| *mode == 1) || self.battle_theme || self.battle_has_music()
+    /// A looped sound is not heard: a mode 1 single plays, or the battle has music of its own. The
+    /// game's theme asked for (file −1) silences only a mode 2 one (`takes_music`), a mode 3 one
+    /// plays on with it (0x48b4fc2).
+    fn loop_waits(&self, takes_music: bool) -> bool {
+        self.single.as_ref().is_some_and(|(_, mode)| *mode == 1) || (self.battle_theme && takes_music) || self.battle_has_music()
     }
 
     /// Whether the game's own map music or battle theme yields to this function's sounds: to a
@@ -2988,20 +2989,21 @@ mod real_install_bytes {
         assert!(cut_map_sound(pcm(8000, 6, 2)).is_err());
     }
 
-    /// Who is heard without a sound made: the battle's own theme (-1) silences a looped sound and
-    /// gives the music back to the game; the stop leaves the battle's choice; its end drops it.
+    /// Who is heard without a sound made: the battle's own theme (-1) silences a mode 2 looped
+    /// sound, not a mode 3 one, and gives the music back to the game; the stop leaves the battle's choice; its end drops it.
     #[test]
     fn the_battles_theme_of_the_game_beats_the_looped_sound() {
         let mut m = MapSounds::default();
-        assert!(!m.loop_waits() && !m.music_taken());
+        assert!(!m.loop_waits(true) && !m.music_taken());
         m.battle_started(Path::new("/nowhere"), &[(7, 100), (-1, 100)]);
-        assert!(m.loop_waits() && !m.music_taken(), "file 7 is not there, the game's theme follows");
+        assert!(m.loop_waits(true) && !m.music_taken(), "file 7 is not there, the game's theme follows");
+        assert!(!m.loop_waits(false), "mode 3 plays on with the game's theme");
         m.stop_all();
-        assert!(m.loop_waits());
+        assert!(m.loop_waits(true));
         m.battle_over();
-        assert!(!m.loop_waits());
+        assert!(!m.loop_waits(true));
         m.battle_started(Path::new("/nowhere"), &[(7, 100)]);
-        assert!(!m.loop_waits() && !m.music_taken(), "a missing file: as if nothing was set");
+        assert!(!m.loop_waits(true) && !m.music_taken(), "a missing file: as if nothing was set");
     }
 
     /// The function 25's file beside the map: the folder with the map's name (compared ignoring
