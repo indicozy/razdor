@@ -63,7 +63,7 @@ pub(super) fn unit_stat_lines(content: &Content, u: &Unit, wage: i32) -> Vec<Str
     let s = u.stats(content);
     let need = u.xp_to_next(content);
     let mut lines = vec![
-        razdor::trf!("{level}   next level in {left} XP", level = level_label(u.level, u.xp, need), left = (need - u.xp).max(0)),
+        razdor::trf!("{level}   next level in {left} XP", level = level_label(u.level, u.xp, need), left = need.saturating_sub(u.xp).max(0)),
         razdor::trf!("Per level: {gains}", gains = level_gains(content, u.def)),
         razdor::trf!("Hits {hp}/{max}   {attack}", hp = u.hp, max = s.max_hp(), attack = attack_line(&s)),
         razdor::trf!("Defence {blow} melee / {shot} ranged", blow = s[Stat::DefenceBlow], shot = s[Stat::DefenceShot]),

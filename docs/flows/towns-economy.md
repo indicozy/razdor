@@ -126,6 +126,15 @@ the goods or the pack (`BuildingView::selling`): «Инвентарь» and «Т
 original's 0x479bbc), the description pane swaps sides with the list; the filter (Razdor's) takes
 the column titles' line only while it is used (`item_filter::field_with`).
 
+**Beta 1.2.1 trade** (the spec: `docs/reference/original-mechanics/community-beta-1.2.1.md` §4).
+On the beta build the bonus tests read a living bearer only (`squad_living_has`): a dead WarEconomy,
+AddPayment, Merchant or MasterMerchant unit does not count. WarEconomy cuts the hire cost to
+×67/100 (`hire_price` in `src/rules/game.rs`) and the army's pay to ×50% (`beta_bill_cut` in
+`src/rules/economy.rs`; else ×70% with AddPayment, never both). MasterMerchant widens the buy and
+the sell marks (`has_master_merchant`). The sale and the buy price follow the spec's paths
+(`sell_price`, `buy_price`), the tags come through `location_tags` and `src/rules/tags.rs`; the
+restock with the tags and the village offers are the `restock_market` and `visit_village` paths.
+
 **List look** (economy.md §2, "How the market and sanctuary lists are drawn"). Both lists
 use the original's column widths scaled to the list (`list_columns`): pictures, names left,
 prices centred in their column, each title centred over its column. The market's

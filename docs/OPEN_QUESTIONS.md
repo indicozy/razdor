@@ -8,6 +8,47 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
 
 ## Open
 
+- **Function 20 for the player (2027-01-02, beta 1.2.1).** The exe writes the clamped cell with no
+  search (0xc33d50); Razdor's `teleport_player` (`src/rules/script.rs`) looks for a free cell up to
+  8 rings away, in 1.2 too. The 14-ring case of the beta's function 20 is not read.
+  To settle: teleport the player onto a taken or blocked cell in the exe, then decide.
+
+- **Function 22's passed-over screens (2027-01-01, beta 1.2.1 notes).** While the switch is set the
+  exe keeps the formation by unit place (0x47a273c, 0x47a27b4) and passes over the defeat checks
+  (0x47a2867, 0x47a288b, 0x47a28a3), but the exact screens passed over are not checked. Razdor's
+  `set_defeat_off` (`src/rules/script.rs`) sets `defeat_off`; `army_fallen` (`src/rules/magic.rs`)
+  skips the defeat and `settle_battle` (`src/rules/game.rs`) rebuilds the formation (the test
+  `beta_function_22_switches_the_defeat_off` in `src/rules/script.rs`).
+  To settle: read the three screens in the exe and compare a lost battle under the switch.
+
+- **A controlled unit attacking itself (2027-01-01, beta 1.2.1 notes).** In the exe the second
+  mouse event on the controlled enemy unit's own card (0x47a6d0f, most likely the right button, not
+  proven) makes it attack itself. Razdor leaves this route out; `src/ui/battle_view.rs` handles the
+  Control marks (0x47a6813) without it.
+  To settle: prove what 0x47a6d0f is in the exe, then decide whether Razdor keeps the route out.
+
+- **The map's looped sound during a battle (2027-01-02, beta 1.2.1).** The exe pauses the looped
+  sound for a battle's own music and goes on from the same place (0x48b4fe2, 0x48b5108). Razdor's
+  sound output cannot pause: the sound runs on unheard (`loop_waits`, `src/ui/audio.rs`).
+  To settle: a pause in the sound layer, if a map ever needs it.
+
+- **Suicide after a DeathCurse (2027-01-02, beta 1.2.1).** When the target's DeathCurse has already
+  removed the Suicide attacker, the exe calls the death routine 0x489f50 again with the same list
+  place, which may take the next unit. Razdor does not. A rare original bug.
+  To settle: provoke it in the exe; the owner decides whether Razdor copies it.
+
+- **Negative experience and the AI (2027-01-02, beta 1.2.1).** Function 13 can leave a unit's
+  experience below 0; the AI's square root of it (`src/rules/ai.rs`) is then not a number and the
+  unit is not picked. What the exe's own root gives there is not read.
+  To settle: read the exe's function for a negative value.
+
+- **The army count limit (2027-01-01, beta 1.2.1 notes).** The exe's refusal texts say 1022 armies
+  (0x26e02eb, 0x26e0339) and the game ends above 1022 (0x26e01b1); the DTWX kind 1 routing takes
+  an index below 0x404 (= 1028); another count seen goes to 1023. Razdor has no army-count limit
+  (no `1022` or `0x404` in `src/rules` and `src/dt`; the `1..=1023` in `src/rules/tags.rs` is item
+  numbers).
+  To settle: find the real check in the exe and say which of 1022, 1023 and 1028 is the limit.
+
 - **Windows crash 0xC0000005 two seconds after a map opens (1.7.4, telemetry, 2026-12-17, backlog 1742).** One report,
   one device (Windows 11, AMD graphics), map «Начало пути». Cause unknown.
   - Known: the fault is at razdor+0xcdde34, an instruction boundary that does not exist in the code as compiled, reached by a
