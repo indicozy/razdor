@@ -5143,3 +5143,280 @@ fn beta_a_recorded_act_is_the_players_for_the_unit_his_mark_gives_him() {
     let report = bt.max_choice(MaxBudget::fixed(6, 20_000)).unwrap();
     assert!(bt.max_move_is_legal(report.choice), "the mark's plan is a legal move");
 }
+
+// --- the Community Update beta 1.2.1's Suicide: the blow ends at the site (part 5) -------------
+
+#[test]
+fn beta_suicide_removes_its_unit_at_once_in_melee_shot_and_magic() {
+    // Beta (0x4791dcd): after its hostile hit the Suicide unit is removed at once by the
+    // game's own removal routine (0x489f50) — off its side's list, off its cell, the living
+    // count down, `suicided` never set — where 1.2 lets it wait in the list until a counter
+    // blow or the next turn's tick removes it (community_row16_a). The blow's own damage and
+    // the target's state stay as they are.
+    // Melee: the hit lands, the attacker is gone, the battle goes on with the other unit.
+    let mut bt = on_build(BETA, vec![bonus(66, Bonus::Suicide, warrior(66, 30, 0))], &[(66, f(2)), (10, f(3))], &[(18, f(2)), (18, f(3))]);
+    let hit = bt.act(2).unwrap();
+    assert_eq!((hit.amount, hit.killed, hit.actor_died, hit.counter), (30, false, true, None));
+    let f0 = &bt.fighters[0];
+    assert_eq!((f0.alive(), f0.listed(), f0.suicided, f0.hp), (false, false, false, 0));
+    assert_eq!(bt.at(Team::Player, f(2)), None, "the cell is free");
+    assert_eq!(bt.living(Team::Player).count(), 1, "the side's list lost it");
+    assert_eq!(bt.active(), Some(1), "the turn goes on");
+    assert!(bt.log.iter().any(|l| l.contains("gives its life")), "the log line stays");
+    // Shot: the same from the back row. The front-row ally keeps it there: the battle-window
+    // fix of 4d2141 moves a lone back row into the front.
+    let mut bt = on_build(BETA, vec![bonus(67, Bonus::Suicide, shooter(67, 30)), warrior(10, 30, 5)], &[(67, b(2)), (10, f(0))], &[(18, f(2))]);
+    let hit = bt.act(2).unwrap();
+    assert!(hit.amount > 0 && hit.actor_died && !hit.killed);
+    let f0 = &bt.fighters[0];
+    assert_eq!((f0.alive(), f0.listed(), f0.suicided), (false, false, false));
+    assert_eq!(bt.at(Team::Player, b(2)), None, "the cell is free");
+    // Magic: a curse of a Suicide Death mage removes the mage too (the site is after Drying
+    // and the mage's poison, before everything that follows). The ally keeps the mage in the
+    // back row, from where a mage reaches every enemy.
+    let mut bt = on_build(BETA, vec![bonus(68, Bonus::Suicide, mage(68, 30, MagicSchool::Death, MagicDirection::ToEnemy)), warrior(10, 30, 5)], &[(68, b(2)), (10, f(0))], &[(18, f(3))]);
+    let hit = bt.act(2).unwrap();
+    assert_eq!((hit.kind, hit.actor_died), (ActionKind::Curse, true));
+    let f0 = &bt.fighters[0];
+    assert_eq!((f0.alive(), f0.listed(), f0.suicided), (false, false, false));
+    assert_eq!(bt.outcome(), Outcome::Ongoing, "the enemy stands");
+}
+
+#[test]
+fn beta_suicide_attacker_takes_no_counter_blow() {
+    // Beta (0x48b5a5): the blow ends at the Suicide site, before the target's counter blow —
+    // the removed attacker is not hit back, and the counterblower's blow never lands. 1.2:
+    // the waiting unit takes the counter blow, and the counter blow removes it (row16).
+    let bomber = bonus(66, Bonus::Suicide, warrior(66, 30, 0));
+    let chief = bonus(126, Bonus::Counterblow, UnitDef { hits: 300, ..warrior(126, 25, 0) });
+    let mut bt = on_build(BETA, vec![bomber.clone(), chief.clone()], &[(66, f(2)), (10, f(3))], &[(126, f(2))]);
+    let hit = bt.act(2).unwrap();
+    assert_eq!(hit.counter, None, "no counter blow");
+    assert!(!bt.log.iter().any(|l| l.contains("hits back")), "no counter blow in the log");
+    assert!(!bt.fighters[0].listed(), "the attacker is gone");
+    assert_eq!(bt.fighters[2].hp, 270, "the counterblower took only the blow");
+    // 1.2: the waiting unit is hit back for 0 and removed by the counter blow.
+    let mut bt = on_build(TWELVE, vec![bomber, chief], &[(66, f(2)), (10, f(3))], &[(126, f(2))]);
+    let hit = bt.act(2).unwrap();
+    assert_eq!(hit.counter, Some(0));
+    assert!(!bt.fighters[0].listed());
+}
+
+#[test]
+fn beta_suicide_attacker_keeps_no_vampirism_heal() {
+    // Beta (0x48b5a5): the blow ends at the Suicide site, before the attacker's vampirism
+    // (the melee chain's step 11): the removed attacker takes no HP back. 1.2: its vampirism
+    // gives it HP while it waits (row16). The magic strike's vampirism is an exception: it
+    // runs before the chain, inside the spell's own application, and stays.
+    let leech = || UnitDef { vampirism: 50, ..bonus(66, Bonus::Suicide, warrior(66, 30, 0)) };
+    let mut bt = on_build(BETA, vec![leech()], &[(66, f(2)), (10, f(3))], &[(18, f(2))]);
+    bt.act(2).unwrap();
+    let f0 = &bt.fighters[0];
+    assert_eq!((f0.hp, f0.alive(), f0.listed()), (0, false, false), "no heal: gone at 0 HP");
+    // 1.2: the 50% vampirism on the 30 blow gives the waiting unit 15 HP back.
+    let mut bt = on_build(TWELVE, vec![leech()], &[(66, f(2)), (10, f(3))], &[(18, f(2))]);
+    bt.act(2).unwrap();
+    assert_eq!((bt.fighters[0].hp, bt.fighters[0].suicided), (15, true));
+    // The magic strike: the spell's own vampirism (the Death school's strike heals the caster)
+    // runs before the chain, inside the spell's application, in both builds — but the Suicide
+    // site zeroes the HP after it, so the heal leaves no trace in the end; the builds differ in
+    // what stays of the mage. The ally keeps the mage in the back row; the weakened enemy
+    // turns the spell into a strike.
+    let leecher = UnitDef { vampirism: 50, ..bonus(68, Bonus::Suicide, mage(68, 30, MagicSchool::Death, MagicDirection::ToEnemy)) };
+    let mut bt = on_build(BETA, vec![leecher.clone(), warrior(10, 30, 5)], &[(68, b(2)), (10, f(0))], &[(18, f(3))]);
+    bt.fighters[2].mods.attack = -5;
+    let hit = bt.act(2).unwrap();
+    let f0 = &bt.fighters[0];
+    assert_eq!(hit.kind, ActionKind::Strike, "the weakened target is struck");
+    assert_eq!((f0.hp, f0.listed(), f0.suicided), (0, false, false), "the site takes it at 0 HP");
+    assert!(bt.fighters[2].hp < 200, "the strike landed");
+    // 1.2: the blow goes on; the mage waits off the field, the heal covered by the zero.
+    let mut bt = on_build(TWELVE, vec![leecher, warrior(10, 30, 5)], &[(68, b(2)), (10, f(0))], &[(18, f(3))]);
+    bt.fighters[2].mods.attack = -5;
+    bt.act(2).unwrap();
+    let f0 = &bt.fighters[0];
+    assert_eq!((f0.hp, f0.suicided, f0.regen), (0, true, -99), "the blow went on: it waits");
+}
+
+#[test]
+fn beta_suicide_blow_kills_a_fate_gift_target_for_good() {
+    // Beta (0x48b5a5): the on-hit block never runs for the Suicide blow, so FateGift does not
+    // save the target at 0 HP: it dies for good, the hit counts as a kill, and the FateGift
+    // itself is never consumed. 1.2: the save spares it at the +20% max HP (0x48a9f1).
+    let bomber = bonus(66, Bonus::Suicide, warrior(66, 60, 0));
+    let lucky = bonus(94, Bonus::FateGift, UnitDef { hits: 40, ..warrior(94, 20, 4) });
+    let mut bt = on_build(BETA, vec![bomber.clone(), lucky.clone()], &[(66, f(2))], &[(94, f(3))]);
+    let hit = bt.act(1).unwrap();
+    assert!(hit.killed && hit.actor_died, "the kill counts, the attacker is gone");
+    let t = &bt.fighters[1];
+    assert!(!t.alive() && !t.listed(), "the target dies for good");
+    assert!(t.base.bonuses.contains(&Bonus::FateGift), "the save never ran: it is not consumed");
+    // 1.2: the blow kills, FateGift saves it at 40 + 20% and consumes itself.
+    let mut bt = on_build(TWELVE, vec![bomber, lucky], &[(66, f(2))], &[(94, f(3))]);
+    let hit = bt.act(1).unwrap();
+    assert!(!hit.killed && hit.actor_died);
+    let t = &bt.fighters[1];
+    assert!(t.alive() && t.hp == 48, "spared by fate");
+    assert!(!t.base.bonuses.contains(&Bonus::FateGift), "the save is consumed");
+}
+
+#[test]
+fn beta_suicide_blow_leaves_no_stun_and_no_neutralize_on_the_target() {
+    // Beta (0x48b5a5): the blow ends at the Suicide site, before Stun and the on-hit block:
+    // the surviving target takes no initiative loss and keeps its bonuses. 1.2: the waiting
+    // attacker still Stuns (−30% of the initiative) and Neutralizes (the bonuses go).
+    let bomber = bonus(66, Bonus::Suicide, warrior(66, 30, 0));
+    let lucky = bonus(88, Bonus::FateGift, UnitDef { hits: 300, ..warrior(88, 1, 20) });
+    let struck = |build: Build| {
+        let mut bt = on_build(build, vec![bomber.clone(), lucky.clone()], &[(66, f(2))], &[(88, f(2))]);
+        bt.fighters[0].base.bonuses.push(Bonus::Stun);
+        bt.fighters[0].base.bonuses.push(Bonus::Neutralize);
+        let hit = bt.act(1).unwrap();
+        (hit.killed, bt.fighters[1].mods.initiative, bt.fighters[1].base.bonuses.contains(&Bonus::FateGift))
+    };
+    assert_eq!(struck(BETA), (false, 0, true), "no Stun, no Neutralize");
+    assert_eq!(struck(TWELVE), (false, -3, false), "1.2: the waiting blow still lands them");
+}
+
+#[test]
+fn beta_suicide_of_a_last_unit_ends_the_battle() {
+    // Beta (0x489f50, 0x48b67b): the side whose last unit gives its life is gone at once and
+    // the end check ends the battle there — no waiting turn for a removed unit. 1.2: the
+    // waiting unit keeps its side in the battle until the next turn's tick (row16).
+    let bomber = bonus(66, Bonus::Suicide, warrior(66, 30, 0));
+    let mut bt = on_build(BETA, vec![bomber.clone()], &[(66, f(2))], &[(18, f(2)), (18, f(3))]);
+    bt.act(1).unwrap();
+    assert_eq!((bt.outcome(), bt.end_reason(), bt.active()), (Outcome::Defeat, Some(EndReason::Wiped), None), "the side is gone");
+    // 1.2: the waiting unit holds its side in the battle.
+    let mut bt = on_build(TWELVE, vec![bomber], &[(66, f(2))], &[(18, f(2)), (18, f(3))]);
+    bt.act(1).unwrap();
+    assert_eq!(bt.outcome(), Outcome::Ongoing);
+    // Both sides' last units: the blow kills the enemy's last one and the attacker gives its
+    // life — both sides are gone; the battle ends as a defeat (a beaten player stays beaten).
+    let killer = bonus(66, Bonus::Suicide, warrior(66, 60, 0));
+    let mut bt = on_build(BETA, vec![killer], &[(66, f(2))], &[(10, f(2))]);
+    let hit = bt.act(1).unwrap();
+    assert!(hit.killed && hit.actor_died, "the kill counts, the attacker is gone");
+    assert_eq!((bt.living(Team::Player).count(), bt.living(Team::Enemy).count()), (0, 0));
+    assert_eq!((bt.outcome(), bt.end_reason()), (Outcome::Defeat, Some(EndReason::Wiped)));
+}
+
+#[test]
+fn beta_suicide_splash_hits_no_neighbour() {
+    // Beta (0x48b5a5): the blow ends at the Suicide site, before the Splash recording: the
+    // neighbours take nothing and no Splash follow-up runs. 1.2: the waiting attacker still
+    // splashes its neighbours (row35).
+    let bomber = bonus(66, Bonus::Suicide, warrior(66, 50, 0));
+    let fight = |build: Build| {
+        let mut bt = on_build(build, vec![bomber.clone()], &[(66, f(2))], &[(18, f(1)), (18, f(2)), (18, f(3))]);
+        bt.fighters[0].base.bonuses.push(Bonus::Splash);
+        let hit = bt.act(2).unwrap();
+        (hit.amount, hit.splash.clone(), [bt.fighters[1].hp, bt.fighters[3].hp], bt.fighters[0].listed())
+    };
+    let (amount, splash, neighbours, listed) = fight(BETA);
+    assert!(amount > 0 && splash.is_empty(), "the blow lands, the splash never records");
+    assert_eq!(neighbours, [200, 200], "the neighbours take nothing");
+    assert!(!listed, "the attacker is gone");
+    let (amount, splash, neighbours, _) = fight(TWELVE);
+    assert_eq!(amount, 40, "1.2: the same blow");
+    assert_eq!(splash, vec![(1, 19), (3, 19)], "the neighbours are hit");
+    assert_eq!(neighbours, [181, 181]);
+}
+
+#[test]
+fn beta_suicide_leaves_no_stale_mark_or_record_behind() {
+    // Beta (0x48b5a5, 0x47a65e6): the removed attacker leaves nothing behind. No Amok mark
+    // goes on its target (the mark block checks the actor is alive); the target's Redirect
+    // and LifeDebt keep working around the gone attacker; its cell and its side's list hold
+    // no index to it any more.
+    // The mark: an Amok Suicide warrior's blow marks nothing — its author is down at once.
+    let mut bt = on_build_rounds(BETA, (0, 0, 0), vec![bonus(90, Bonus::Amok, warrior(90, 50, 0))], &[(90, f(2))], &[(18, f(1))]);
+    bt.fighters[0].base.bonuses.push(Bonus::Suicide);
+    bt.act(1).unwrap();
+    assert_eq!(bt.fighters[1].mark, None, "the author is down: no mark");
+    assert!(!bt.fighters[0].listed());
+    // The Redirect: the blow goes to the Redirect unit as usual, the attacker is gone.
+    let redir = bonus(88, Bonus::Redirect, UnitDef { hits: 50, ..warrior(88, 1, 0) });
+    let mut bt = on_build(BETA, vec![bonus(87, Bonus::Suicide, warrior(87, 30, 0)), redir, warrior(89, 1, 0)], &[(87, f(0))], &[(88, f(0)), (89, f(2))]);
+    bt.melee_case(0, 2, ActionKind::Melee, &mut None);
+    assert_eq!((bt.fighters[1].hp, bt.fighters[2].hp), (5, 50), "the Redirect unit took the blow");
+    assert!(!bt.fighters[0].listed(), "the attacker is gone");
+    // The LifeDebt: the target's debt settles at its regeneration as usual, around the gone
+    // attacker.
+    let big = bonus(88, Bonus::LifeDebt, UnitDef { hits: 300, regen: 10, ..warrior(88, 1, 0) });
+    let mut bt = on_build(BETA, vec![bonus(87, Bonus::Suicide, warrior(87, 100, 0)), big], &[(87, f(0))], &[(88, f(2))]);
+    bt.melee_case(0, 1, ActionKind::Melee, &mut None);
+    let f = &bt.fighters[1];
+    assert_eq!((f.hp, f.debt, f.owed, f.regen), (300, 100, 33, -23), "the debt settles as any hit's");
+    assert!(!bt.fighters[0].listed());
+    bt.regenerate(1);
+    let f = &bt.fighters[1];
+    assert_eq!((f.hp, f.debt, f.owed, f.regen), (230, 0, 0, 10), "the settlement runs");
+}
+
+#[test]
+fn beta_whole_battles_of_suicide_units_end() {
+    // The whole battle of Suicide units with the AI on both sides: every setup ends, by arms
+    // or at the turn limit. A removed attacker is off the AI's search and the cell map at
+    // once, so the battle never stalls on it. The battle is deterministic (no RNG), so the
+    // seeds pick the setups, not chances: who attacks first and which of the six units
+    // stands where rotate.
+    for seed in 0..12u32 {
+        let attacker = if seed % 2 == 0 { Team::Player } else { Team::Enemy };
+        let rot = (seed % 6) as usize;
+        // The roster: 90, 91 Suicide warriors and shooters 30, 92 plain warrior 30/5, 93 the
+        // 200 HP bag, 94 the Life healer, 95 the Suicide Death mage; the rotation moves the
+        // seats.
+        let roster: Vec<UnitDef> = (0..6)
+            .map(|i| {
+                let id = 90 + i as u32;
+                match i {
+                    0 => bonus(id, Bonus::Suicide, warrior(id, 30, 5)),
+                    1 => bonus(id, Bonus::Suicide, shooter(id, 30)),
+                    2 => warrior(id, 30, 5),
+                    3 => UnitDef { hits: 200, ..warrior(id, 10, 0) },
+                    4 => mage(id, 20, MagicSchool::Life, MagicDirection::ToAlly),
+                    _ => bonus(id, Bonus::Suicide, mage(id, 30, MagicSchool::Death, MagicDirection::ToEnemy)),
+                }
+            })
+            .collect();
+        let mut c = match Arc::try_unwrap(content_with(roster, Formation::WIDE)) {
+            Ok(c) => c,
+            Err(_) => unreachable!("freshly made"),
+        };
+        c.options.build = BETA;
+        c.options.drain_rule = BETA.drain_rule();
+        let c = Arc::new(c);
+        let seat = |k: usize| 90 + ((rot + k) % 6) as u32;
+        let player = [(seat(0), f(2)), (seat(1), f(3)), (seat(2), b(2))];
+        let enemies = [(seat(3), f(1)), (seat(4), f(2)), (seat(5), b(2))];
+        let mut bt = prepared(&c, &player, &enemies, attacker);
+        let outcome = bt.auto_play_to_end();
+        assert_ne!(outcome, Outcome::Ongoing, "seed {seed}: the battle ends");
+        assert!(bt.round <= c.options.battle_end_turn as u32, "seed {seed}: round {}", bt.round);
+    }
+}
+
+#[test]
+fn beta_god_keeps_a_players_suicide_unit_alive() {
+    // The `god` exception stays on beta: the player's Suicide unit gives no life and the blow
+    // goes on past the site (0x4791dcd) — the counter blow and all. The cheat guards the
+    // player's side only: an enemy's Suicide unit is removed even under it.
+    let kamikaze = bonus(62, Bonus::Suicide, warrior(62, 50, 0));
+    let chief = bonus(126, Bonus::Counterblow, UnitDef { hits: 300, ..warrior(126, 25, 0) });
+    let mut bt = on_build(BETA, vec![kamikaze, chief], &[(62, f(2)), (10, f(3))], &[(126, f(2))]);
+    bt.god = true;
+    let hit = bt.act(2).unwrap();
+    let f0 = &bt.fighters[0];
+    assert_eq!((f0.hp, f0.alive(), f0.suicided, f0.listed()), (50, true, false, true), "the unit keeps its life");
+    assert_eq!(hit.counter, Some(0), "the chain went on: the counter blow landed, for 0 under god");
+    assert_eq!(bt.outcome(), Outcome::Ongoing, "the battle goes on");
+    // The enemy's Suicide attacker gives its life even under `god`.
+    let mut bt = on_build(BETA, vec![bonus(62, Bonus::Suicide, warrior(62, 50, 0))], &[(10, f(3))], &[(62, f(2))]);
+    bt.god = true;
+    bt.current = Some(1);
+    bt.fighters[1].actions = 1;
+    bt.act(0).unwrap();
+    assert!(!bt.fighters[1].listed(), "the enemy's Suicide unit is removed");
+    assert_eq!(bt.outcome(), Outcome::Victory, "its side is gone");
+}

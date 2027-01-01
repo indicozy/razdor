@@ -3121,7 +3121,11 @@ impl Battle {
             }
             self.refresh(id);
         }
-        self.suicide(id);
+        // Beta (0x48b5a5): the blow ends at the Suicide site; the rest of the chain is skipped.
+        if self.suicide(id, target) {
+            out.killed = !self.fighters[target].alive();
+            return out;
+        }
         if raw > 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = STRONG_POISON_REGEN;
         }
@@ -3199,7 +3203,11 @@ impl Battle {
             self.fighters[target].regen = POISON_REGEN;
         }
         self.berserk_target(target);
-        self.suicide(id);
+        // Beta (0x48b5a5): the blow ends at the Suicide site; the rest of the chain is skipped.
+        if self.suicide(id, target) {
+            out.killed = !self.fighters[target].alive();
+            return out;
+        }
         if raw != 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = STRONG_POISON_REGEN;
         }
@@ -3293,7 +3301,12 @@ impl Battle {
         if poisoned && self.fighters[id].has(Bonus::Poison) {
             self.fighters[target].regen = POISON_REGEN;
         }
-        self.suicide(id);
+        // Beta (0x48b5a5): the blow ends at the Suicide site; the rest of the chain is skipped
+        // (Exhaustion, PoisonS, Stun, the Splash recording, the on-hit block, the kill check).
+        if self.suicide(id, target) {
+            out.killed = !self.fighters[target].alive();
+            return out;
+        }
         if self.fighters[id].has(Bonus::Exhaustion) {
             let t = &mut self.fighters[target];
             for st in [Stat::ProtectLife, Stat::ProtectDeath, Stat::ProtectElemental] {
@@ -3420,19 +3433,34 @@ impl Battle {
         }
     }
 
-    /// Community `Suicide` after its unit's hostile hit (c2633c, c262a1, c261c1): HP 0,
+    /// Community `Suicide` after its unit's hostile hit (c2633c, c262a1, c261c1). 1.2: HP 0,
     /// regeneration −99, no manoeuvres and no actions left, off its record's row and column.
     /// It is not removed: it waits in its side's list until a counter blow removes it or the
-    /// next turn start's regeneration tick does (the original's).
-    fn suicide(&mut self, id: usize) {
+    /// next turn start's regeneration tick does (the original's), and the hit goes on.
+    /// Beta (0x4791dcd): the target's on-kill effects run as at the end of any hit
+    /// (0x48a3f0), the unit is removed at once by the game's own removal routine (0x489f50)
+    /// and the blow ends there (0x48b5a5) — everything after Suicide in the chain is skipped.
+    /// True when the blow ended, so the caller returns at once.
+    fn suicide(&mut self, id: usize, target: usize) -> bool {
         // Under the cheat console's `god` the player's unit keeps its life: it does not give it.
         if self.god && self.fighters[id].team == Team::Player {
-            return;
+            return false;
+        }
+        if !self.fighters[id].has(Bonus::Suicide) {
+            return false;
+        }
+        if self.opt().build.has_beta_features() {
+            // The target's on-kill effects first, the attacker still listed, so its
+            // DeathCurse or Ghost takes the attacker with it before the attacker gives its life.
+            self.kill_check(target, id);
+            self.fighters[id].hp = 0;
+            if self.log_on {
+                self.log.push(crate::trf!("{name} gives its life", name = self.fighters[id].name));
+            }
+            self.died(id);
+            return true;
         }
         let f = &mut self.fighters[id];
-        if !f.has(Bonus::Suicide) {
-            return;
-        }
         f.hp = 0;
         f.regen = SUICIDE_REGEN;
         f.base[Stat::Manevres] = 0;
@@ -3442,6 +3470,7 @@ impl Battle {
             self.log.push(crate::trf!("{name} gives its life", name = f.name));
         }
         self.refresh(id);
+        false
     }
 
     /// The Community on-hit block (c291d1, c296bc, c29984), in its order. `d` is the damage
