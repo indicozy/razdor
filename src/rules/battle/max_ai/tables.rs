@@ -226,6 +226,8 @@ impl Battle {
                 cur_initiative,
                 regen,
                 bleed,
+                debt,
+                owed,
                 reserve_move,
                 suicided,
                 surrender,
@@ -240,7 +242,7 @@ impl Battle {
             } = f;
             (unit, team, hp, slot, is_hero, squad_index, named, level, xp).hash(h);
             (base, stats, power, mods, drain, blessed, cursed).hash(h);
-            (actions, cur_initiative, regen, bleed, reserve_move, suicided, surrender, surrendered).hash(h);
+            (actions, cur_initiative, regen, bleed, debt, owed, reserve_move, suicided, surrender, surrendered).hash(h);
             (tactical, role, useful, taken, lost, ai_power, ai_role).hash(h);
         }
     }

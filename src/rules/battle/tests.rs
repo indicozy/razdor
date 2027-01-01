@@ -4407,3 +4407,291 @@ fn plain_roles_flip_a_god_strike_shooter_after_begin() {
 fn plain_roles_on_the_other_side_leave_the_roles_alone() {
     assert_eq!(enemy_ai_role(Some(Team::Player)), AiRole::Warrior);
 }
+
+// --- the Community Update beta 1.2.1's battle rules (part 3) -----------------------------------
+
+#[test]
+fn beta_enchants_curse_the_target_after_a_physical_hit() {
+    // beta: 0x4790fe6. The power is half of the attacker's base attack, through the target's
+    // protection of the enchant's school, then the curse's numbers (5, 10, 7): a blow 30 gives
+    // 15 — Life defence −(15/3 + 1) = −6 and attack −15/10 = −1, Death attack −(1 + 15/5) = −4
+    // and defence −15/10 = −1, Elemental initiative −(1 + 15/7) = −3. Life protection 50 takes
+    // 15 to 8: defence −(8/3 + 1) = −3, attack −8/10 = 0. A shot 20 gives 10: defence −4,
+    // attack −1. An attack 1 gives the power 0, nothing. 1.2 reads no enchant.
+    let struck = |build: Build, attacker: UnitDef, target: UnitDef, kind: ActionKind| {
+        let mut bt = on_build(build, vec![attacker, target], &[(87, f(0))], &[(88, f(2))]);
+        if kind == ActionKind::Shot {
+            bt.shot_case(0, 1, &mut None);
+        } else {
+            bt.melee_case(0, 1, kind, &mut None);
+        }
+        let m = &bt.fighters[1].mods;
+        (m.attack, m.defence, m.initiative)
+    };
+    let life = || bonus(87, Bonus::LifeEnchant, warrior(87, 30, 0));
+    let bag = || UnitDef { hits: 300, ..warrior(88, 1, 20) };
+    assert_eq!(struck(BETA, life(), bag(), ActionKind::Melee), (-1, -6, 0), "the Life enchant");
+    assert_eq!(struck(BETA, life(), bag(), ActionKind::LongStrike), (-1, -6, 0), "the long strike is a blow");
+    assert_eq!(struck(BETA, bonus(87, Bonus::DeathEnchant, warrior(87, 30, 0)), bag(), ActionKind::Melee), (-4, -1, 0), "the Death enchant");
+    assert_eq!(struck(BETA, bonus(87, Bonus::ElementalEnchant, warrior(87, 30, 0)), bag(), ActionKind::Melee), (0, 0, -3), "the Elemental enchant");
+    assert_eq!(struck(BETA, life(), UnitDef { hits: 300, protect_life: 50, ..warrior(88, 1, 20) }, ActionKind::Melee), (0, -3, 0), "the protection takes 15 to 8");
+    assert_eq!(struck(BETA, bonus(87, Bonus::LifeEnchant, shooter(87, 20)), bag(), ActionKind::Shot), (-1, -4, 0), "the shot's power is half of the AS");
+    assert_eq!(struck(BETA, bonus(87, Bonus::LifeEnchant, warrior(87, 1, 0)), bag(), ActionKind::Melee), (0, 0, 0), "the power 0 is nothing");
+    assert_eq!(struck(TWELVE, life(), bag(), ActionKind::Melee), (0, 0, 0), "1.2: no enchant");
+    assert_eq!(struck(TWELVE, bonus(87, Bonus::LifeEnchant, shooter(87, 20)), bag(), ActionKind::Shot), (0, 0, 0));
+}
+
+#[test]
+fn beta_life_debt_sends_a_hit_to_the_debt_settled_at_the_units_regeneration() {
+    // beta: 0x4791461, 0x4791504. A hit on a `LifeDebt` unit goes to the debt instead of the
+    // HP: the owed percent is min(999, (100 × debt + max/2) / max), integer, and the
+    // regeneration drops by the rise; the damage counters stay as for a normal hit. At the
+    // unit's own regeneration the owed percent returns to the regeneration, the debt comes due
+    // — round(maxHP × regen / 100) rounded half away from zero, minus the debt — and clears;
+    // a unit at 0 or less dies as by poison. 1.2 reads no LifeDebt.
+    let fight = |build: Build, attacker: UnitDef, target: UnitDef| {
+        let mut bt = on_build(build, vec![attacker, target], &[(87, f(0))], &[(88, f(2))]);
+        bt.melee_case(0, 1, ActionKind::Melee, &mut None);
+        let f = &bt.fighters[1];
+        let hit = (f.hp, f.debt, f.owed, f.regen, f.lost);
+        to_round(&mut bt, 2);
+        let f = &bt.fighters[1];
+        (hit, (f.hp, f.debt, f.owed, f.regen), f.alive())
+    };
+    // A 100 blow on a 300 HP unit of regen 10: the debt 100 owes (10000 + 150) / 300 = 33,
+    // the HP stays, the regen drops to −23, the counters take the 100. At the regeneration
+    // the 33 returns, the debt's 30 comes due: 300 × 10 / 100 = 30 − 100 = −70, the HP 230.
+    let big = || bonus(88, Bonus::LifeDebt, UnitDef { hits: 300, regen: 10, ..warrior(88, 1, 0) });
+    assert_eq!(
+        fight(BETA, warrior(87, 100, 0), big()),
+        ((300, 100, 33, -23, 100), (230, 0, 0, 10), true),
+        "the debt settles at the regeneration"
+    );
+    assert_eq!(
+        fight(TWELVE, warrior(87, 100, 0), big()),
+        ((200, 0, 0, 10, 100), (230, 0, 0, 10), true),
+        "1.2: the hit takes the HP"
+    );
+    // Rounding away from zero: a 30 blow on a 50 HP unit of regen 25 owes (3000 + 25) / 50 = 60,
+    // the regen −35; the settlement 50 × 25 / 100 = 12.5 rounds to 13, not 12: 13 − 60 = −17,
+    // the HP 33. 1.2: the HP 20, the settlement 12 (half to even), the HP 32.
+    let small = || bonus(88, Bonus::LifeDebt, UnitDef { hits: 50, regen: 25, ..warrior(88, 1, 0) });
+    assert_eq!(
+        fight(BETA, warrior(87, 30, 0), small()),
+        ((50, 30, 60, -35, 30), (33, 0, 0, 25), true),
+    );
+    assert_eq!(
+        fight(TWELVE, warrior(87, 30, 0), small()),
+        ((20, 0, 0, 25, 30), (32, 0, 0, 25), true),
+    );
+    // Death: a 60 blow capped at the 50 HP owes (5000 + 25) / 50 = 100, the regen −100; the
+    // settlement 0 − 50 = −50 takes the HP to 0 and the unit dies as by poison.
+    assert_eq!(
+        fight(BETA, warrior(87, 60, 0), bonus(88, Bonus::LifeDebt, UnitDef { hits: 50, ..warrior(88, 1, 0) })),
+        ((50, 50, 100, -100, 50), (0, 0, 0, 0), false),
+        "the debt kills as by poison"
+    );
+}
+
+#[test]
+fn beta_redirect_sends_a_damage_hit_to_the_first_redirect_unit_of_the_row() {
+    // beta: 0x479124e, 0x47912f5 (inside the damage routine 48a354), 0x4791392 (the stat
+    // rebuild). A `Redirect` unit has 70% of its max HP: 50 becomes 35. A damage hit aimed at a
+    // unit without the key in the front or back row goes to the first living unit with it in
+    // that row, the lowest column, instead: the 30 blow aimed at the warrior 89 of 50 HP goes
+    // to the Redirect unit 88 of 35 HP at the front 0, leaving it at 5 and 89 whole; the shot
+    // and the strike of the weakened 89 go the same way. The lowest of two Redirect units
+    // takes it; the aimed unit with the key keeps its hit; an aim in the reserve or in a row
+    // with no Redirect keeps its hit; when the unit that took the hit dies of it, the aimed
+    // one dies too. 1.2 reads no Redirect: the hit takes the aim and 88 starts whole at 50.
+    let redir = |id: u32| bonus(id, Bonus::Redirect, UnitDef { hits: 50, ..warrior(id, 1, 0) });
+    // The battle: the attacker 87 at the player front 0 and the enemies at their slots; every
+    // enemy but 89 is the Redirect unit of 50 HP, 89 the warrior of 1/0. Runs `act` on it
+    // and returns the enemies' HP in their order.
+    let fight = |build: Build, attacker: UnitDef, enemies: Vec<(u32, Slot)>, act: fn(&mut Battle)| -> Vec<i32> {
+        let mut us = vec![attacker];
+        for &(id, _) in &enemies {
+            us.push(if id == 89 { warrior(id, 1, 0) } else { redir(id) });
+        }
+        let mut bt = on_build(build, us, &[(87, f(0))], &enemies);
+        act(&mut bt);
+        (1..bt.fighters.len()).map(|i| bt.fighters[i].hp).collect()
+    };
+    let melee = |bt: &mut Battle| { bt.melee_case(0, 2, ActionKind::Melee, &mut None); };
+    let shot = |bt: &mut Battle| { bt.shot_case(0, 2, &mut None); };
+    let row = vec![(88, f(0)), (89, f(2))];
+    assert_eq!(fight(BETA, warrior(87, 30, 0), row.clone(), melee), vec![5, 50], "the 70% cap and the blow on the Redirect unit");
+    assert_eq!(fight(TWELVE, warrior(87, 30, 0), row.clone(), melee), vec![50, 20], "1.2: the blow takes the aim");
+    assert_eq!(fight(BETA, shooter(87, 30), row.clone(), shot), vec![5, 50], "the shot goes the same way");
+    // The aimed unit with the key keeps its hit: the blow aimed at 88 stays on it.
+    let on_key = |bt: &mut Battle| { bt.melee_case(0, 1, ActionKind::Melee, &mut None); };
+    assert_eq!(fight(BETA, warrior(87, 30, 0), row.clone(), on_key), vec![5, 50], "the aimed unit has the key");
+    // The lowest of two Redirect units takes it: 90 at the front 4 stays whole.
+    let two = vec![(88, f(0)), (89, f(2)), (90, f(4))];
+    assert_eq!(fight(BETA, warrior(87, 30, 0), two.clone(), melee), vec![5, 50, 35], "the lowest column takes it");
+    // When the unit that took the hit dies of it, the aimed one dies too: the 40 blow takes
+    // the 35 HP of 88 and 89 with it.
+    assert_eq!(fight(BETA, warrior(87, 40, 0), row.clone(), melee), vec![0, 0], "the aimed unit dies too");
+    // The spell: the weakened 89 turns it into a strike, and the strike goes to 88; 1.2 takes
+    // the aim.
+    let spell = |bt: &mut Battle| { bt.fighters[2].mods.attack = -5; bt.magic_case(0, 2); };
+    let caster = || mage(87, 30, MagicSchool::Death, MagicDirection::ToEnemy);
+    assert_eq!(fight(BETA, caster(), row.clone(), spell), vec![5, 50], "the strike goes to the Redirect unit");
+    assert_eq!(fight(TWELVE, caster(), row.clone(), spell), vec![50, 20], "1.2: the strike takes the aim");
+    // An aim in the reserve, and an aim in a row with no Redirect, keep their hit.
+    assert_eq!(fight(BETA, warrior(87, 30, 0), vec![(88, f(0)), (89, r(2))], melee), vec![35, 20], "the reserve aim keeps its hit");
+    assert_eq!(fight(BETA, warrior(87, 30, 0), vec![(88, f(0)), (89, b(2))], melee), vec![35, 20], "no Redirect in the back row");
+}
+
+#[test]
+fn beta_redirect_moves_only_the_hp_loss() {
+    // beta: 0x479124e sits inside the damage routine 48a354: the damage is worked out against
+    // the aimed unit and the other effects of the hit stay on it. The same blow on the same
+    // aimed unit, with and without a much tougher Redirect unit beside it, costs the same HP;
+    // the poison takes hold of the aimed unit. The 70% is of the maximum: no heal passes it.
+    let redir = || bonus(88, Bonus::Redirect, UnitDef { hits: 100, ..warrior(88, 1, 200) });
+    let aimed = || UnitDef { hits: 300, ..warrior(89, 1, 10) };
+    let striker = || bonus(87, Bonus::Poison, warrior(87, 40, 0));
+    let mut alone = on_build(BETA, vec![striker(), aimed()], &[(87, f(0))], &[(89, f(2))]);
+    alone.melee_case(0, 1, ActionKind::Melee, &mut None);
+    let loss = 300 - alone.fighters[1].hp;
+    assert!(loss > 1);
+    let mut bt = on_build(BETA, vec![striker(), redir(), aimed()], &[(87, f(0))], &[(88, f(0)), (89, f(2))]);
+    assert_eq!((bt.fighters[1].hp, bt.fighters[1].max_hp()), (70, 70), "70% of the maximum");
+    bt.melee_case(0, 2, ActionKind::Melee, &mut None);
+    assert_eq!((bt.fighters[1].hp, bt.fighters[2].hp), (70 - loss, 300), "the aimed unit's defence counts");
+    assert_eq!((bt.fighters[1].regen, bt.fighters[2].regen), (0, POISON_REGEN), "the poison stays on the aim");
+}
+
+#[test]
+fn beta_enchant_power_goes_through_the_splash_scale() {
+    // beta: 0x4790fe6 calls the usual spell formula (485b3c) with the striker's record, so a
+    // blow made while a splash is under way scales the enchant's power as it does a spell's.
+    let mut bt = on_build(BETA, vec![bonus(87, Bonus::LifeEnchant, warrior(87, 60, 0)), UnitDef { hits: 300, ..warrior(88, 1, 0) }], &[(87, f(0))], &[(88, f(2))]);
+    bt.splash.state = SPLASH_MELEE;
+    let p = splash_scale(30, splash_factors(BETA).1);
+    bt.apply_enchant(0, 1, false);
+    assert_eq!(bt.fighters[1].mods.defence, enchant_effect(bt.opt(), MagicSchool::Life, p).defence);
+    assert!(p < 30);
+    assert_eq!((bt.fighters[0].power, bt.fighters[0].stats.magic), (0, None), "the striker's own magic is restored");
+}
+
+#[test]
+fn beta_life_debt_without_a_debt_regenerates_as_any_unit() {
+    // beta: 0x4791504 finds no record of a debt and leaves the usual routine to run: 50 × 25 /
+    // 100 = 12.5 rounds half to even, 12.
+    let unit = bonus(88, Bonus::LifeDebt, UnitDef { hits: 50, regen: 25, ..warrior(88, 1, 0) });
+    let mut bt = on_build(BETA, vec![warrior(87, 1, 0), unit], &[(87, f(0))], &[(88, f(2))]);
+    bt.fighters[1].hp = 10;
+    bt.regenerate(1);
+    assert_eq!(bt.fighters[1].hp, 22);
+}
+
+#[test]
+fn beta_force_row_3_keeps_the_ai_in_the_reserve() {
+    // beta: 0x479193b, at the head of the AI's choice (4864e0): the unit stays in its reserve
+    // cell while a living unit of its side stands in the front or back row.
+    let plan = |build: Build, key: i32| {
+        let mut bt = on_build(build, vec![UnitDef { force_row: key, ..warrior(95, 10, 0) }, warrior(10, 30, 5)], &[(95, r(2)), (10, f(3))], &[(18, f(5))]);
+        bt.current = Some(0);
+        bt.fighters[0].actions = 1;
+        matches!(bt.plan(false), Some(Plan::Move(_)))
+    };
+    assert!(plan(BETA, 0), "a warrior in the reserve steps up");
+    assert!(plan(TWELVE, 3), "1.2 reads no ForceRow");
+    assert!(!plan(BETA, 3), "the key holds it");
+}
+
+#[test]
+fn beta_force_row_places_its_unit_by_the_key_and_holds_the_reserve_in_the_battle() {
+    // beta: 0x479188a, 0x479189b, 0x47918b3, 0x479193b. ForceRow 1 makes the placement role a
+    // Warrior, 2 turns a Warrior role into a Shooter, 3 moves the unit after everything is
+    // placed to the first free cell of the reserve row, left to right (no free cell: it stays).
+    // In battle the collapse moves the reserve only once the front and back rows are both
+    // empty, so a unit with 3 in the reserve is not moved up while a living unit of its side
+    // stands in either of them, and steps up when both empty. 1.2 reads no ForceRow.
+    // The player side's slots after auto_arrange, in list order (the units start anywhere;
+    // the arrange moves them all).
+    let arrange = |build: Build, us: Vec<UnitDef>| {
+        let side: Vec<(u32, Slot)> = us.iter().enumerate().map(|(k, u)| (u.id, f(k as u8))).collect();
+        let mut c = match Arc::try_unwrap(content_with(us, Formation::WIDE)) {
+            Ok(c) => c,
+            Err(_) => unreachable!("freshly made"),
+        };
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        let mut bt = prepared(&Arc::new(c), &side, &[], Team::Player);
+        bt.auto_arrange(Team::Player);
+        bt.fighters.iter().map(|f| f.slot).collect::<Vec<_>>()
+    };
+    // Value 3: the warrior 10 (front value 50 × 40 + 1 = 2001) takes the front 3, the shooter
+    // 11 the back 3; the two ForceRow 3 units 95 and 96 (front value 50 × 10 + 1 = 501 each)
+    // are placed at the front 2 and 4 by step 3, then moved left to right to the reserve's
+    // first free cells r(2) and r(3); 1.2 leaves them at the front.
+    let three = |id: u32| UnitDef { force_row: 3, ..warrior(id, 10, 0) };
+    let us = || vec![warrior(10, 30, 5), three(95), three(96), shooter(11, 20)];
+    assert_eq!(arrange(BETA, us()), vec![f(3), r(2), r(3), b(3)], "the reserve move, left to right");
+    assert_eq!(arrange(TWELVE, us()), vec![f(3), f(2), f(4), b(3)], "1.2: no move");
+    // Value 1: the mage 98 is a Mage by its stats (MP 40); the key makes its role a Warrior,
+    // so step 3 places it at the front 2 (the shooter 11 keeps the front 3: both front values
+    // are 1, the tie to list order); 1.2's mage goes to the back row in step 2.
+    let one = || vec![shooter(11, 20), UnitDef { force_row: 1, ..mage(98, 40, MagicSchool::Elemental, MagicDirection::ToEnemy) }];
+    assert_eq!(arrange(BETA, one()), vec![f(3), f(2)], "the forced warrior");
+    assert_eq!(arrange(TWELVE, one()), vec![f(3), b(3)], "1.2: the mage to the back");
+    // Value 2: the warrior 99 (front value 1001) loses its Warrior role to the key and becomes
+    // a Shooter, so step 2 places it at the back 3; 1.2's warrior takes the front 2 in step 3.
+    let two = || vec![warrior(10, 30, 5), UnitDef { force_row: 2, ..warrior(99, 20, 0) }];
+    assert_eq!(arrange(BETA, two()), vec![f(3), b(3)], "the forced shooter");
+    assert_eq!(arrange(TWELVE, two()), vec![f(3), f(2)], "1.2: the warrior to the front");
+    // In battle: 95 with the key stands in the reserve r(2), the warrior 10 in the front f(2),
+    // the shooter 11 in the back b(2). When 10 dies the back row steps up and 95 stays (a
+    // living unit of its side stands in the back row); when 11 dies too the reserve steps up
+    // and 95 moves to the front. 1.2 collapses the same: the key only holds the AI's own move.
+    let stand = |build: Build| {
+        let mut bt = on_build(build, vec![three(95), warrior(10, 30, 5), shooter(11, 20)], &[(95, r(2)), (10, f(2)), (11, b(2))], &[(18, f(5))]);
+        bt.fighters[1].hp = 0;
+        bt.died(1);
+        let held = (bt.fighters[0].slot, bt.fighters[2].slot.row);
+        bt.fighters[2].hp = 0;
+        bt.died(2);
+        (held, bt.fighters[0].slot)
+    };
+    assert_eq!(stand(BETA), ((r(2), Front), f(2)), "held while the back row lives, up when both empty");
+    assert_eq!(stand(TWELVE), ((r(2), Front), f(2)), "1.2: the same collapse");
+}
+
+#[test]
+fn beta_tent_no_buff_leaves_a_reserve_caster_the_heal_and_takes_the_blessing() {
+    // beta: 0x48b720e. A unit in the reserve row whose type has the key can choose only its own
+    // cell, moving, and a heal of a wounded living unit of its side — no blessing, no curse, no
+    // other spell from there. The caster 90 is a Life healer of power 20 in the reserve r(2),
+    // the ally 91 the warrior in the reserve r(3) (the wide row's cells are out of a reserve
+    // caster's reach anyway). 1.2 reads no TentNoBuff and tends the reserve as before.
+    let caster = || UnitDef { tent_no_buff: true, ..mage(90, 20, MagicSchool::Life, MagicDirection::ToAlly) };
+    let build = |build: Build| on_build(build, vec![caster(), warrior(91, 1, 0)], &[(90, r(2)), (91, r(3))], &[(18, f(5))]);
+    // The wounded ally (30 of 50): the heal on both builds.
+    let mut bt = build(BETA);
+    bt.fighters[1].hp = 30;
+    assert_eq!(bt.options(0, 1), vec![ActionKind::Heal], "the heal of a wounded ally");
+    let mut bt = build(TWELVE);
+    bt.fighters[1].hp = 30;
+    assert_eq!(bt.options(0, 1), vec![ActionKind::Heal], "1.2: the heal too");
+    // The whole ally: beta offers nothing where 1.2 offers the blessing.
+    let bt = build(BETA);
+    assert!(bt.options(0, 1).is_empty(), "no blessing from the reserve");
+    let bt = build(TWELVE);
+    assert_eq!(bt.options(0, 1), vec![ActionKind::Bless], "1.2: the blessing is offered");
+    // Its own cell as today: the wounded caster heals itself, the blessed one passes.
+    let mut bt = build(BETA);
+    bt.fighters[0].hp = 30;
+    assert_eq!(bt.options(0, 0), vec![ActionKind::Heal], "its own wound heals");
+    let mut bt = build(BETA);
+    bt.fighters[0].blessed = true;
+    assert!(bt.options(0, 0).is_empty(), "the blessed caster's own cell is a pass");
+    // The heal itself runs: the power 20 on the 30-of-50 ally heals 20, to 50, and blesses nothing.
+    let mut bt = build(BETA);
+    bt.fighters[1].hp = 30;
+    bt.friendly_case(0, 1);
+    assert_eq!(bt.fighters[1].hp, 50, "the heal of 20");
+    assert!(!bt.fighters[1].blessed, "the ally is not blessed");
+}

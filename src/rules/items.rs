@@ -192,6 +192,10 @@ pub fn rebuild_stats(content: &Content, unit: &Unit, spells: &[&SpellDef]) -> St
         let bonus = worn.iter().filter_map(|d| d.bonus.clone()).next_back().or_else(|| lvl.bonuses.first().cloned());
         s.bonuses = bonus.into_iter().collect();
     }
+    // The beta's `Redirect`: 70% of the maximum HP, after everything else (beta: 0x4791392).
+    if content.options.build.has_beta_features() && s.has(&Bonus::Redirect) {
+        s[Stat::Hits] = s[Stat::Hits].wrapping_mul(70) / 100;
+    }
     s
 }
 
