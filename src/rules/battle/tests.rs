@@ -3421,6 +3421,18 @@ fn on_build(build: Build, extra: Vec<UnitDef>, player: &[(u32, Slot)], enemies: 
     battle_in(&Arc::new(c), player, enemies)
 }
 
+/// [`on_build`] with the three beta mark-round options set to `rounds` (Amok, Taunt, Control).
+fn on_build_rounds(build: Build, rounds: (i32, i32, i32), extra: Vec<UnitDef>, player: &[(u32, Slot)], enemies: &[(u32, Slot)]) -> Battle {
+    let mut c = match Arc::try_unwrap(content_with(extra, Formation::WIDE)) {
+        Ok(c) => c,
+        Err(_) => unreachable!("freshly made"),
+    };
+    c.options.build = build;
+    c.options.drain_rule = build.drain_rule();
+    (c.options.amok_rounds, c.options.taunt_rounds, c.options.control_rounds) = rounds;
+    battle_in(&Arc::new(c), player, enemies)
+}
+
 const OLDER: Build = Build::OlderCommunity;
 const TWELVE: Build = Build::Community12;
 const BETA: Build = Build::CommunityBeta121;
@@ -4694,4 +4706,419 @@ fn beta_tent_no_buff_leaves_a_reserve_caster_the_heal_and_takes_the_blessing() {
     bt.friendly_case(0, 1);
     assert_eq!(bt.fighters[1].hp, 50, "the heal of 20");
     assert!(!bt.fighters[1].blessed, "the ally is not blessed");
+}
+
+// --- the Community Update beta 1.2.1's marks: Amok, Taunt, Control (part 4) -------------------
+
+#[test]
+fn beta_a_blow_a_shot_and_a_spell_each_set_the_mark() {
+    // beta 0x47a6531, 0x47a65e6: a hostile hit of an Amok, Taunt or Control unit on the other
+    // side can mark its target: the blow and the shot when they lower the HP, a Strike or
+    // Curse of any bonus but Taunt. The rounds of the kind set the length: set in round 1
+    // with 2 rounds, the mark lasts until round 2 (0 = the end of the battle).
+    let mut bt = on_build_rounds(BETA, (2, 2, 2), vec![bonus(10, Bonus::Amok, warrior(10, 30, 5))], &[(10, f(2))], &[(18, f(1))]);
+    bt.act(1).unwrap();
+    assert_eq!(bt.fighters[1].mark, Some(Mark { kind: MarkKind::Amok, until: 2, by: 0 }), "the blow");
+    let mut bt = on_build_rounds(BETA, (2, 2, 2), vec![warrior(10, 30, 5), bonus(11, Bonus::Taunt, shooter(11, 20))], &[(10, f(2)), (11, b(2))], &[(18, f(3))]);
+    bt.current = Some(1);
+    bt.fighters[1].actions = 1;
+    bt.act(2).unwrap();
+    assert_eq!(bt.fighters[2].mark, Some(Mark { kind: MarkKind::Taunt, until: 2, by: 1 }), "the shot");
+    let mut bt = on_build_rounds(BETA, (2, 2, 2), vec![warrior(10, 30, 5), bonus(14, Bonus::Control, mage(14, 30, MagicSchool::Death, MagicDirection::ToEnemy))], &[(10, f(2)), (14, b(2))], &[(18, f(3))]);
+    bt.current = Some(1);
+    bt.fighters[1].actions = 1;
+    let hp = bt.fighters[2].hp;
+    bt.act(2).unwrap();
+    assert_eq!(bt.fighters[2].hp, hp, "a curse of a normal caster takes no HP");
+    assert_eq!(bt.fighters[2].mark, Some(Mark { kind: MarkKind::Control, until: 2, by: 1 }), "the spell");
+}
+
+#[test]
+fn beta_taunt_is_not_set_by_a_curse_that_takes_no_hp() {
+    // beta 0x47a65e6: the mark goes on while both units live, when the hit lowered the
+    // target's HP or the kind is a Strike or Curse of any bonus but Taunt. A Taunt unit's
+    // curse that takes no HP marks nothing; an Amok one does (a Curse marks for any bonus
+    // but Taunt); a weakened target turns the curse into a strike that lowers the HP.
+    let curse_on = |kind: Bonus| {
+        let caster = bonus(14, kind, mage(14, 30, MagicSchool::Death, MagicDirection::ToEnemy));
+        let mut bt = on_build_rounds(BETA, (0, 0, 0), vec![warrior(10, 30, 5), caster], &[(10, f(2)), (14, b(2))], &[(18, f(3))]);
+        bt.current = Some(1);
+        bt.fighters[1].actions = 1;
+        bt.act(2).unwrap();
+        bt.fighters[2].mark
+    };
+    assert_eq!(curse_on(Bonus::Taunt), None, "a curse that takes no HP");
+    assert_eq!(curse_on(Bonus::Amok), Some(Mark { kind: MarkKind::Amok, until: 0, by: 1 }), "a Curse marks for any bonus but Taunt");
+    let mut bt = on_build_rounds(BETA, (0, 0, 0), vec![warrior(10, 30, 5), bonus(14, Bonus::Taunt, mage(14, 30, MagicSchool::Death, MagicDirection::ToEnemy))], &[(10, f(2)), (14, b(2))], &[(18, f(3))]);
+    bt.current = Some(1);
+    bt.fighters[1].actions = 1;
+    bt.fighters[2].mods.attack = -5;
+    assert_eq!(bt.options(1, 2), vec![ActionKind::Strike], "a weakened target is struck");
+    bt.act(2).unwrap();
+    assert_eq!(bt.fighters[2].mark, Some(Mark { kind: MarkKind::Taunt, until: 0, by: 1 }), "the strike lowered the HP");
+}
+
+#[test]
+fn beta_a_splash_follow_up_sets_no_mark() {
+    // beta 0x47a65e6: the mark is set on the main target's run and before the Splash
+    // follow-ups; the follow-ups themselves mark nothing.
+    let mut bt = on_build(BETA, vec![bonus(90, Bonus::Amok, warrior(90, 50, 0))], &[(90, f(2))], &[(18, f(1)), (18, f(2)), (18, f(3))]);
+    bt.fighters[0].base.bonuses.push(Bonus::Splash);
+    bt.refresh(0);
+    let hit = bt.act(2).unwrap();
+    assert_eq!(hit.splash.len(), 2, "the two neighbours");
+    assert_eq!(bt.fighters[2].mark, Some(Mark { kind: MarkKind::Amok, until: 0, by: 0 }), "the main target");
+    assert_eq!(bt.fighters[1].mark, None, "the left follow-up");
+    assert_eq!(bt.fighters[3].mark, None, "the right follow-up");
+}
+
+#[test]
+fn beta_mark_length_and_the_author_s_death() {
+    // beta 0x47a65e6: the mark lasts the rounds of its kind past the current one, `until` 0
+    // for the end of the battle, a sum above 255 rounds it to 0. The mark is over when the
+    // round passes `until` or the unit that put it dies (0x47a6083).
+    let until = |rounds: (i32, i32, i32)| {
+        let mut bt = on_build_rounds(BETA, rounds, vec![bonus(10, Bonus::Amok, warrior(10, 30, 5)), warrior(99, 1, 0)], &[(10, f(2)), (99, f(3))], &[(18, f(1))]);
+        bt.act(2).unwrap();
+        bt.fighters[2].mark.map(|m| m.until)
+    };
+    assert_eq!(until((0, 0, 0)), Some(0), "no rounds: the end of the battle");
+    assert_eq!(until((1, 0, 0)), Some(1), "one round: round 1");
+    assert_eq!(until((2, 0, 0)), Some(2), "two rounds: round 2");
+    assert_eq!(until((255, 0, 0)), Some(255), "the last round still fits a byte (0x47a66af)");
+    assert_eq!(until((256, 0, 0)), Some(0), "above 255: the end of the battle");
+    // The round passing `until` ends it.
+    let mut bt = on_build_rounds(BETA, (1, 0, 0), vec![bonus(10, Bonus::Amok, warrior(10, 30, 5)), warrior(99, 1, 0)], &[(10, f(2)), (99, f(3))], &[(18, f(1))]);
+    bt.act(2).unwrap();
+    assert!(bt.mark_of(2).is_some(), "round 1: the mark lasts");
+    to_round(&mut bt, 2);
+    assert!(bt.mark_of(2).is_none(), "round 2: it is over");
+    // The author's death ends it.
+    let mut bt = on_build_rounds(BETA, (0, 0, 0), vec![bonus(10, Bonus::Amok, warrior(10, 30, 5)), warrior(99, 1, 0)], &[(10, f(2)), (99, f(3))], &[(18, f(1))]);
+    bt.act(2).unwrap();
+    bt.fighters[0].hp = 0;
+    bt.died(0);
+    assert!(bt.mark_of(2).is_none(), "the author is down");
+}
+
+#[test]
+fn beta_a_second_control_frees_the_first() {
+    // beta 0x47a665e: a second Control of the same fighter frees the first one's mark.
+    let caster = acts(10, 2, bonus(10, Bonus::Control, warrior(10, 30, 5)));
+    let mut bt = on_build(BETA, vec![caster], &[(10, f(2))], &[(18, f(1)), (18, f(3))]);
+    bt.act(1).unwrap();
+    assert_eq!(bt.fighters[1].mark, Some(Mark { kind: MarkKind::Control, until: 0, by: 0 }), "the first");
+    assert_eq!(bt.active(), Some(0), "the turn keeps the unit");
+    bt.act(2).unwrap();
+    assert_eq!(bt.fighters[1].mark, None, "the first is freed");
+    assert_eq!(bt.fighters[2].mark, Some(Mark { kind: MarkKind::Control, until: 0, by: 0 }), "the second");
+}
+
+#[test]
+fn beta_amok_on_the_field_reaches_its_own_side_only_within_its_attack() {
+    // beta 0x47a618e: an Amok unit off the reserve keeps the enemies as today, gets its own
+    // side's units only within the reach of its own-side attack (0x47a610c), nothing on
+    // itself, and makes no moves at all.
+    let setup = |build: Build| {
+        let mut bt = on_build(build, vec![warrior(90, 30, 5), warrior(91, 1, 0), warrior(92, 1, 0), warrior(93, 1, 0), warrior(96, 1, 0)], &[(90, f(2)), (91, f(3)), (92, b(2)), (96, f(5))], &[(93, f(1))]);
+        bt.fighters[0].mark = Some(Mark { kind: MarkKind::Amok, until: 0, by: 4 });
+        bt
+    };
+    let bt = setup(BETA);
+    assert_eq!(bt.options(0, 1), vec![ActionKind::Melee], "the ally within one cell");
+    assert_eq!(bt.options(0, 2), vec![ActionKind::Melee], "the back-row ally within one cell");
+    assert!(bt.options(0, 3).is_empty(), "the ally three cells away");
+    assert!(bt.options(0, 0).is_empty(), "not on itself");
+    assert_eq!(bt.options(0, 4), vec![ActionKind::Melee], "the enemy as today");
+    assert!(bt.moves(0).is_empty(), "no moves off the reserve");
+    // 1.2 reads no mark: the moves and the friendly map stay as today.
+    let bt = setup(TWELVE);
+    let moves = bt.moves(0);
+    assert!(moves.contains(&f(1)) && moves.contains(&b(3)) && moves.contains(&r(2)), "{moves:?}");
+    assert!(bt.options(0, 1).is_empty() && bt.options(0, 2).is_empty() && bt.options(0, 3).is_empty(), "a warrior has no friendly action");
+}
+
+#[test]
+fn beta_amok_in_the_reserve_hits_only_reserve_allies_once_it_cannot_move() {
+    // beta 0x47a618e: an Amok unit in the reserve keeps its front and back row moves; while
+    // it has moves it has no targets, and once it cannot move, every other living unit of
+    // its side in the reserve in another column is a target of its own-side attack.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0), warrior(92, 1, 0), warrior(93, 1, 0)], &[(90, r(2)), (91, r(3)), (92, f(0))], &[(93, f(5))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Amok, until: 0, by: 3 });
+    let moves = bt.moves(0);
+    assert!(moves.contains(&f(1)) && moves.contains(&b(4)), "{moves:?}");
+    assert!(moves.iter().all(|s| s.row.is_active()), "only the front and back rows");
+    assert!(bt.targets(0).is_empty(), "moves first, targets once they are gone");
+    bt.fighters[0].reserve_move = false;
+    assert!(bt.moves(0).is_empty(), "it cannot step up either");
+    assert_eq!(bt.options(0, 1), vec![ActionKind::Melee], "the reserve ally in another column");
+    assert!(bt.options(0, 2).is_empty(), "the front-row ally is out of the reserve rule");
+    assert!(bt.options(0, 3).is_empty(), "the enemy stays out");
+    assert!(bt.options(0, 0).is_empty(), "not on itself");
+}
+
+#[test]
+fn beta_taunt_limits_the_marked_unit_to_its_marker_and_itself() {
+    // beta 0x47a618e: of the enemies only the unit that marked it, and only when it was a
+    // target anyway; friendly actions only on itself. Its moves stay as today.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0), warrior(92, 1, 0), warrior(93, 1, 0)], &[(90, f(2))], &[(91, f(1)), (92, f(3)), (93, b(2))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Taunt, until: 0, by: 1 });
+    assert_eq!(bt.options(0, 1), vec![ActionKind::Melee], "the marker, a target anyway");
+    assert!(bt.options(0, 2).is_empty(), "another enemy is out of the taunt");
+    assert!(bt.options(0, 3).is_empty(), "the back-row enemy too");
+    let moves = bt.moves(0);
+    assert!(moves.contains(&f(1)) && moves.contains(&b(3)) && moves.contains(&r(2)), "{moves:?}");
+    // The marker in the back row, never a target for a warrior: no enemy option at all.
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Taunt, until: 0, by: 3 });
+    assert!(bt.options(0, 1).is_empty() && bt.options(0, 2).is_empty() && bt.options(0, 3).is_empty());
+    // A healer's taunt: no friendly action but on itself.
+    let mut bt = on_build(BETA, vec![bonus(13, Bonus::Taunt, mage(13, 20, MagicSchool::Life, MagicDirection::ToAlly)), warrior(91, 1, 0)], &[(13, b(2)), (91, f(2))], &[(18, f(1))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Taunt, until: 0, by: 2 });
+    bt.fighters[0].hp = 30;
+    bt.fighters[1].hp = 30;
+    assert!(bt.options(0, 1).is_empty(), "the wounded ally is out of reach");
+    assert!(bt.options(0, 2).is_empty(), "a ToAlly mage cannot cast at the enemy marker");
+    assert_eq!(bt.options(0, 0), vec![ActionKind::Heal], "itself only");
+}
+
+#[test]
+fn beta_control_turns_the_marked_unit_against_its_own_side() {
+    // beta 0x47a618e, 0x47a610c: a Control unit off the reserve gives the units of its own
+    // side within the reach of its own-side attack that attack instead of a friendly action;
+    // the reserve and everything else stay as today.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0), warrior(92, 1, 0), warrior(93, 1, 0)], &[(90, f(2)), (91, f(1)), (92, f(4))], &[(93, f(3))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 3 });
+    assert_eq!(bt.options(0, 1), vec![ActionKind::Melee], "the ally within one cell");
+    assert!(bt.options(0, 2).is_empty(), "the ally out of the melee's reach");
+    assert_eq!(bt.options(0, 3), vec![ActionKind::Melee], "the enemy as today");
+    assert!(bt.options(0, 0).is_empty(), "not on itself");
+    // A shooter reaches its own side at any distance.
+    let mut bt = on_build(BETA, vec![bonus(90, Bonus::Control, shooter(90, 20)), warrior(91, 1, 0), warrior(92, 1, 0), warrior(93, 1, 0)], &[(90, f(2)), (91, f(0)), (92, b(3))], &[(93, f(5))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 3 });
+    assert_eq!(bt.options(0, 1), vec![ActionKind::Shot], "two cells away");
+    assert_eq!(bt.options(0, 2), vec![ActionKind::Shot], "the back row too");
+    assert_eq!(bt.options(0, 3), vec![ActionKind::Shot], "the enemy past a clear front");
+    // In the reserve the mark does nothing: a reserve healer still tends the reserve.
+    let mut bt = on_build(BETA, vec![bonus(13, Bonus::Control, mage(13, 20, MagicSchool::Life, MagicDirection::ToAlly)), warrior(91, 1, 0)], &[(13, r(2)), (91, r(3))], &[(18, f(5))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 2 });
+    bt.fighters[1].hp = 30;
+    assert_eq!(bt.options(0, 1), vec![ActionKind::Heal], "the reserve is as today");
+}
+
+#[test]
+fn beta_a_marked_mage_reaches_its_own_side_from_two_cells() {
+    // beta 0x47a610c: magic reaches its own side from two cells, not one (0x47a60b9), and a
+    // weakened ally turns the curse into a strike.
+    let mut bt = on_build(BETA, vec![bonus(14, Bonus::Control, mage(14, 30, MagicSchool::Death, MagicDirection::ToEnemy)), warrior(91, 1, 0), warrior(92, 1, 0), warrior(93, 1, 0)], &[(14, f(2)), (91, f(1)), (92, f(4)), (93, b(4))], &[(18, f(5))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 4 });
+    assert!(bt.options(0, 1).is_empty(), "one cell is too close for magic");
+    assert_eq!(bt.options(0, 2), vec![ActionKind::Curse], "two cells in the front row");
+    assert_eq!(bt.options(0, 3), vec![ActionKind::Curse], "the back row counts its cells too");
+    assert_eq!(bt.options(0, 4), vec![ActionKind::Curse], "the enemy past a clear front");
+    bt.fighters[2].mods.attack = -5;
+    assert_eq!(bt.options(0, 2), vec![ActionKind::Strike], "a weakened ally is struck");
+}
+
+#[test]
+fn beta_ai_amok_steps_or_hits_the_best() {
+    // beta 0x47a62ef, 0x47a6420: an Amok unit in the reserve with moves steps to the first
+    // cell (front before back, left to right); otherwise it hits the best of the enemy side,
+    // then of its own — the lowest (penalty, score) over rows 1-3 and columns left to right —
+    // and passes when it has no target.
+    // The reserve steps to the first cell.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0)], &[(90, r(2))], &[(91, f(5))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Amok, until: 0, by: 1 });
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    assert_eq!(bt.plan(false), Some(Plan::Move(f(0))));
+    // On the field: the lowest (penalty, score) wins — the wounded one — the tie to the lower
+    // column, and nothing to do. The score is tactical × HP over the max HP (0x47a6420); the
+    // bag (18) has 200 max HP, the hurt one keeps 100.
+    let field = |enemies: &[(u32, Slot)], hurt: bool| {
+        let mut bt = on_build(BETA, vec![warrior(90, 30, 5)], &[(90, f(2))], enemies);
+        if hurt {
+            bt.fighters[1].hp = 100;
+        }
+        bt.fighters[0].mark = Some(Mark { kind: MarkKind::Amok, until: 0, by: 1 });
+        bt.current = Some(0);
+        bt.fighters[0].actions = 1;
+        bt.plan(false)
+    };
+    assert_eq!(field(&[(18, f(1)), (18, f(3))], true), Some(Plan::Act(1, ActionKind::Melee)), "the lowest score: the wounded one");
+    assert_eq!(field(&[(18, f(3)), (18, f(1))], false), Some(Plan::Act(2, ActionKind::Melee)), "the tie: the lower column");
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0), warrior(92, 1, 0)], &[(90, f(2)), (91, b(4))], &[(92, r(2))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Amok, until: 0, by: 2 });
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    assert_eq!(bt.plan(false), Some(Plan::Pass), "the ally out of the melee's reach, the enemy in the reserve");
+}
+
+#[test]
+fn beta_ai_amok_compares_both_sides_at_once() {
+    // beta 0x47a638f, 0x47a6420: one comparison over the two sides, the enemy's looked at first.
+    let plan = |def: UnitDef, ally: (Slot, i32), enemy: (Slot, i32)| {
+        let mut bt = on_build(BETA, vec![def, UnitDef { hits: 200, ..warrior(91, 1, 0) }], &[(90, f(2)), (91, ally.0)], &[(91, enemy.0)]);
+        for (i, hp) in [(1, ally.1), (2, enemy.1)] {
+            bt.fighters[i].hp = hp;
+            bt.fighters[i].tactical = 100;
+        }
+        bt.fighters[0].mark = Some(Mark { kind: MarkKind::Amok, until: 0, by: 2 });
+        bt.current = Some(0);
+        bt.fighters[0].actions = 1;
+        match bt.plan(false) {
+            Some(Plan::Act(t, _)) => t,
+            p => panic!("{p:?}"),
+        }
+    };
+    let blow = || warrior(90, 30, 5);
+    assert_eq!(plan(blow(), (f(3), 100), (f(1), 200)), 1, "the weaker ally before the enemy");
+    assert_eq!(plan(blow(), (f(3), 200), (f(1), 100)), 2, "the weaker enemy");
+    assert_eq!(plan(blow(), (f(3), 200), (f(1), 200)), 2, "a tie: the enemy");
+    // A shooter: the penalty is for a target farther than one cell, before the score.
+    let shot = || UnitDef { attack_shot: 10, ..warrior(90, 30, 5) };
+    assert_eq!(plan(shot(), (f(3), 200), (f(5), 100)), 1, "the ally next door before the far enemy");
+    assert_eq!(plan(shot(), (f(5), 100), (f(2), 200)), 2, "the enemy next door before the far ally");
+}
+
+#[test]
+fn beta_ai_control_answers_its_own_side_only() {
+    // beta 0x47a62ef: a Control unit answers the best of its own side only, the enemy next
+    // door included; with nothing of its own to answer, it passes.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 30, 5), warrior(92, 1, 0)], &[(90, f(2)), (91, f(3))], &[(92, f(1))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 2 });
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    assert_eq!(bt.plan(false), Some(Plan::Act(1, ActionKind::Melee)), "the ally within one cell, not the enemy");
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0)], &[(90, f(2))], &[(91, f(5))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 1 });
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    assert_eq!(bt.plan(false), Some(Plan::Pass), "nothing of its own side to answer");
+}
+
+#[test]
+fn beta_ai_taunt_answers_its_marker_or_keeps_today() {
+    // beta 0x47a62ef: a Taunt unit answers the unit that marked it when it is still a
+    // target; else it keeps today's plan when that is a move or an action on its own side,
+    // and passes otherwise. Its marker dead, the mark is over (0x47a6083) and today's plan
+    // runs as usual.
+    // The marker is a target: it is answered.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0), warrior(92, 1, 0)], &[(90, f(2))], &[(91, f(1)), (92, f(5))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Taunt, until: 0, by: 1 });
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    assert_eq!(bt.plan(false), Some(Plan::Act(1, ActionKind::Melee)), "the marker at f(1)");
+    // The marker out of a warrior's reach and a move available: today's plan stays.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0)], &[(90, f(2))], &[(91, b(4))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Taunt, until: 0, by: 1 });
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    assert!(matches!(bt.plan(false), Some(Plan::Move(_))), "today's move stays");
+    // The marker out of reach and another enemy next door: the cell map holds only the marker
+    // (built before the AI, 0x489d80), so the usual plan never sees that enemy and moves.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0), warrior(92, 1, 0)], &[(90, f(2))], &[(91, b(4)), (92, f(3))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Taunt, until: 0, by: 1 });
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    assert!(matches!(bt.plan(false), Some(Plan::Move(_))), "the other enemy is no target, it moves: {:?}", bt.plan(false));
+    // The marker dead: the mark is over and today's plan runs.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0), warrior(92, 1, 0)], &[(90, f(2))], &[(91, f(1)), (92, f(3))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Taunt, until: 0, by: 1 });
+    bt.fighters[1].hp = 0;
+    bt.died(1);
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    assert_eq!(bt.plan(false), Some(Plan::Act(2, ActionKind::Melee)), "the other enemy is hit as today");
+}
+
+#[test]
+fn beta_max_plays_a_marked_amok_or_control_unit_its_mark_plan() {
+    // beta 0x47a62ef: «Максимум» plays an Amok or Control unit's mark plan instead of the
+    // search. Control: the marked warrior answers its own side, where 1.2's search kills the
+    // enemy. Amok in the reserve: the mark plan steps to the first cell.
+    let control = |build: Build| {
+        let mut bt = on_build(build, vec![bonus(10, Bonus::Control, warrior(10, 30, 5)), UnitDef { hits: 200, ..warrior(18, 10, 0) }, UnitDef { hits: 5, ..warrior(85, 1, 0) }], &[(10, f(2)), (18, f(1))], &[(85, f(3))]);
+        bt.fighters[0].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 2 });
+        bt.current = Some(0);
+        bt.fighters[0].actions = 1;
+        bt
+    };
+    let beta = control(BETA);
+    let rep = beta.max_choice(MaxBudget::fixed(6, 20_000)).unwrap();
+    assert_eq!(rep.choice.plan(), Some(Plan::Act(1, ActionKind::Melee)), "the ally within one cell, not the enemy");
+    assert!(rep.settled, "{rep:?}");
+    // 1.2 reads no mark: the search kills the enemy.
+    let twelve = control(TWELVE);
+    let rep = twelve.max_choice(MaxBudget::fixed(6, 20_000)).unwrap();
+    assert_eq!(rep.choice.plan(), Some(Plan::Act(2, ActionKind::Melee)), "the search kills");
+    // Amok in the reserve: the mark plan itself.
+    let mut bt = on_build(BETA, vec![warrior(90, 30, 5), warrior(91, 1, 0)], &[(90, r(2))], &[(91, f(5))]);
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Amok, until: 0, by: 1 });
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    let rep = bt.max_choice(MaxBudget::fixed(6, 20_000)).unwrap();
+    assert_eq!(rep.choice.plan(), Some(Plan::Move(f(0))), "the first cell");
+    assert_eq!(rep.choice.plan(), bt.plan(false), "the mark plan itself");
+}
+
+#[test]
+fn beta_commander_follows_the_mark() {
+    // beta 0x47a6813: the side whose AI plays a unit — an Amok unit has none (the AI plays it
+    // for itself), a Control unit follows the side of the unit that marked it, the rest their
+    // own; a mark over (its author dead) leaves the unit to its own side.
+    let mut bt = on_build(BETA, vec![warrior(10, 30, 5)], &[(10, f(2))], &[(18, f(1)), (18, f(3))]);
+    assert_eq!(bt.commander(0), Some(Team::Player), "unmarked: its own side");
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Amok, until: 0, by: 1 });
+    assert_eq!(bt.commander(0), None, "Amok: no commander");
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 1 });
+    assert_eq!(bt.commander(0), Some(Team::Enemy), "Control: the marker's side");
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Taunt, until: 0, by: 1 });
+    assert_eq!(bt.commander(0), Some(Team::Player), "Taunt: its own side");
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 1 });
+    bt.fighters[1].hp = 0;
+    bt.died(1);
+    assert_eq!(bt.commander(0), Some(Team::Player), "the marker dead: the mark is over");
+}
+
+#[test]
+fn beta_whole_battles_of_marked_units_end() {
+    // The whole battle of Amok, Taunt and Control units with the AI on both sides: every one
+    // of the 50 setups ends, by arms or at the turn limit, inside the limit. The battle is
+    // deterministic (no RNG), so the seeds pick the setups, not chances: the rounds of the
+    // three marks, who attacks first and which of the six units stands where rotate.
+    for seed in 0..50u32 {
+        let rounds = ((seed % 4) as i32, ((seed + 1) % 3) as i32, ((seed + 2) % 5) as i32);
+        let attacker = if seed % 2 == 0 { Team::Player } else { Team::Enemy };
+        let rot = (seed % 6) as usize;
+        // The roster: 90 Amok, 91 Taunt, 92 Control warriors 30/5, 93 plain warrior 30/5,
+        // 94 the 200 HP bag, 95 the Life healer; the rotation moves each unit's seat.
+        let roster: Vec<UnitDef> = (0..6)
+            .map(|i| {
+                let id = 90 + i as u32;
+                match i {
+                    0 => bonus(id, Bonus::Amok, warrior(id, 30, 5)),
+                    1 => bonus(id, Bonus::Taunt, warrior(id, 30, 5)),
+                    2 => bonus(id, Bonus::Control, warrior(id, 30, 5)),
+                    3 => warrior(id, 30, 5),
+                    4 => UnitDef { hits: 200, ..warrior(id, 10, 0) },
+                    _ => mage(id, 20, MagicSchool::Life, MagicDirection::ToAlly),
+                }
+            })
+            .collect();
+        let mut c = match Arc::try_unwrap(content_with(roster, Formation::WIDE)) {
+            Ok(c) => c,
+            Err(_) => unreachable!("freshly made"),
+        };
+        c.options.build = BETA;
+        c.options.drain_rule = BETA.drain_rule();
+        (c.options.amok_rounds, c.options.taunt_rounds, c.options.control_rounds) = rounds;
+        let c = Arc::new(c);
+        let seat = |k: usize| 90 + ((rot + k) % 6) as u32;
+        let player = [(seat(0), f(2)), (seat(1), f(3)), (seat(2), b(2))];
+        let enemies = [(seat(3), f(1)), (seat(4), f(2)), (seat(5), b(2))];
+        let mut bt = prepared(&c, &player, &enemies, attacker);
+        let outcome = bt.auto_play_to_end();
+        assert_ne!(outcome, Outcome::Ongoing, "seed {seed}: the battle ends");
+        assert!(bt.round <= c.options.battle_end_turn as u32, "seed {seed}: round {}", bt.round);
+    }
 }
