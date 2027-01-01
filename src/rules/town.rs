@@ -2819,6 +2819,170 @@ mod tests {
             assert_eq!(places_of(&b), places_of(&c), "seed {seed}: бесплатно");
         }
     }
+
+    // ---------------------------------------------------------------------------------------
+    // Community Update beta 1.2.1, map function 32 (0x48b5d84): the building editor's marks
+    // and rules at a restock — a good an event placed stays until bought, the building's own
+    // rules 8 and 9 answer the restock like the description's tags do.
+    // ---------------------------------------------------------------------------------------
+
+    /// A market with no goods and no random places: the map load leaves it without a shop.
+    fn bare_market() -> Scenario {
+        let mut s = map();
+        s.buildings = vec![town(BuildingType::Market, 2, 2, 2)];
+        s
+    }
+
+    /// The beta market of `shop_town(2)` with the beta function 32's `setup` run on it, then
+    /// restocked at the rng state `seed` (the load's own restock already ran).
+    fn f32_restock(setup: &dyn Fn(&mut Game), seed: u32) -> Game {
+        let mut g = beta_inside(&shop_town(2));
+        setup(&mut g);
+        g.world.locations[0].shop.as_mut().unwrap().timer = 1;
+        g.rng = crate::rules::rng::Rng::new(seed);
+        g.restock_market(0);
+        g
+    }
+
+    #[test]
+    fn beta_function_32_rule_eight_replaces_the_only_kinds_at_a_restock() {
+        // Two rules 8 — the amulet (m 7) and the ring (m 8): the union of their kinds
+        // replaces the «only» tag's kinds and numbers (0x48b5d84), so "[только 20]" stocks
+        // no sword: the rings' candidates [21, 23] fill the room two (the window 50..400
+        // keeps the limit two), the fixed amulet stays.
+        for seed in 0..20u32 {
+            let g = f32_restock(
+                &|g: &mut Game| {
+                    g.world.locations[0].description = "[только 20]".into();
+                    g.edit_building(1, 8, 7, &[], &[]);
+                    g.edit_building(1, 8, 8, &[], &[]);
+                },
+                seed,
+            );
+            let places = places_of(&g);
+            assert_eq!(places[0], Some((24, true)), "seed {seed}");
+            assert!(places[1].is_some_and(|(i, _)| [21, 23].contains(&i)), "seed {seed}: {places:?}");
+            assert!(places[2].is_some_and(|(i, _)| [21, 23].contains(&i)), "seed {seed}: {places:?}");
+            assert!(places[3..].iter().all(|p| p.is_none()), "seed {seed}: {places:?}");
+        }
+        // The control: the same description without the rules stocks the sword twice — the
+        // only list's number, the window's limit two.
+        for seed in 0..20u32 {
+            let g = tagged_restock("[только 20]", seed);
+            let places = places_of(&g);
+            assert_eq!(places[0], Some((24, true)), "seed {seed}");
+            assert_eq!(places[1], Some((20, false)), "seed {seed}: {places:?}");
+            assert_eq!(places[2], Some((20, false)), "seed {seed}: {places:?}");
+            assert!(places[3..].iter().all(|p| p.is_none()), "seed {seed}: {places:?}");
+        }
+    }
+
+    #[test]
+    fn beta_function_32_rule_nine_keeps_its_kinds_out_of_the_restock() {
+        // A rule 9 (the ring, m 8) joins the forbidden kinds of the tags (0x48b5d84): no
+        // ring reaches a place. The plain lists stay thin without the rings, the twentieth
+        // thin one in a row reaches the wide search (0x48b480e), which stocks the sword or
+        // the amulet.
+        let mut sword = false;
+        for seed in 0..20u32 {
+            let g = f32_restock(&|g: &mut Game| g.edit_building(1, 9, 8, &[], &[]), seed);
+            let places = places_of(&g);
+            assert_eq!(places[0], Some((24, true)), "seed {seed}");
+            assert!(places[1].is_some_and(|(i, _)| [20, 24].contains(&i)), "seed {seed}: {places:?}");
+            assert!(places[2].is_some_and(|(i, _)| [20, 24].contains(&i)), "seed {seed}: {places:?}");
+            assert!(places[3..].iter().all(|p| p.is_none()), "seed {seed}: {places:?}");
+            sword |= places[1..3].iter().any(|p| p.is_some_and(|(i, _)| i == 20));
+        }
+        assert!(sword, "the sword reaches a place on some seed");
+    }
+
+    #[test]
+    fn beta_function_32_must_and_rule_nine_place_the_must_good_once() {
+        // "[обязательно 21]" with a rule 9 (the ring, m 8): the drawn goods stay out of the
+        // rings, and the must 21 — itself a ring — replaces one drawn good (0x48b49dc):
+        // exactly one 21 on the shelf, the other random good a sword or an amulet.
+        for seed in 0..20u32 {
+            let g = f32_restock(
+                &|g: &mut Game| {
+                    g.world.locations[0].description = "[обязательно 21]".into();
+                    g.edit_building(1, 9, 8, &[], &[]);
+                },
+                seed,
+            );
+            let places = places_of(&g);
+            assert_eq!(places[0], Some((24, true)), "seed {seed}");
+            assert_eq!(places.iter().filter(|p| p.is_some_and(|(i, _)| i == 21)).count(), 1, "seed {seed}: {places:?}");
+            assert!(places[1..3].iter().flatten().all(|&(i, _)| [20, 21, 24].contains(&i)), "seed {seed}: {places:?}");
+            assert!(places[3..].iter().all(|p| p.is_none()), "seed {seed}: {places:?}");
+        }
+    }
+
+    #[test]
+    fn beta_function_32_marked_goods_survive_three_restocks() {
+        // A good placed by an event stays until bought, as a fixed one does (0x48b5d84):
+        // the marked trinket never moves through three restocks, which redraw the unmarked
+        // goods around it — one good per restock, the random count less the fixed and the
+        // marked ones.
+        let mut g = beta_inside(&shop_town(2));
+        assert_eq!(places_of(&g)[0], Some((24, true)), "the load's restock stocked the fixed amulet");
+        g.edit_building(1, 0, 0, &[25], &[]);
+        let marked = g.world.locations[0].shop.as_ref().unwrap().places[3];
+        assert_eq!(marked, Some(crate::rules::world::Good { item: ItemId(25), fixed: true }));
+        for day in 1..=3 {
+            g.world.locations[0].shop.as_mut().unwrap().timer = 1;
+            g.restock_market(0);
+            let places = &g.world.locations[0].shop.as_ref().unwrap().places;
+            assert_eq!(places[0], Some(crate::rules::world::Good { item: ItemId(24), fixed: true }), "day {day}");
+            assert_eq!(places[3], marked, "day {day}: the marked good stays");
+            let stock = places.iter().filter(|p| p.as_ref().is_some_and(|g| !g.fixed)).count();
+            assert_eq!(stock, 1, "day {day}: one random good redrawn, {places:?}");
+        }
+    }
+
+    #[test]
+    fn beta_function_32_twelve_marked_goods_and_a_thirteenth() {
+        // g 3 empties the goods and the market stands on its random places (shop_town's 3,
+        // 0x48b5d84); twelve event goods fill all twelve places, each marked; the
+        // thirteenth finds no free place and no unmarked good to go over: it is dropped.
+        let mut g = beta_inside(&shop_town(2));
+        g.edit_building(1, 3, 0, &[], &[]);
+        assert!(g.world.locations[0].shop.as_ref().unwrap().places.iter().all(|p| p.is_none()), "g 3 emptied the goods, the market stands on the random places");
+        let adds: [u8; 12] = [20, 21, 22, 23, 24, 25, 135, 20, 21, 22, 23, 24];
+        g.edit_building(1, 0, 0, &adds, &[]);
+        let places = g.world.locations[0].shop.as_ref().unwrap().places.clone();
+        for (k, &item) in adds.iter().enumerate() {
+            assert_eq!(places[k], Some(crate::rules::world::Good { item: ItemId(item as u32), fixed: true }), "place {k}");
+        }
+        // The thirteenth: no free place, no unmarked good to go over — dropped.
+        g.edit_building(1, 0, 0, &[25], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().places, places);
+    }
+
+    #[test]
+    fn beta_function_32_goods_go_over_the_last_unmarked_one() {
+        // A bare market (the map load left it without a shop) with g 4 m 1: one random
+        // place, the install's own default for the 0 highest price, one unmarked good drawn
+        // into the first place (0x48b5d84). Twelve event goods fill the eleven free places;
+        // the twelfth goes over the last unmarked good — the drawn one — and is marked.
+        let mut g = beta_inside(&bare_market());
+        assert!(g.world.locations[0].shop.is_none(), "the bare market stands without a shop");
+        g.edit_building(1, 4, 1, &[], &[]);
+        let shop = g.world.locations[0].shop.as_ref().unwrap();
+        assert_eq!(shop.random, 1);
+        assert_eq!(shop.price, (0, 1000), "the dearest item's Cost is the default");
+        let drawn = shop.places[0].expect("the restock stocked one good");
+        assert!(!drawn.fixed);
+        assert!([20, 21, 23, 24].contains(&drawn.item.0), "{drawn:?}");
+        // Twelve adds: the eleven free places take the first eleven, the twelfth goes over
+        // the drawn good.
+        let adds: [u8; 12] = [20, 21, 22, 24, 25, 135, 20, 21, 22, 24, 25, 23];
+        g.edit_building(1, 0, 0, &adds, &[]);
+        let places = g.world.locations[0].shop.as_ref().unwrap().places.clone();
+        assert_eq!(places[0], Some(crate::rules::world::Good { item: ItemId(23), fixed: true }), "the twelfth went over the drawn good");
+        for (k, &item) in adds[..11].iter().enumerate() {
+            assert_eq!(places[k + 1], Some(crate::rules::world::Good { item: ItemId(item as u32), fixed: true }), "place {}", k + 1);
+        }
+    }
 }
 
 #[cfg(test)]

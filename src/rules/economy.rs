@@ -188,6 +188,26 @@ fn kind_bits(k: super::content::ArtefactType) -> u16 {
     }
 }
 
+/// The kind bit of a beta function 32 rule's `m` (0x48b5d84): m 1..=10 the item kinds of
+/// [`tags`], in their order (1 the blade, 10 the other); any other m has no effect.
+fn rule_kind_bit(m: i16) -> Option<u16> {
+    use super::content::ArtefactType as T;
+    let k = match m {
+        1 => T::BlowWeapon,
+        2 => T::ShotWeapon,
+        3 => T::Armor,
+        4 => T::Helm,
+        5 => T::Shield,
+        6 => T::Staff,
+        7 => T::Amulet,
+        8 => T::Ring,
+        9 => T::Potion,
+        10 => T::Item,
+        _ => return None,
+    };
+    Some(kind_bits(k))
+}
+
 /// Whether the building's "forbid" list forbids `id`, by its number or its kind
 /// (Community Update beta 1.2.1, 0x48b480e).
 fn forbidden_good(t: &tags::Tags, c: &Content, id: ItemId) -> bool {
@@ -875,7 +895,32 @@ impl Game {
         // must/only lists answer the drawn places (0x48b49dc); a price tag alone leaves the
         // stocking as it was. The other builds keep the plain restock, its rng calls included.
         let beta = self.content.options.build.has_beta_features();
-        let t = self.location_tags(l);
+        let mut t = self.location_tags(l);
+        // Beta function 32 (0x48b5d84): the building's rules answer the restock too — any
+        // rule 8 replaces the «only» tag's kinds and numbers with the union of its kinds,
+        // the rule 9 kinds join the forbidden kinds; the must list stays.
+        if beta {
+            let id = self.world.locations[l].id;
+            let mut only8: Option<u16> = None;
+            let mut forbid9: u16 = 0;
+            for &(b, g, m) in &self.building_rules {
+                if b != id {
+                    continue;
+                }
+                let Some(bit) = rule_kind_bit(m) else { continue };
+                match g {
+                    8 => only8 = Some(only8.unwrap_or(0) | bit),
+                    9 => forbid9 |= bit,
+                    _ => {}
+                }
+            }
+            if let Some(mask) = only8 {
+                t.only = Some(vec![tags::Entry::Kind(mask)]);
+            }
+            if forbid9 != 0 {
+                t.forbid.push(tags::Entry::Kind(forbid9));
+            }
+        }
         let kind = self.world.locations[l].kind;
         let price = shop.price;
         let places = &mut shop.places;
@@ -1600,6 +1645,16 @@ mod tests {
         assert_eq!(one.stock, Some(1));
         let mut full = Recruit::new(super::super::content::UnitId(1), 1, 1);
         regrow(&mut full, 10, &mut |_| panic!("a full slot does not draw"));
+    }
+
+    #[test]
+    fn a_slot_that_refills_to_nothing_never_refills() {
+        // Beta function 32 (0x48b5d84): a hiring edit with a negative m leaves the slot
+        // refilling to 0 — `regrow` never refills a slot with no maximum, and draws nothing
+        // for it.
+        let mut r = Recruit { unit: super::super::content::UnitId(1), stock: Some(3), max: 0, progress: 0, slot: 0 };
+        regrow(&mut r, 10, &mut |_| panic!("refill 0 does not draw"));
+        assert_eq!(r.stock, Some(3));
     }
 
     #[test]

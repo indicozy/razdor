@@ -524,6 +524,11 @@ pub trait EventWorld {
     /// The beta's opcode 31 (0x48b2b4b): g == 0 with m == −1 removes the rules — x == 0
     /// removes all of them, else the rules of that x.
     fn clear_reward_rules(&mut self, _x: i16) {}
+    /// The beta's opcode 32 (0x48b5d84): the building |x| changes its goods, spells, prices
+    /// and hiring by `g` (0..=10 the market and the trade rules, 1001..=1999 the hiring) and
+    /// `m`; `items` and `spells` the event's give-item and learn-spell lists (an id the
+    /// install does not have is dropped by the world).
+    fn edit_building(&mut self, _x: i16, _g: i16, _m: i16, _items: &[u8], _spells: &[u8]) {}
     /// The map's size in cells, for the clamping of opcode 20 (0xc28807); None: unknown.
     fn map_size(&self) -> Option<(i32, i32)> {
         None
@@ -1628,8 +1633,10 @@ impl EventEngine {
             self.window = Some(id);
         }
         let r = &e.results;
-        // Opcode 6 gives the four artifacts to a unit instead (c278e8).
-        if opcode(&e) != Some(6) {
+        // Opcode 6 gives the four artifacts to a unit instead (c278e8); opcode 32 spends them
+        // on the building it edits (0x48b5d84, only on the beta). The hero gains none of them then.
+        let edits_building = opcode(&e) == Some(32) && w.build().has_beta_features();
+        if opcode(&e) != Some(6) && !edits_building {
             for a in nonzero(&r.artifacts_add) {
                 w.give_item(a);
             }
@@ -1682,8 +1689,9 @@ impl EventEngine {
             }
         }
         // The Community hook (0xc28604) skips the learning whenever the event's "no meeting"
-        // byte is 1, opcode or not.
-        if r.no_meeting != 1 {
+        // byte is 1, opcode or not; the beta's opcode 32 spends the four spells on the building
+        // it edits (0x48b5d84), so the hero learns none of them either.
+        if r.no_meeting != 1 && !edits_building {
             for s in nonzero(&r.spells_learned) {
                 w.learn_spell(s);
             }
@@ -1856,7 +1864,7 @@ impl EventEngine {
         let r = &e.results;
         let (x, g, m) = (r.experience, r.gold, r.mana);
         // The beta's functions run to 33; 23 is the beta's HP function, 24–33 fall to the
-        // match (the beta's 28, 29 and 31 act there, the rest do nothing).
+        // match (the beta's 28, 29, 31 and 32 act there, the rest do nothing).
         if !((6..=22).contains(&op) || w.build().has_beta_features() && (23..=33).contains(&op)) {
             // The pokes (c2669e, c26826): opcodes 1, 2 and the negative ones poke with the
             // first setting, every other opcode with the second when its action is 1, 2 or
@@ -2069,8 +2077,17 @@ impl EventEngine {
                     }
                 }
             }
+            // The beta's building editor (0x48b5d84): the building |x| changes its goods,
+            // spells, prices and hiring by g and m; the event's give-item and learn-spell
+            // lists go with it (the zeros out, the world drops the ids it does not have).
+            32 => {
+                if beta {
+                    let items: Vec<u8> = nonzero(&r.artifacts_add).collect();
+                    w.edit_building(x, g, m, &items, &spells);
+                }
+            }
             // The beta's own functions: later.
-            24..=27 | 30 | 32 | 33 => {}
+            24..=27 | 30 | 33 => {}
             // 14 is a condition, 18 draws its digit at the finish, 21 is a condition.
             _ => {}
         }
@@ -2459,6 +2476,7 @@ pub(crate) mod mock {
         FreePay(i16, bool),
         RewardRule(i16, i16, i16),
         ClearRewardRules(i16),
+        EditBuilding(i16, i16, i16, Vec<u8>, Vec<u8>),
     }
 
     #[derive(Clone, Debug, Default)]
@@ -2760,6 +2778,9 @@ pub(crate) mod mock {
         }
         fn clear_reward_rules(&mut self, x: i16) {
             self.log.push(Fx::ClearRewardRules(x));
+        }
+        fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u8], spells: &[u8]) {
+            self.log.push(Fx::EditBuilding(x, g, m, items.to_vec(), spells.to_vec()));
         }
         fn map_size(&self) -> Option<(i32, i32)> {
             self.map_size
@@ -4741,6 +4762,31 @@ mod tests {
         assert!(run(Build::CommunityBeta121, -3, 0, 50).is_empty());
         assert!(run(Build::Community12, -3, 2, 50).is_empty());
         assert!(run(Build::Community12, 0, 0, -1).is_empty());
+    }
+
+    /// The beta's function 32 (0x48b5d84): opcode 32 passes the building (x), the mode (g) and
+    /// the value (m) as they are, with the event's give-item and learn-spell lists (the zeros
+    /// out). Community 1.2 does none of it.
+    #[test]
+    fn beta_opcode_32_edits_the_building() {
+        let run = |build: Build, items: [u8; 4], spells: [u8; 4], x: i16, g: i16, m: i16| {
+            let mut e = op(32, x, g, m);
+            e.results.artifacts_add = items;
+            e.results.spells_learned = spells;
+            let mut g = engine(vec![e]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        assert_eq!(run(Build::CommunityBeta121, [7, 9, 0, 0], [2, 4, 0, 0], -3, 0, 0),
+            vec![Fx::EditBuilding(-3, 0, 0, vec![7, 9], vec![2, 4])]);
+        assert_eq!(run(Build::CommunityBeta121, [0, 0, 0, 0], [0, 0, 0, 0], 7, 4, 5),
+            vec![Fx::EditBuilding(7, 4, 5, vec![], vec![])]);
+        assert_eq!(run(Build::CommunityBeta121, [14, 0, 0, 0], [0, 0, 0, 0], 0, 1001, 5),
+            vec![Fx::EditBuilding(0, 1001, 5, vec![14], vec![])]);
+        let twelve = run(Build::Community12, [7, 0, 0, 0], [2, 0, 0, 0], -3, 0, 0);
+        assert!(!twelve.iter().any(|f| matches!(f, Fx::EditBuilding(..))));
+        assert_eq!(twelve.len(), 1, "1.2 knows no function 32: the hero takes the artifact as before: {twelve:?}");
     }
 
     /// The beta's function 22 (0x47a261c): byte 145's condition also holds at 0 HP on the

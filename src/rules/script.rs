@@ -509,6 +509,190 @@ impl Game {
         let cells: Vec<(i32, i32)> = dark.into_iter().filter(|&t| self.fog.explored(t)).collect();
         self.shown.push(super::game::Shown { at, cells, radius: r, event: None });
     }
+
+    /// The beta's function 32 (0x48b5d84): the building |x| changes its goods, spells, prices
+    /// and hiring by g and m; the event's give-item and learn-spell lists go with it, the ids
+    /// the install does not have dropped. No such building or a ruin: nothing; g below 0,
+    /// 11..=1000 or above 1999: nothing. The event gives nothing to the hero or an army.
+    ///
+    /// g 0..=7 edits the market (the [`MARKET_PLACES`] places of the [`Shop`], each good with
+    /// its "placed by an event" mark):
+    /// - 0 adds: each good to its first free place, over the last unmarked good when none is
+    ///   free, dropped when there is none; each spell when it is not already taught and fewer
+    ///   than six stand there;
+    /// - 1 removes the listed goods (marked or not, every copy) and spells;
+    /// - 2 clears all goods when the event has any and all spells when it has any, then adds
+    ///   as 0;
+    /// - 3 clears the goods unless m == 2 and the spells unless m == 1;
+    /// - 4 sets the random places to m clamped to 0..=12; m <= 0 also removes every unmarked
+    ///   good;
+    /// - 5 and 6 set the lowest and the highest price to max(m, 0);
+    /// - 7 restocks at once.
+    ///
+    /// After 0..=7 the highest price of a shop with random places becomes the install's own
+    /// default ([`Content::dearest_item`], what [`Shop::from_map`] takes when it is 0) when it
+    /// is 0; a shop with random places restocks at once on 4 and 7 and when the building had
+    /// no market yet; the shop stands exactly while a good or a random place stands (created
+    /// or removed).
+    ///
+    /// g 8 and 9 save the building's trade rules on the Game: m == 0 removes every rule of
+    /// that kind for the building, else the rule (building, g, m) joins the list and several
+    /// add up; only m 1..=10 (the item kinds of tags.rs, in their order) has effect at a
+    /// restock, where a rule 8 replaces the «only» tag's kinds and numbers and the rule 9
+    /// kinds join the forbidden ones.
+    ///
+    /// g 10 clears the hiring; 1001..=1999 edits one of the six slots (unit kind, count now,
+    /// refill to): the kind is g − 1000, no such unit: nothing; m == 0 removes the kind, else
+    /// the count is min(|m|, 99) and the refill min(m, 99) when m > 0 and 0 when m < 0 — an
+    /// existing slot of the kind is rewritten, else the first free one, none free: nothing. A
+    /// unit of no ordinary Nature sets the building's "all types of troops". Empty slots
+    /// close up, the order stays.
+    pub(crate) fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u8], spells: &[u8]) {
+        if x == 0 {
+            return;
+        }
+        let id = x.unsigned_abs();
+        let Some(l) = self.world.locations.iter().position(|b| b.id == id) else { return };
+        if self.world.locations[l].kind == super::world::LocationKind::Ruins {
+            return;
+        }
+        if g < 0 || (11..=1000).contains(&g) || g > 1999 {
+            return;
+        }
+        let c = self.content.clone();
+        // The ids the install does not have are dropped.
+        let items: Vec<ItemId> = items.iter().map(|&i| ItemId(i as u32)).filter(|&i| c.try_item(i).is_some()).collect();
+        let spells: Vec<u8> = spells.iter().copied().filter(|&s| c.spell(s as u32).is_some()).collect();
+        match g {
+            0..=7 => self.edit_market(l, g, m, &items, &spells),
+            8 | 9 => {
+                if m == 0 {
+                    self.building_rules.retain(|&(b, gg, _)| b != id || gg != g);
+                } else if !self.building_rules.contains(&(id, g, m)) {
+                    self.building_rules.push((id, g, m));
+                }
+            }
+            10 => self.world.locations[l].recruits.clear(),
+            1001..=1999 => self.edit_hiring(l, g, m, &c),
+            _ => {}
+        }
+    }
+
+    /// The market edit of the beta's function 32 (0x48b5d84), g 0..=7 (see
+    /// [`Game::edit_building`]).
+    fn edit_market(&mut self, l: usize, g: i16, m: i16, items: &[ItemId], spells: &[u8]) {
+        use super::world::{Good, MARKET_PLACES, Shop};
+        let had_shop = self.world.locations[l].shop.is_some();
+        let mut shop = self.world.locations[l].shop.take().unwrap_or_else(|| Shop { places: vec![None; MARKET_PLACES], random: 0, price: (0, 0), timer: 1 });
+        match g {
+            0 | 2 => {
+                // 2 clears first: all goods when the event has any, all spells when it has any.
+                if g == 2 {
+                    if !items.is_empty() {
+                        shop.places.iter_mut().for_each(|p| *p = None);
+                    }
+                    if !spells.is_empty() {
+                        self.world.locations[l].spells.clear();
+                    }
+                }
+                // Each good to its first free place, over the last unmarked good when none
+                // is free, dropped when there is none.
+                for &item in items {
+                    let place = shop.places.iter().position(|p| p.is_none()).or_else(|| shop.places.iter().rposition(|p| p.is_some_and(|g| !g.fixed)));
+                    if let Some(k) = place {
+                        shop.places[k] = Some(Good { item, fixed: true });
+                    }
+                }
+                // Each spell when it is not already taught and fewer than six stand there.
+                for &s in spells {
+                    let list = &mut self.world.locations[l].spells;
+                    if !list.contains(&s) && list.len() < 6 {
+                        list.push(s);
+                    }
+                }
+            }
+            1 => {
+                // The listed goods go, marked or not, every copy; the listed spells too.
+                for &item in items {
+                    shop.places.iter_mut().filter(|p| p.is_some_and(|g| g.item == item)).for_each(|p| *p = None);
+                }
+                self.world.locations[l].spells.retain(|s| !spells.contains(s));
+            }
+            3 => {
+                if m != 2 {
+                    shop.places.iter_mut().for_each(|p| *p = None);
+                }
+                if m != 1 {
+                    self.world.locations[l].spells.clear();
+                }
+            }
+            4 => {
+                shop.random = m.clamp(0, MARKET_PLACES as i16) as usize;
+                if m <= 0 {
+                    shop.places.iter_mut().filter(|p| p.is_some_and(|g| !g.fixed)).for_each(|p| *p = None);
+                }
+            }
+            5 => shop.price.0 = m.max(0) as i32,
+            6 => shop.price.1 = m.max(0) as i32,
+            7 => {}
+            _ => {}
+        }
+        // A shop with random places takes the install's own default for a highest price of 0.
+        if shop.random > 0 && shop.price.1 == 0 {
+            shop.price.1 = self.content.dearest_item();
+        }
+        // The restock at once: on 4 and 7 and when the building had no market yet.
+        let restock = shop.random > 0 && (g == 4 || g == 7 || !had_shop);
+        if restock {
+            shop.timer = 1;
+        }
+        self.world.locations[l].shop = Some(shop);
+        if restock {
+            self.restock_market(l);
+        }
+        // The market stands exactly while a good or a random place stands.
+        let open = self.world.locations[l].shop.as_ref().is_some_and(|s| s.places.iter().any(|p| p.is_some()) || s.random > 0);
+        if !open {
+            self.world.locations[l].shop = None;
+        }
+    }
+
+    /// One hiring slot edit of the beta's function 32 (0x48b5d84), g 1001..=1999 (see
+    /// [`Game::edit_building`]).
+    fn edit_hiring(&mut self, l: usize, g: i16, m: i16, c: &super::content::Content) {
+        use super::world::Recruit;
+        let kind = UnitId((g - 1000) as u32);
+        if c.try_unit(kind).is_none() {
+            return;
+        }
+        let loc = &mut self.world.locations[l];
+        if m == 0 {
+            loc.recruits.retain(|r| r.unit != kind);
+        } else {
+            let now = m.unsigned_abs().min(99) as i32;
+            let refill = if m > 0 { now } else { 0 };
+            match loc.recruits.iter_mut().find(|r| r.unit == kind) {
+                Some(r) => {
+                    r.stock = Some(now);
+                    r.max = refill;
+                }
+                None => {
+                    if loc.recruits.len() < 6 {
+                        loc.recruits.push(Recruit { unit: kind, stock: Some(now), max: refill, progress: 0, slot: 0 });
+                    }
+                }
+            }
+            // A unit of no ordinary Nature: the building takes "all types of troops".
+            use crate::dt::data::Nature;
+            if !c.try_unit(kind).is_some_and(|d| matches!(d.nature, Nature::Normal | Nature::People)) {
+                loc.recruit_all_types = true;
+            }
+        }
+        // Empty slots close up, the order stays.
+        for (k, r) in loc.recruits.iter_mut().enumerate() {
+            r.slot = k as u8;
+        }
+    }
 }
 
 impl EventWorld for Game {
@@ -1567,6 +1751,11 @@ impl EventWorld for Game {
         } else {
             self.reward_rules.retain(|(tx, _, _)| *tx != x);
         }
+    }
+
+    /// The beta's function 32 (0x48b5d84): see [`Game::edit_building`].
+    fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u8], spells: &[u8]) {
+        self.edit_building(x, g, m, items, spells);
     }
 
     /// The map's size in cells, for the clamping of opcode 20 (0xc28807).
@@ -4856,6 +5045,323 @@ mod tests {
         // has none and no general stands behind it.
         assert_eq!(g.reward_rule(5, 4), Some(60));
         assert_eq!(g.reward_rule(6, 4), None);
+    }
+
+    // --- Community Update beta 1.2.1, part 3: the map function 32, the building editor ------
+
+    /// The function 32's content (0x48b5d84): the testkit's units 1–5 and items 7 and 9, an
+    /// undead unit 6 and ordinary units 7 and 8, and the spells 1 to 8.
+    fn f32_content() -> crate::rules::content::Content {
+        use crate::rules::content::{testkit as ck, Content, Nature, UnitDef};
+        let base = content();
+        let mut units = base.units.clone();
+        units.push(UnitDef { nature: Nature::Undead, ..ck::warrior(6, 8, 3) });
+        units.push(ck::warrior(7, 6, 2));
+        units.push(ck::warrior(8, 7, 2));
+        let spells: Vec<_> = (1..=8).map(|id| ck::spell(id, 0)).collect();
+        Content::new(units, base.items, spells, base.options, base.formation)
+    }
+
+    /// The function 32's map: the market (id 1) at (5, 5), the town (id 2) at (8, 5) and the
+    /// ruins (id 3) at (11, 5), the knight at (2, 2).
+    fn f32_scenario() -> Scenario {
+        let mut s = world(vec![]);
+        s.buildings = vec![
+            building(BuildingType::Market, 5, 5, (1, 1)),
+            building(BuildingType::Town, 8, 5, (1, 1)),
+            building(BuildingType::Ruins, 11, 5, (1, 1)),
+        ];
+        s
+    }
+
+    /// A game on the function 32's content and `build`'s rules.
+    fn f32_game(build: Build, s: &Scenario) -> Game {
+        let mut c = f32_content();
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        Game::from_scenario(Arc::new(c), s, HeroClass::Knight)
+    }
+
+    /// As [`fire`], on the function 32's content: the opening events run and their effects
+    /// drain.
+    fn f32_fire(build: Build, s: &Scenario) -> Game {
+        let mut c = f32_content();
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        let mut g = Game::unstarted(Arc::new(c), s, HeroClass::Knight);
+        g.start_script();
+        g.auto_promote_squad();
+        read(&mut g);
+        g
+    }
+
+    /// The beta's function 32 (0x48b5d84): x == 0, no such building, a ruin, a g below 0, in
+    /// 11..=1000 or above 1999: nothing; a negative x reads the building |x|.
+    #[test]
+    fn beta_function_32_touches_nothing_outside_its_range() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        let quiet = |g: &Game| {
+            assert!(g.building_rules.is_empty());
+            for l in &g.world.locations {
+                assert!(l.shop.is_none() && l.spells.is_empty() && l.recruits.is_empty() && !l.recruit_all_types, "building {} changed", l.id);
+            }
+        };
+        quiet(&g);
+        let cases: [(i16, i16, i16); 6] = [(0, 0, 0), (0, 1004, 5), (99, 0, 5), (3, 0, 5), (3, 1004, 5), (3, 4, 7)];
+        for (x, mode, m) in cases {
+            g.edit_building(x, mode, m, &[7], &[1]);
+        }
+        quiet(&g);
+        for mode in [-1i16, 11, 500, 1000, 2000, 10000, i16::MIN, i16::MAX] {
+            g.edit_building(1, mode, 5, &[7], &[1]);
+        }
+        quiet(&g);
+        // A negative x reads the building |x|: the town (id 2) takes the kind 4.
+        g.edit_building(-2, 1004, 5, &[], &[]);
+        assert_eq!(g.world.locations[1].recruits, vec![crate::rules::world::Recruit { unit: UnitId(4), stock: Some(5), max: 5, progress: 0, slot: 0 }]);
+    }
+
+    /// The beta's function 32, g 0: each good to its first free place, marked as placed by the
+    /// event; the item the install does not have dropped; each spell when it is not already
+    /// taught and fewer than six stand there. The event gives nothing to the hero or the army.
+    #[test]
+    fn beta_function_32_places_goods_and_spells_on_a_building() {
+        use crate::rules::town::{tabs, Tab};
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.edit_building(1, 0, 0, &[7, 99, 9], &[1, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let l = &g.world.locations[0];
+        let shop = l.shop.as_ref().unwrap();
+        assert_eq!(shop.places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+        assert_eq!(shop.places[1], Some(crate::rules::world::Good { item: ItemId(9), fixed: true }));
+        assert!(shop.places[2..].iter().all(|p| p.is_none()), "the 99 is dropped, the goods take the first free places");
+        assert_eq!(l.spells, vec![1, 2, 3, 4, 5, 6], "the duplicate and the two past the six are dropped");
+        // The market and the sanctuary stand; nothing goes to the hero or the army.
+        let tabs = tabs(l, &g.content);
+        assert!(tabs.contains(&Tab::Market) && tabs.contains(&Tab::Sanctuary));
+        assert!(g.pack.is_empty() && g.squad.iter().all(|u| u.items.iter().all(|i| i.is_none())));
+    }
+
+    /// The beta's function 32, g 1: the listed goods go, marked or not, every copy, and the
+    /// listed spells too; the market closes with its last good.
+    #[test]
+    fn beta_function_32_removes_the_listed_goods_and_spells() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.edit_building(1, 0, 0, &[7, 7], &[1, 2]);
+        g.world.locations[0].shop.as_mut().unwrap().places[5] = Some(crate::rules::world::Good { item: ItemId(9), fixed: true });
+        g.edit_building(1, 1, 0, &[7, 9], &[2]);
+        let l = &g.world.locations[0];
+        assert!(l.shop.is_none(), "the last good gone and no random place: the market closes");
+        assert_eq!(l.spells, vec![1], "spell 2 goes, the 1 stays");
+    }
+
+    /// The beta's function 32, g 2 and g 3: g 2 clears all the goods when the event has any
+    /// and all the spells when it has any, then adds as g 0; g 3 clears the goods unless m == 2
+    /// and the spells unless m == 1, and adds nothing.
+    #[test]
+    fn beta_function_32_resets_the_goods_and_the_spells() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.edit_building(1, 0, 0, &[7, 9], &[1, 2]);
+        // g 2 with goods and spells in the event: both lists go, then the listed ones come.
+        g.edit_building(1, 2, 0, &[7], &[3]);
+        let l = &g.world.locations[0];
+        assert_eq!(l.shop.as_ref().unwrap().places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+        assert!(l.shop.as_ref().unwrap().places[1..].iter().all(|p| p.is_none()));
+        assert_eq!(l.spells, vec![3]);
+        // g 2 with only spells in the event: the goods stay.
+        g.edit_building(1, 2, 0, &[], &[4]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+        assert_eq!(g.world.locations[0].spells, vec![4]);
+        // g 3 with m == 0: both go, nothing is added — the market closes with the goods.
+        g.edit_building(1, 0, 0, &[9], &[5]);
+        g.edit_building(1, 3, 0, &[], &[]);
+        assert!(g.world.locations[0].shop.is_none());
+        assert!(g.world.locations[0].spells.is_empty());
+        // g 3 with m == 1: the goods go, the spells stay.
+        g.edit_building(1, 0, 0, &[7], &[1, 2]);
+        g.edit_building(1, 3, 1, &[], &[]);
+        assert!(g.world.locations[0].shop.is_none());
+        assert_eq!(g.world.locations[0].spells, vec![1, 2]);
+        // g 3 with m == 2: the spells go, the goods stay and the market stands.
+        g.edit_building(1, 0, 0, &[7], &[3]);
+        g.edit_building(1, 3, 2, &[], &[]);
+        let l = &g.world.locations[0];
+        assert!(l.spells.is_empty());
+        assert_eq!(l.shop.as_ref().unwrap().places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+    }
+
+    /// The beta's function 32, g 4..=7: the random places (m clamped to 0..=12, m <= 0 also
+    /// removing the unmarked goods), the price window (m below 0 reading 0), the install's own
+    /// default for a highest price of 0 with random places, and the restock at once on g 4 and
+    /// g 7 and when the building had no market yet.
+    #[test]
+    fn beta_function_32_sets_the_random_places_the_prices_and_restocks() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        let now = g.clock.total_minutes() as u64;
+        // g 4 on the market: 20 clamps to 12; the building had no market, so the restock runs
+        // at once and the timer stands 12 hours on. The 0 highest price takes the install's own
+        // default (the dearest item's Cost here, 100). The draws find a single candidate and
+        // give up: no good is stocked.
+        g.edit_building(1, 4, 20, &[], &[]);
+        let shop = g.world.locations[0].shop.as_ref().unwrap();
+        assert_eq!(shop.random, 12);
+        assert_eq!(shop.timer, now + 720);
+        assert_eq!(shop.price, (0, 100));
+        assert!(shop.places.iter().all(|p| p.is_none()));
+        // g 4 with m <= 0: no random places, the unmarked goods go, the marked stay.
+        g.edit_building(1, 0, 0, &[7], &[]);
+        g.edit_building(1, 4, -1, &[], &[]);
+        let shop = g.world.locations[0].shop.as_ref().unwrap();
+        assert_eq!(shop.random, 0);
+        assert_eq!(shop.places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+        // g 5 and g 6: the price window, m below 0 reading 0; with no random place the 0
+        // highest price stays.
+        g.edit_building(1, 5, 90, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().price, (90, 100));
+        g.edit_building(1, 6, 500, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().price, (90, 500));
+        g.edit_building(1, 5, -3, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().price, (0, 500));
+        g.edit_building(1, 6, -1, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().price, (0, 0));
+        // g 7: the restock at once — the timer, pushed far out, comes back 12 hours on.
+        g.edit_building(1, 4, 2, &[], &[]);
+        g.world.locations[0].shop.as_mut().unwrap().timer = now + 5000;
+        g.edit_building(1, 7, 0, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().timer, now + 720);
+    }
+
+    /// The beta's function 32, g 8 and g 9: the rule (building, kind, m) joins the list on
+    /// the Game, a rule already there is not joined twice, m == 0 removes every rule of that
+    /// kind for the building; any m is saved, only 1..=10 has effect at a restock.
+    #[test]
+    fn beta_function_32_saves_the_building_trade_rules() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.edit_building(1, 8, 7, &[], &[]);
+        g.edit_building(1, 8, 8, &[], &[]);
+        g.edit_building(1, 8, 7, &[], &[]);
+        g.edit_building(2, 9, 3, &[], &[]);
+        assert_eq!(g.building_rules, vec![(1, 8, 7), (1, 8, 8), (2, 9, 3)]);
+        // m == 0 removes every rule of that kind for the building.
+        g.edit_building(1, 8, 0, &[], &[]);
+        assert_eq!(g.building_rules, vec![(2, 9, 3)]);
+        // A ruin and a building that is not there: nothing.
+        g.edit_building(3, 8, 7, &[], &[]);
+        g.edit_building(99, 9, 8, &[], &[]);
+        assert_eq!(g.building_rules, vec![(2, 9, 3)]);
+        // Any m is saved; the restock reads only 1..=10 (the economy's rule_kind_bit).
+        g.edit_building(1, 8, 11, &[], &[]);
+        assert_eq!(g.building_rules, vec![(2, 9, 3), (1, 8, 11)]);
+    }
+
+    /// The beta's function 32, g 1001..=1999: the six hiring slots — the count min(|m|, 99),
+    /// the refill min(m, 99) when m > 0 and 0 when m < 0, m == 0 removing the kind, an
+    /// existing slot rewritten, a unit the install does not doing nothing; g 10 clears the
+    /// hiring; the empty slots close up, the order stays.
+    #[test]
+    fn beta_function_32_edits_the_hiring_slots() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        use crate::rules::world::Recruit;
+        let town = |g: &Game| g.world.locations[1].recruits.clone();
+        let slot = |unit: u32, stock: i32, max: i32, k: u8| Recruit { unit: UnitId(unit), stock: Some(stock), max, progress: 0, slot: k };
+        // m 5: the kind 4, five now, refilling to five; m −5: the same count, no refill;
+        // m 10 rewrites the slot of the kind; the counts clamp to 99.
+        g.edit_building(2, 1004, 5, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 5, 5, 0)]);
+        g.edit_building(2, 1004, -5, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 5, 0, 0)]);
+        g.edit_building(2, 1004, 10, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 10, 10, 0)]);
+        g.edit_building(2, 1004, 150, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 99, 99, 0)]);
+        g.edit_building(2, 1004, -150, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 99, 0, 0)]);
+        // m == 0 removes the kind; the empty slots close up, the order stays.
+        g.edit_building(2, 1001, 2, &[], &[]);
+        g.edit_building(2, 1002, 3, &[], &[]);
+        g.edit_building(2, 1003, 4, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 99, 0, 0), slot(1, 2, 2, 1), slot(2, 3, 3, 2), slot(3, 4, 4, 3)]);
+        g.edit_building(2, 1002, 0, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 99, 0, 0), slot(1, 2, 2, 1), slot(3, 4, 4, 2)]);
+        // A unit the install does not have (kind 10): nothing.
+        g.edit_building(2, 1010, 5, &[], &[]);
+        assert_eq!(town(&g).len(), 3);
+        // g 10 clears the hiring.
+        g.edit_building(2, 10, 0, &[], &[]);
+        assert!(town(&g).is_empty());
+    }
+
+    /// The beta's function 32, the hiring's six slots and the natures: six ordinary kinds fill
+    /// the six slots in order and the "all types" flag stays off; the seventh kind finds no
+    /// slot free and adds nothing; a unit of no ordinary Nature sets the building's "all types
+    /// of troops", even with no slot free for it.
+    #[test]
+    fn beta_function_32_hiring_holds_six_slots_and_reads_the_natures() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        let adds: [(i16, i16); 6] = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (7, 6)];
+        for (kind, count) in adds {
+            g.edit_building(2, 1000 + kind, count, &[], &[]);
+        }
+        let town = &g.world.locations[1];
+        assert_eq!(town.recruits.iter().map(|r| (r.unit.0, r.stock, r.slot)).collect::<Vec<_>>(), vec![(1, Some(1), 0), (2, Some(2), 1), (3, Some(3), 2), (4, Some(4), 3), (5, Some(5), 4), (7, Some(6), 5)]);
+        assert!(!town.recruit_all_types, "six ordinary kinds leave the flag off");
+        // The seventh kind (8): no slot free, nothing is added.
+        g.edit_building(2, 1008, 7, &[], &[]);
+        assert_eq!(g.world.locations[1].recruits.len(), 6);
+        assert!(!g.world.locations[1].recruit_all_types);
+        // The undead kind 6: no slot free for it, yet the flag goes on.
+        g.edit_building(2, 1006, 5, &[], &[]);
+        assert_eq!(g.world.locations[1].recruits.len(), 6);
+        assert!(g.world.locations[1].recruit_all_types);
+    }
+
+    /// The beta's opcode 32 (0x48b5d84) wired to the world: the event's give-item and
+    /// learn-spell lists go with it (the zeros out), x, g and m as they are. Community 1.2
+    /// does none of it.
+    #[test]
+    fn beta_opcode_32_wires_the_event_lists_to_the_building() {
+        let mut e1 = op(32, 1, 0, 0);
+        e1.results.artifacts_add = [7, 9, 0, 0];
+        e1.results.spells_learned = [1, 2, 0, 0];
+        let e2 = op(32, 2, 1004, 5);
+        let mut s = f32_scenario();
+        s.events = vec![e1, e2];
+        let g = f32_fire(Build::CommunityBeta121, &s);
+        let market = &g.world.locations[0];
+        let shop = market.shop.as_ref().unwrap();
+        assert_eq!(shop.places[..2], [
+            Some(crate::rules::world::Good { item: ItemId(7), fixed: true }),
+            Some(crate::rules::world::Good { item: ItemId(9), fixed: true }),
+        ]);
+        assert_eq!(market.spells, vec![1, 2]);
+        assert_eq!(g.world.locations[1].recruits, vec![crate::rules::world::Recruit { unit: UnitId(4), stock: Some(5), max: 5, progress: 0, slot: 0 }]);
+        // On 1.2 the opcode does none of it.
+        let g = f32_fire(Build::Community12, &s);
+        for l in &g.world.locations {
+            assert!(l.shop.is_none() && l.spells.is_empty() && l.recruits.is_empty(), "building {} changed on 1.2", l.id);
+        }
+    }
+
+    /// The beta's function 32 goods in the open window: the market lists them and sells each
+    /// once; with the last good gone and no random place the market closes on the next edit.
+    #[test]
+    fn beta_function_32_goods_show_in_the_window_and_sell_once() {
+        use crate::rules::game::TradeError;
+        use crate::rules::town::Tab;
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.location = Some(0);
+        g.gold = 10_000;
+        g.edit_building(1, 0, 0, &[7, 9], &[1]);
+        assert_eq!(g.market_here(), Some(vec![ItemId(7), ItemId(9)]));
+        let tabs = g.tabs_here();
+        assert!(tabs.contains(&Tab::Market) && tabs.contains(&Tab::Sanctuary));
+        // Each good is bought once: the place empties, the next buy takes the next good.
+        assert_eq!(g.buy(0), Ok(ItemId(7)));
+        assert_eq!(g.buy(1), Err(TradeError::NoSuchItem));
+        assert_eq!(g.buy(0), Ok(ItemId(9)));
+        // The market with its last good gone and no random place closes on the next edit.
+        g.edit_building(1, 7, 0, &[], &[]);
+        assert!(g.world.locations[0].shop.is_none());
+        assert_eq!(g.buy(0), Err(TradeError::NoMarket));
     }
 }
 

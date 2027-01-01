@@ -314,7 +314,8 @@ pub const MARKET_PLACES: usize = 12;
 pub struct Good {
     pub item: ItemId,
     /// One of the map's goods (a negative id in the original): kept until bought, never
-    /// redrawn, and left alone by the AI.
+    /// redrawn, and left alone by the AI. The beta's function 32 puts its goods there the same
+    /// way, with a negative id (0x48b5d84).
     pub fixed: bool,
 }
 
@@ -399,7 +400,7 @@ impl Shop {
         self.places.iter().enumerate().filter(|(_, p)| p.is_some()).nth(k).map(|(i, _)| i)
     }
 
-    /// Whether the `k`-th good on sale is one of the map's.
+    /// Whether the `k`-th good on sale is one of the map's (or an event's).
     pub fn is_fixed(&self, k: usize) -> bool {
         self.place_of(k).and_then(|i| self.places[i]).is_some_and(|g| g.fixed)
     }

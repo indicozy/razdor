@@ -426,6 +426,12 @@ pub struct Game {
     /// g == 0 with m == -1 removes all rules (x == 0) or the rules of that x.
     #[serde(default)]
     pub(crate) reward_rules: Vec<(i16, i16, i16)>,
+    /// Beta function 32 (0x48b5d84): opcode 32 saves the building's trade rules as a list of
+    /// (building id, kind g, value m): g 8 or 9 with m == 0 removes all rules of that kind
+    /// for the building, else the rule (building, g, m) joins the list and several add up;
+    /// at a restock only m 1..=10 (the item kinds of tags.rs, in their order) has effect.
+    #[serde(default)]
+    pub(crate) building_rules: Vec<(u16, i16, i16)>,
     /// The minutes of the hero's next orthogonal step as the original works them out when he
     /// comes onto his cell (0x497c68: the cell's cost × his speed, ×1.5 at the step if it is
     /// diagonal), on the map his at-sea flag chose *before* that arrival updated it: coming
@@ -896,6 +902,7 @@ impl Game {
             defeat_off: false,
             free_pay: false,
             reward_rules: Vec::new(),
+            building_rules: Vec::new(),
             step_base: None,
             step_from: None,
             step_flag: false,
