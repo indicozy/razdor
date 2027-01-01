@@ -513,7 +513,7 @@ fn troop_slots(list: &[TroopSpec], ids: &BTreeMap<&str, u32>) -> Result<[Troop; 
     let mut slots = [Troop::default(); TROOP_SLOTS];
     for (slot, t) in slots.iter_mut().zip(list) {
         let unit = unit_of(&t.unit, ids)?;
-        *slot = Troop { unit: u8::try_from(unit).map_err(|_| format!("unit {unit} does not fit a troop slot"))?, level: t.level.saturating_sub(1), count: t.count };
+        *slot = Troop { unit: u16::from(u8::try_from(unit).map_err(|_| format!("unit {unit} does not fit a troop slot"))?), level: t.level.saturating_sub(1), count: t.count };
     }
     Ok(slots)
 }
@@ -579,7 +579,7 @@ fn ext_hero_preset(file: &str, key: &str, value: &toml::Value) -> Result<HeroPre
             "unknown_4" => preset.unknown_4 = ext_u32(file, &format!("{key}.unknown_4"), v)?,
             "gold" => preset.gold = ext_u32(file, &format!("{key}.gold"), v)?,
             "mana" => preset.mana = ext_u32(file, &format!("{key}.mana"), v)?,
-            "start_building" => preset.start_building = ext_u8(file, &format!("{key}.start_building"), v)?,
+            "start_building" => preset.start_building = ext_u16(file, &format!("{key}.start_building"), v)?,
             "unknown_17" => preset.unknown_17 = ext_bytes::<2>(file, &format!("{key}.unknown_17"), v)?,
             "troops" => {
                 let arr = v.as_array().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}.troops` is not an array")))?;
@@ -591,7 +591,7 @@ fn ext_hero_preset(file: &str, key: &str, value: &toml::Value) -> Result<HeroPre
                     let mut troop = Troop::default();
                     for (tk, tv) in slot {
                         match tk.as_str() {
-                            "unit" => troop.unit = ext_u8(file, &format!("{key}.troops[{i}].unit"), tv)?,
+                            "unit" => troop.unit = ext_u16(file, &format!("{key}.troops[{i}].unit"), tv)?,
                             "level" => troop.level = ext_u8(file, &format!("{key}.troops[{i}].level"), tv)?,
                             "count" => troop.count = ext_u8(file, &format!("{key}.troops[{i}].count"), tv)?,
                             _ => return Err(one_error(format!("{file}: ext.dtm field `{key}.troops[{i}]` has an unknown field `{tk}`"))),
@@ -602,8 +602,8 @@ fn ext_hero_preset(file: &str, key: &str, value: &toml::Value) -> Result<HeroPre
             }
             "x" => preset.x = ext_u16(file, &format!("{key}.x"), v)?,
             "y" => preset.y = ext_u16(file, &format!("{key}.y"), v)?,
-            "artifacts" => preset.artifacts = ext_bytes::<3>(file, &format!("{key}.artifacts"), v)?,
-            "spells" => preset.spells = ext_bytes::<6>(file, &format!("{key}.spells"), v)?,
+            "artifacts" => preset.artifacts = ext_u16_array::<3>(file, &format!("{key}.artifacts"), v)?,
+            "spells" => preset.spells = ext_u16_array::<6>(file, &format!("{key}.spells"), v)?,
             _ => return Err(one_error(format!("{file}: unknown ext.dtm field `{key}.{k}`"))),
         }
     }
@@ -741,13 +741,13 @@ fn apply_building_ext(file: &str, b: &mut Building, ext: &toml::Table, key: &str
             "unknown_286" => b.unknown_286 = ext_u16(file, &label, v)?,
             "event_count" => b.event_count = ext_u8(file, &label, v)?,
             "unknown_291" => b.unknown_291 = ext_u8(file, &label, v)?,
-            "owner_army" => b.owner_army = ext_u8(file, &label, v)?,
+            "owner_army" => b.owner_army = ext_u16(file, &label, v)?,
             "linked_building" => b.linked_building = ext_u8(file, &label, v)?,
             "has_barracks" => b.has_barracks = ext_u8(file, &label, v)?,
             "random_artifacts_for_sale" => b.random_artifacts_for_sale = ext_u8(file, &label, v)?,
             "stale_artifacts" => b.stale_artifacts = ext_bytes::<6>(file, &label, v)?,
             "unknown_302" => b.unknown_302 = ext_bytes::<6>(file, &label, v)?,
-            "spells_for_sale" => b.spells_for_sale = ext_bytes::<6>(file, &label, v)?,
+            "spells_for_sale" => b.spells_for_sale = ext_u16_array::<6>(file, &label, v)?,
             "garrison_extra_defence" => b.garrison_extra_defence = ext_u8(file, &label, v)?,
             "price_min" => b.price_min = ext_u16(file, &label, v)?,
             "price_max" => b.price_max = ext_u16(file, &label, v)?,
@@ -790,8 +790,8 @@ fn apply_army_ext(file: &str, a: &mut Army, ext: &toml::Table, key: &str) -> Res
             "speed_correction" => a.speed_correction = ext_i8(file, &label, v)?,
             "exp_like_player" => a.exp_like_player = ext_u8(file, &label, v)?,
             "hire_bonus_exp" => a.hire_bonus_exp = ext_u16(file, &label, v)?,
-            "home_building" => a.home_building = ext_u8(file, &label, v)?,
-            "artifacts" => a.artifacts = ext_bytes::<3>(file, &label, v)?,
+            "home_building" => a.home_building = ext_u16(file, &label, v)?,
+            "artifacts" => a.artifacts = ext_u16_array::<3>(file, &label, v)?,
             "behaviour" => a.behaviour = ext_u8(file, &label, v)?,
             "patrols" => a.patrols = ext_u8(file, &label, v)?,
             "patrol_radius" => a.patrol_radius = ext_u8(file, &label, v)?,
@@ -810,7 +810,7 @@ fn apply_army_ext(file: &str, a: &mut Army, ext: &toml::Table, key: &str) -> Res
             "no_building_interest" => a.no_building_interest = ext_u8(file, &label, v)?,
             "garrison_strength" => a.garrison_strength = ext_u8(file, &label, v)?,
             "respawn_all" => a.respawn_all = ext_u8(file, &label, v)?,
-            "spell" => a.spell = ext_u8(file, &label, v)?,
+            "spell" => a.spell = ext_u16(file, &label, v)?,
             "target_model" => a.target_model = ext_u8(file, &label, v)?,
             "unknown_8" => a.unknown_8 = ext_u8(file, &label, v)?,
             "unknown_9" => a.unknown_9 = ext_bytes::<4>(file, &label, v)?,
@@ -821,8 +821,8 @@ fn apply_army_ext(file: &str, a: &mut Army, ext: &toml::Table, key: &str) -> Res
             "unknown_73" => a.unknown_73 = ext_u8(file, &label, v)?,
             "unknown_86" => a.unknown_86 = ext_bytes::<3>(file, &label, v)?,
             "description" => a.description = ext_string(file, &label, v)?,
-            "leader_unit" => a.leader_unit = ext_u8(file, &label, v)?,
-            "named_character" => a.named_character = ext_u8(file, &label, v)?,
+            "leader_unit" => a.leader_unit = ext_u16(file, &label, v)?,
+            "named_character" => a.named_character = ext_u16(file, &label, v)?,
             "leader_level" => a.leader_level = ext_u8(file, &label, v)?,
             "leader_name" => a.leader_name = ext_string(file, &label, v)?,
             "troops" => {
@@ -869,7 +869,7 @@ fn ext_troop_slots(file: &str, key: &str, value: &toml::Value) -> Result<[Troop;
         let slot = slot.as_table().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}[{i}]` is not a table")))?;
         for (k, v) in slot {
             match k.as_str() {
-                "unit" => out[i].unit = ext_u8(file, &format!("{key}[{i}].unit"), v)?,
+                "unit" => out[i].unit = ext_u16(file, &format!("{key}[{i}].unit"), v)?,
                 "level" => out[i].level = ext_u8(file, &format!("{key}[{i}].level"), v)?,
                 "count" => out[i].count = ext_u8(file, &format!("{key}[{i}].count"), v)?,
                 other => return Err(one_error(format!("{file}: ext.dtm field `{key}[{i}]` has an unknown field `{other}`"))),
@@ -890,7 +890,7 @@ fn ext_recruit_slots(file: &str, key: &str, value: &toml::Value) -> Result<[Recr
         let slot = slot.as_table().ok_or_else(|| one_error(format!("{file}: ext.dtm field `{key}[{i}]` is not a table")))?;
         for (k, v) in slot {
             match k.as_str() {
-                "unit" => out[i].unit = ext_u8(file, &format!("{key}[{i}].unit"), v)?,
+                "unit" => out[i].unit = ext_u16(file, &format!("{key}[{i}].unit"), v)?,
                 "start_count" => out[i].start_count = ext_u8(file, &format!("{key}[{i}].start_count"), v)?,
                 "max_count" => out[i].max_count = ext_u8(file, &format!("{key}[{i}].max_count"), v)?,
                 other => return Err(one_error(format!("{file}: ext.dtm field `{key}[{i}]` has an unknown field `{other}`"))),
@@ -958,7 +958,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         let mut barracks = [RecruitSlot::default(); TROOP_SLOTS];
         for (slot, rec) in barracks.iter_mut().zip(&b.recruit) {
             let unit = unit_of(&rec.unit, ids).map_err(|e| one_error(format!("{file}: building `{}`: {e}", b.id)))?;
-            *slot = RecruitSlot { unit: unit as u8, start_count: rec.start, max_count: rec.max };
+            *slot = RecruitSlot { unit: u16::from(unit as u8), start_count: rec.start, max_count: rec.max };
         }
         buildings.push(Building {
             x: b.cell[0] as u16,
@@ -1007,7 +1007,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
                 let unit = unit_of(&l.unit, ids).map_err(|e| one_error(format!("{file}: army `{}`: leader: {e}", a.id)))?;
                 let name = text(&l.name)?;
                 named.push(NamedCharacter { unit: unit as u8, name: name.clone() });
-                (unit as u8, l.level.saturating_sub(1), name, named.len() as u8)
+                (u16::from(unit as u8), l.level.saturating_sub(1), name, named.len() as u16)
             }
             None => (first.unit, first.level, String::new(), 0),
         };
@@ -1067,20 +1067,20 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
     if raw_events.is_none() {
         match victory {
         Victory::DefeatAll { .. } => {
-            let enemies: Vec<u8> = armies.iter().filter(|a| a.faction == 4).map(|a| a.id).collect();
+            let enemies: Vec<u16> = armies.iter().filter(|a| a.faction == 4).map(|a| u16::from(a.id)).collect();
             conditions.beaten_check = 1;
             conditions.beaten_armies = [enemies.first().copied().unwrap_or(0), enemies.get(1).copied().unwrap_or(0)];
         }
         Victory::DefeatArmy { army, .. } => {
             let idx = m.army.iter().position(|s| s.get_ref().id == *army).ok_or_else(|| one_error(format!("{file}: victory: no army `{army}`")))?;
             conditions.beaten_check = 1;
-            conditions.beaten_armies = [(idx + 1) as u8, 0];
+            conditions.beaten_armies = [(idx + 1) as u16, 0];
         }
         Victory::Capture { building, .. } => {
             // Buildings keep the file's order: the id is the position + 1.
             let idx = m.building.iter().position(|b| b.get_ref().id == *building).ok_or_else(|| one_error(format!("{file}: victory: no building `{building}`")))?;
             conditions.buildings_check = 1;
-            conditions.buildings = [(idx + 1) as u8, 0, 0];
+            conditions.buildings = [(idx + 1) as u16, 0, 0];
             conditions.buildings_owner = [1, 0, 0];
         }
         Victory::Reach { cell, .. } => {
@@ -1131,9 +1131,9 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
             }
             let pos = resolved
                 .iter()
-                .position(|nc| nc.unit == army.leader_unit && nc.name == army.leader_name)
+                .position(|nc| u16::from(nc.unit) == army.leader_unit && nc.name == army.leader_name)
                 .ok_or_else(|| one_error(format!("{file}: army[{i}] leader is not in the raw named_characters list")))?;
-            army.named_character = (pos + 1) as u8;
+            army.named_character = (pos + 1) as u16;
         }
         named = resolved;
     }

@@ -118,9 +118,9 @@ impl Checker<'_> {
         }
     }
 
-    fn unit(&mut self, place: Place, what: &str, id: u8) {
+    fn unit(&mut self, place: Place, what: &str, id: u16) {
         if let Some(n) = self.names {
-            if id != 0 && !n.has_unit(id as u32) {
+            if id != 0 && !n.has_unit(u32::from(id)) {
                 self.error(place, trf!("{what}: unit {id} is not in the game's unit list", what, id));
             }
         }
@@ -134,9 +134,9 @@ impl Checker<'_> {
         }
     }
 
-    fn spell(&mut self, place: Place, what: &str, id: u8) {
+    fn spell(&mut self, place: Place, what: &str, id: u16) {
         if let Some(n) = self.names {
-            if id != 0 && !n.has_spell(id as u32) {
+            if id != 0 && !n.has_spell(u32::from(id)) {
                 self.error(place, trf!("{what}: spell {id} is not in the game's spell list", what, id));
             }
         }
@@ -203,7 +203,7 @@ impl Checker<'_> {
             self.error(Place::Settings, trf!("{n} named characters; at most 32 fit", n = s.named_characters.len()));
         }
         for (k, n) in s.named_characters.iter().enumerate() {
-            self.unit(Place::Settings, &trf!("named character {n}", n = k + 1), n.unit);
+            self.unit(Place::Settings, &trf!("named character {n}", n = k + 1), u16::from(n.unit));
             self.string(Place::Settings, &trf!("name of named character {n}", n = k + 1), &n.name);
         }
         for (k, p) in h.heroes.iter().enumerate() {
@@ -427,7 +427,7 @@ impl Checker<'_> {
                 self.unit(place, tr("the event"), u);
             }
             if !matches!(r.picture, 0 | ev::PICTURE_DEFEAT | ev::PICTURE_VICTORY) {
-                self.unit(place, tr("the picture"), r.picture);
+                self.unit(place, tr("the picture"), u16::from(r.picture));
             }
             for a in c.artifacts.into_iter().chain(r.artifacts_add).chain(r.artifacts_remove) {
                 self.artefact(place, tr("the event"), a as u32);

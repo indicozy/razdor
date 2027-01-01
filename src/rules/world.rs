@@ -74,7 +74,7 @@ pub struct Troop {
     pub carry: crate::rules::units::HpCarry,
     /// The named character it is (unit +0x14, 1-based); 0 for an ordinary unit.
     #[serde(default)]
-    pub named: u8,
+    pub named: u16,
     /// Its first `personal` worn slots hold its own items, not to be taken off while it lives
     /// (unit +0x18, see [`crate::rules::units::Unit::personal`]).
     #[serde(default)]
@@ -522,7 +522,7 @@ pub struct Location {
     pub map_goods: Vec<i32>,
     pub loot_rolls: u32,
     /// Spells taught here (1-based spell index).
-    pub spells: Vec<u8>,
+    pub spells: Vec<u16>,
     /// Local events (1-based event ids).
     pub events: Vec<u16>,
     /// Linked building (a village's castle), index into `locations`.
@@ -795,7 +795,7 @@ pub struct Army {
     /// The named character leading it in saves from before each troop kept its own
     /// ([`Troop::named`]); a load moves it onto the leader.
     #[serde(default, skip_serializing)]
-    pub named: u8,
+    pub named: u16,
     /// Army-wide world spells of saves before format 7; a load moves them into the units'
     /// slots (`rules::save`).
     #[serde(default, rename = "effects", skip_serializing)]
@@ -832,7 +832,7 @@ pub struct Army {
 }
 
 /// The leader byte of the ship-summoning marker army (`.DTm` army byte 26).
-pub const SHIP_MARKER_LEADER: u8 = 0xFE;
+pub const SHIP_MARKER_LEADER: u16 = 0xFE;
 
 /// The original's MapObject_Name (0x4973a0), which cuts a scenario name at its first `#`
 /// and trims trailing spaces; used by the army and building tooltips alike.
@@ -963,7 +963,7 @@ pub struct HeroStart {
     pub hero_slot: Slot,
     pub troops: Vec<Troop>,
     pub items: Vec<ItemId>,
-    pub spells: Vec<u8>,
+    pub spells: Vec<u16>,
     /// Location the hero starts in, if any.
     pub location: Option<usize>,
     /// Buildings given to him at the start: the preset's start building and those flagged
@@ -1233,7 +1233,7 @@ impl World {
             l.owner = match b.owner() {
                 None => Owner::Neutral,
                 Some(0) => Owner::Player,
-                Some(k) => Owner::Army(k as u16),
+                Some(k) => Owner::Army(k),
             };
             l.faction = b.faction;
             l.attitude = b.relations[0];
@@ -1873,7 +1873,7 @@ pub(crate) mod testkit {
         ck::content(units, vec![ck::item(7, ArtefactType::Ring), ck::item(9, ArtefactType::Potion)])
     }
 
-    pub fn troop(unit: u8, level: u8, count: u8) -> DtTroop {
+    pub fn troop(unit: u16, level: u8, count: u8) -> DtTroop {
         DtTroop { unit, level, count }
     }
 

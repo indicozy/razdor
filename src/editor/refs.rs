@@ -37,17 +37,17 @@ pub fn remove_building(s: &mut Scenario, id: u16) -> bool {
     s.buildings.remove(i);
     let r = id as u32;
     for a in &mut s.armies {
-        shift_u8(&mut a.home_building, r);
+        shift_u16(&mut a.home_building, r);
     }
     for b in &mut s.buildings {
         shift_u8(&mut b.linked_building, r);
     }
     for h in &mut s.header.heroes {
-        shift_u8(&mut h.start_building, r);
+        shift_u16(&mut h.start_building, r);
     }
     for e in &mut s.events {
         for b in &mut e.conditions.buildings {
-            shift_u8(b, r);
+            shift_u16(b, r);
         }
     }
     true
@@ -66,7 +66,7 @@ pub fn remove_army(s: &mut Scenario, id: u8) -> bool {
         if b.owner_army != 0 && b.owner_army != 0xFF {
             b.owner_army = match shift(b.owner_army as u32, r) {
                 0 => 0xFF,
-                n => n as u8,
+                n => n as u16,
             };
         }
     }
@@ -74,20 +74,20 @@ pub fn remove_army(s: &mut Scenario, id: u8) -> bool {
         let opcode = matches!(extension(e), Some(Extension::Opcode(_)));
         let c = &mut e.conditions;
         for a in c.defeated_armies.iter_mut().chain(c.beaten_armies.iter_mut()) {
-            shift_u8(a, r);
+            shift_u16(a, r);
         }
         for a in [&mut c.meet_army, &mut c.army_inactive, &mut c.army_active, &mut c.army_at_home] {
-            shift_u8(a, r);
+            shift_u16(a, r);
         }
         let x = &mut e.results;
         for a in x.activate_armies.iter_mut() {
-            shift_u8(a, r);
+            shift_u16(a, r);
         }
         for a in [&mut x.deactivate_army, &mut x.removed_units_to_army, &mut x.units_from_army, &mut x.show_army, &mut x.start_battle_with] {
-            shift_u8(a, r);
+            shift_u16(a, r);
         }
         if !opcode {
-            shift_u8(&mut x.patrol_army, r);
+            shift_u16(&mut x.patrol_army, r);
         }
     }
     true
@@ -119,11 +119,11 @@ pub fn remove_named_character(s: &mut Scenario, index: u8) -> bool {
     slots[31] = 0;
     let r = index as u32;
     for a in &mut s.armies {
-        shift_u8(&mut a.named_character, r);
+        shift_u16(&mut a.named_character, r);
     }
     for e in &mut s.events {
         for n in e.conditions.units_named.iter_mut().chain(e.results.units_add_named.iter_mut()).chain(e.results.units_remove_named.iter_mut()) {
-            shift_u8(n, r);
+            shift_u16(n, r);
         }
     }
     true

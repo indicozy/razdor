@@ -575,7 +575,7 @@ impl Game {
     /// existing slot of the kind is rewritten, else the first free one, none free: nothing. A
     /// unit of no ordinary Nature sets the building's "all types of troops". Empty slots
     /// close up, the order stays.
-    pub(crate) fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u8], spells: &[u8]) {
+    pub(crate) fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u16], spells: &[u16]) {
         if x == 0 {
             return;
         }
@@ -590,7 +590,7 @@ impl Game {
         let c = self.content.clone();
         // The ids the install does not have are dropped.
         let items: Vec<ItemId> = items.iter().map(|&i| ItemId(i as u32)).filter(|&i| c.try_item(i).is_some()).collect();
-        let spells: Vec<u8> = spells.iter().copied().filter(|&s| c.spell(s as u32).is_some()).collect();
+        let spells: Vec<u16> = spells.iter().copied().filter(|&s| c.spell(u32::from(s)).is_some()).collect();
         match g {
             0..=7 => self.edit_market(l, g, m, &items, &spells),
             8 | 9 => {
@@ -611,7 +611,7 @@ impl Game {
 
     /// The market edit of the beta's function 32 (0x48b5d84), g 0..=7 (see
     /// [`Game::edit_building`]).
-    fn edit_market(&mut self, l: usize, g: i16, m: i16, items: &[ItemId], spells: &[u8]) {
+    fn edit_market(&mut self, l: usize, g: i16, m: i16, items: &[ItemId], spells: &[u16]) {
         use super::world::{Good, MARKET_PLACES, Shop};
         let had_shop = self.world.locations[l].shop.is_some();
         let mut shop = self.world.locations[l].shop.take().unwrap_or_else(|| Shop { places: vec![None; MARKET_PLACES], random: 0, price: (0, 0), timer: 1 });
@@ -789,15 +789,15 @@ impl EventWorld for Game {
         self.army_records().filter(|a| a.faction == faction).map(army_units).collect()
     }
 
-    fn player_items(&self) -> (Vec<u8>, Vec<u8>) {
-        let id = |i: &ItemId| u8::try_from(i.0).ok();
+    fn player_items(&self) -> (Vec<u16>, Vec<u16>) {
+        let id = |i: &ItemId| u16::try_from(i.0).ok();
         let worn = self.squad.iter().flat_map(|u| u.items.iter().flatten()).filter_map(id).collect();
         (self.pack.iter().filter_map(|i| id(&i)).collect(), worn)
     }
 
-    fn faction_worn_items(&self, faction: u8) -> Vec<u8> {
+    fn faction_worn_items(&self, faction: u8) -> Vec<u16> {
         let armies = self.army_records().filter(|a| a.faction == faction);
-        armies.flat_map(|a| a.troops.iter().flat_map(|t| t.worn.iter().flatten())).filter_map(|i| u8::try_from(i.0).ok()).collect()
+        armies.flat_map(|a| a.troops.iter().flat_map(|t| t.worn.iter().flatten())).filter_map(|i| u16::try_from(i.0).ok()).collect()
     }
 
     fn player_defeated(&self, army: ArmyId) -> bool {
@@ -876,7 +876,7 @@ impl EventWorld for Game {
     /// value ([`experience::level_value`]), the first of a tie, its worn items to the pack.
     /// Taken from `from_army`, the army's unit (the same search as a removal) brings its whole
     /// record and leaves that army; an army left empty goes off the map.
-    fn add_unit(&mut self, unit: u8, named: u8, from_army: Option<ArmyId>) {
+    fn add_unit(&mut self, unit: u16, named: u16, from_army: Option<ArmyId>) {
         let id = UnitId(unit as u32);
         if self.content.try_unit(id).is_none() {
             return;
@@ -1024,7 +1024,7 @@ impl EventWorld for Game {
         }
     }
 
-    fn give_item(&mut self, artifact: u8) {
+    fn give_item(&mut self, artifact: u16) {
         let item = ItemId(artifact as u32);
         if self.content.try_item(item).is_some() && self.pack.add(item) {
             self.chronicle_artefact(item, false);
@@ -1032,7 +1032,7 @@ impl EventWorld for Game {
     }
 
     /// From the pack, else from whoever wears it; false when nobody holds it.
-    fn take_item(&mut self, artifact: u8) -> bool {
+    fn take_item(&mut self, artifact: u16) -> bool {
         let item = ItemId(artifact as u32);
         if self.pack.remove_first(item) {
             return true;
@@ -1050,7 +1050,7 @@ impl EventWorld for Game {
     /// Appends the spell to the book unless it is there (0x49c144). There is no limit, and
     /// Razdor's choice (the owner's, 2026-10-22) casts and pages the spells past the 15th
     /// too; the original's magic window never shows them.
-    fn learn_spell(&mut self, spell: u8) {
+    fn learn_spell(&mut self, spell: u16) {
         if spell != 0 && !self.spells.contains(&spell) {
             self.spells.push(spell);
             self.chronicle_spell(spell as u32);
@@ -1061,7 +1061,7 @@ impl EventWorld for Game {
     /// target ([`Game::apply_spell_to_army_ext`]); its number is held to the number of
     /// spells (0x4ab1ec). While the hero reads a spell it waits in the queue behind his
     /// (and turns his onto his own army: [`Game::end_reading`]).
-    fn apply_spell(&mut self, spell: u8) {
+    fn apply_spell(&mut self, spell: u16) {
         let id = (spell as u32).min(self.content.spells.len() as u32);
         if self.reading.is_some() {
             self.queued_casts.push(id);
@@ -1176,7 +1176,7 @@ impl EventWorld for Game {
     /// unit's type, so an unhurt hero stays unhurt at the new maximum (an unhurt unit's HP is
     /// −1, magic-items.md §4.1) and a wounded one keeps its HP number. His map figure is not
     /// touched: it is set once at the start (`hero_figure`, c0134a0).
-    fn set_hero_class(&mut self, unit: u8) {
+    fn set_hero_class(&mut self, unit: u16) {
         let id = UnitId(unit as u32);
         if self.content.try_unit(id).is_none() {
             return;
@@ -1208,9 +1208,9 @@ impl EventWorld for Game {
     /// The player's unit wears exactly these items; what it wore goes to the pack. AI units
     /// carry no items of their own in Razdor: for an army the items join its items (the
     /// loot) without changing its fight; a garrison takes none *(recorded, not simulated)*.
-    fn equip_unit(&mut self, holder: Holder, unit: u8, items: [u8; 4]) {
+    fn equip_unit(&mut self, holder: Holder, unit: u8, items: [u16; 4]) {
         let c = self.content.clone();
-        let valid = |i: u8| (i != 0).then_some(ItemId(i as u32)).filter(|&id| c.try_item(id).is_some());
+        let valid = |i: u16| (i != 0).then_some(ItemId(i as u32)).filter(|&id| c.try_item(id).is_some());
         match holder {
             Holder::Player => {
                 let Some(u) = self.squad.get_mut(unit as usize) else { return };
@@ -1238,7 +1238,7 @@ impl EventWorld for Game {
     /// Community opcode 7 writes only the unit's type (`unit +0 = +0x59`, fragments
     /// c27877–c28043): its HP is not touched, so an unhurt unit stays unhurt at the new
     /// type's maximum, and a wounded one keeps its HP number ([`hp_after_type_change`]).
-    fn replace_unit(&mut self, holder: Holder, unit: u8, with: u8) {
+    fn replace_unit(&mut self, holder: Holder, unit: u8, with: u16) {
         let id = UnitId(with as u32);
         if self.content.try_unit(id).is_none() {
             return;
@@ -1326,7 +1326,7 @@ impl EventWorld for Game {
     /// [`Game::opcode_spell_end`], an absolute time (0xEEEEEE) — or is emptied for a 0.
     /// Garrisons take them too. On the beta the four slots are emptied first and an instant
     /// pick acts ([`instant_acts`]).
-    fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u8]) {
+    fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u16]) {
         let c = self.content.clone();
         let now = self.clock.total_minutes() as u64;
         let end = self.opcode_spell_end();
@@ -1408,7 +1408,7 @@ impl EventWorld for Game {
     /// opcode 12); the type change is the opcode-7 write, so its HP follows the same rule
     /// (`retype_unit`, 0xc27877–c28043). *(guess: the original's type write for opcode 12 is
     /// not yet traced to its own address; see docs/OPEN_QUESTIONS.md.)*
-    fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u8, class: u8) {
+    fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u16, class: u8) {
         let class = Some(UnitId(class as u32)).filter(|&id| class != 0 && self.content.try_unit(id).is_some());
         match holder {
             Holder::Player => {
@@ -1471,7 +1471,7 @@ impl EventWorld for Game {
     /// The beta's `mode` (0x47a800e) says what the holds mean across the looked-at units:
     /// 0 every one holds every spell, 1 none holds any, 2 one holds one, 3 one lacks one;
     /// there a unit slot past the holder's count fails the check.
-    fn has_spells(&self, holder: Holder, unit: Option<i32>, mode: u8, spells: &[u8]) -> bool {
+    fn has_spells(&self, holder: Holder, unit: Option<i32>, mode: u8, spells: &[u16]) -> bool {
         let holds = |slots: &[Option<SpellSlot>; SPELL_SLOTS]| match mode {
             1 => !spells.iter().any(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
             2 => spells.iter().any(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
@@ -1504,7 +1504,7 @@ impl EventWorld for Game {
         })
     }
 
-    fn forget_spell(&mut self, spell: u8) {
+    fn forget_spell(&mut self, spell: u16) {
         self.spells.retain(|&s| s != spell);
     }
 
@@ -1580,9 +1580,9 @@ impl EventWorld for Game {
     /// unlocks them all with the items staying, 11–14 put the pick mode − 11 into the cell
     /// mode − 11 (an empty pick leaves the old item) and lock that cell either way, and 21–24
     /// unlock the cell mode − 21. A troop keeps its recorded wounds as they are.
-    fn lock_items(&mut self, holder: Holder, unit: Option<u8>, mode: u8, items: [u8; 4]) {
+    fn lock_items(&mut self, holder: Holder, unit: Option<u8>, mode: u8, items: [u16; 4]) {
         let c = self.content.clone();
-        let valid = |i: u8| (i != 0).then_some(ItemId(i as u32)).filter(|&id| c.try_item(id).is_some());
+        let valid = |i: u16| (i != 0).then_some(ItemId(i as u32)).filter(|&id| c.try_item(id).is_some());
         let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
         // The mode's work on one unit's cells and lock byte; true when the items changed.
         let work = |cells: &mut [Option<ItemId>; crate::rules::items::MAX_SLOTS], locked: &mut u8| match mode {
@@ -1630,7 +1630,7 @@ impl EventWorld for Game {
     /// negative −N adds it until N hours of game time later ([`unit_spell_slots`]). An
     /// instant pick acts at once instead (beta fix97: 0x48b2702): a lasting one first takes
     /// a slot as mode 1 does, then the instant part runs (0x48b2786); mode 2 only removes.
-    fn unit_spells(&mut self, holder: Holder, unit: Option<u8>, mode: i64, spells: &[u8]) {
+    fn unit_spells(&mut self, holder: Holder, unit: Option<u8>, mode: i64, spells: &[u16]) {
         let c = self.content.clone();
         let now = self.clock.total_minutes() as u64;
         let end = self.opcode_spell_end();
@@ -1834,7 +1834,7 @@ impl EventWorld for Game {
     }
 
     /// The beta's function 32 (0x48b5d84): see [`Game::edit_building`].
-    fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u8], spells: &[u8]) {
+    fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u16], spells: &[u16]) {
         self.edit_building(x, g, m, items, spells);
     }
 
@@ -1929,7 +1929,7 @@ impl EventWorld for Game {
     /// world spell landing on it ([`Game::apply_event_spell`], no mana, no reach, no
     /// friend/foe check); an army the spell empties leaves the map beaten, as function 23's
     /// does. The cast byte 0, an army off the map and no such building show nothing.
-    fn show_spell(&mut self, spell: u8, x: i16, g: i16, m: i16) {
+    fn show_spell(&mut self, spell: u16, x: i16, g: i16, m: i16) {
         // Only a spell the game knows shows (0x47a2aa0: 1 to their count).
         let Some(def) = self.spell(spell as u32).cloned() else { return };
         // The target's cell and the army it may act on (an index into `world.armies`).
@@ -2175,10 +2175,10 @@ fn army_units(a: &Army) -> Vec<UnitRecord> {
 /// N × [`MINUTES_PER_HOUR`] game minutes. Adding expires the timed-out slots first; a spell
 /// already held keeps its later end; a new one takes the first free slot, and none free
 /// leaves it out.
-fn unit_spell_slots(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], mode: i64, spells: &[u8], now: u64, end: u64) {
+fn unit_spell_slots(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], mode: i64, spells: &[u16], now: u64, end: u64) {
     if mode == 2 {
         for slot in slots.iter_mut() {
-            if slot.is_some_and(|s| spells.contains(&(s.spell as u8))) {
+            if slot.is_some_and(|s| spells.contains(&(s.spell as u16))) {
                 *slot = None;
             }
         }
@@ -2202,7 +2202,7 @@ fn mode_end(mode: i64, now: u64, end: u64) -> u64 {
 /// Adds the spell to a unit's slots until `until` (the beta: 0x48b2695): the timed-out slots are
 /// freed, a spell already held keeps its later end, a new one takes the first free slot. False
 /// when there is none.
-fn add_spell(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], s: u8, now: u64, until: u64) -> bool {
+fn add_spell(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], s: u16, now: u64, until: u64) -> bool {
     for slot in slots.iter_mut() {
         if slot.is_some_and(|s| s.until <= now) {
             *slot = None;
@@ -2220,7 +2220,7 @@ fn add_spell(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], s: u8, now: u64, unti
 /// Whether an opcode 11 spell acts at once (beta fix97: 0x48b2702): a `DeltaFixedHits`, a
 /// `DeltaPercentHits` or a `p-LifeLose` that is present and not zero. An unknown spell is not
 /// instant (it is added as a lasting one, as before).
-fn instant_spell(c: &super::content::Content, s: u8) -> bool {
+fn instant_spell(c: &super::content::Content, s: u16) -> bool {
     c.spell(s as u32).is_some_and(|d| {
         d.delta_fixed_hits.is_some_and(|v| v != 0) || d.delta_percent_hits.is_some_and(|v| v != 0) || d.life_lose_percent.is_some_and(|v| v != 0)
     })
@@ -2229,7 +2229,7 @@ fn instant_spell(c: &super::content::Content, s: u8) -> bool {
 /// Whether an opcode 11 spell lasts (beta fix97: 0x48b2746): a duration value in `add` or
 /// `percent` that is not zero, or a `Bonus` key — `SpellDef` keeps no bonus field, so the
 /// parser leaves it in `extra`.
-fn lasting_spell(c: &super::content::Content, s: u8) -> bool {
+fn lasting_spell(c: &super::content::Content, s: u16) -> bool {
     c.spell(s as u32).is_some_and(|d| d.add.values().any(|&v| v != 0) || d.percent.values().any(|&v| v != 0) || d.extra.contains_key("Bonus"))
 }
 
@@ -2240,7 +2240,7 @@ fn lasting_spell(c: &super::content::Content, s: u8) -> bool {
 /// maximum its HP was last brought to. A garrison's unit or one of an army off the map (`keeps`)
 /// keeps one hit point. Returns whether the spell acted.
 #[allow(clippy::too_many_arguments)]
-fn instant_acts(c: &super::content::Content, u: &mut Unit, s: u8, max: &mut i32, until: u64, now: u64, first: bool, keeps: bool) -> bool {
+fn instant_acts(c: &super::content::Content, u: &mut Unit, s: u16, max: &mut i32, until: u64, now: u64, first: bool, keeps: bool) -> bool {
     let Some(d) = c.spell(s as u32) else { return false };
     if !first && d.life_lose_percent.is_some_and(|l| l != 0) {
         return false;
@@ -2334,7 +2334,7 @@ pub struct NextMap {
     pub hero: Unit,
     /// Byte 3: on, the hero keeps his level and XP and his spell book replaces the next
     /// map's; off, he starts at level 1 with no XP and the next map's book.
-    pub spells: Option<Vec<u8>>,
+    pub spells: Option<Vec<u16>>,
     /// Byte 4: the hero keeps his four worn items; off, his slots are emptied.
     pub hero_items: bool,
     /// Byte 5: the pack, which replaces the next map's.
@@ -7389,7 +7389,7 @@ mod arrange_new_units_tests {
     use std::sync::Arc;
 
     /// Units 1–3 the hero classes, 4 a warrior, 5 a shooter, 6 a weak peasant (5 HP, no attack).
-    fn game(on: bool, class: HeroClass, start: &[u8]) -> Game {
+    fn game(on: bool, class: HeroClass, start: &[u16]) -> Game {
         let units = vec![
             ck::warrior(1, 20, 5),
             ck::mage(2, 10, MagicSchool::Elemental, MagicDirection::ToEnemy),
@@ -7407,7 +7407,7 @@ mod arrange_new_units_tests {
     }
 
     /// An event's joiners, the way the event engine adds them (events.rs, units_add).
-    fn join(g: &mut Game, units: &[u8]) {
+    fn join(g: &mut Game, units: &[u16]) {
         let alone = g.hero_alone();
         for &u in units {
             g.add_unit(u, 0, None);
@@ -7482,7 +7482,7 @@ mod arrange_new_units_tests {
     #[test]
     fn off_the_joiners_take_the_originals_cells() {
         for (class, start, joiners) in [
-            (HeroClass::Archmage, &[][..], &[4u8][..]),
+            (HeroClass::Archmage, &[][..], &[4u16][..]),
             (HeroClass::Knight, &[][..], &[3, 3][..]),
             (HeroClass::Archmage, &[5, 3][..], &[4][..]),
             (HeroClass::Knight, &[4, 4][..], &[6][..]),

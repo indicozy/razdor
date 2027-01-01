@@ -643,7 +643,7 @@ fn scan_patterns() {
             if e.results.chained_event != 0 {
                 let t = &s.events[e.results.chained_event as usize - 1];
                 let tc = &t.conditions;
-                let has = tc.buildings_check + tc.units_check + tc.artifacts_check + tc.defeated_check + tc.happened_yes_check + tc.not_happened_check + tc.beaten_check + tc.happened_no_check + tc.stats_check + tc.meet_army + tc.army_active + tc.army_inactive + tc.army_at_home;
+                let has: u16 = u16::from(tc.buildings_check) + u16::from(tc.units_check) + u16::from(tc.artifacts_check) + u16::from(tc.defeated_check) + u16::from(tc.happened_yes_check) + u16::from(tc.not_happened_check) + u16::from(tc.beaten_check) + u16::from(tc.happened_no_check) + u16::from(tc.stats_check) + tc.meet_army + tc.army_active + tc.army_inactive + tc.army_at_home;
                 if has != 0 || t.archetype != 0 || t.flags.as_ref().is_some_and(|f| f.require_set.is_some() || f.require_unset.is_some()) {
                     notes.push(format!("E{id} chains E{} which has conditions (sub={} once={})", e.results.chained_event, t.subordinate, t.once));
                 }

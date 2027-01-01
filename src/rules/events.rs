@@ -72,7 +72,7 @@ pub struct UnitRecord {
     /// Unit type (the file's id).
     pub unit: u32,
     /// Named character (1-based), 0 none.
-    pub named: u8,
+    pub named: u16,
     pub hp: i32,
     /// Joined through an event (wage kind 3).
     pub from_event: bool,
@@ -82,7 +82,7 @@ pub struct UnitRecord {
 /// index `from` on: 0xFF the last unnamed unit after the leader; 0xFE the same, an event's
 /// unit; any other type the last unnamed unit of that type when `named` is 0, or the unit
 /// carrying `named` whatever its type.
-pub fn find_unit(units: &[UnitRecord], pick: u8, named: u8, from: usize) -> Option<usize> {
+pub fn find_unit(units: &[UnitRecord], pick: u16, named: u16, from: usize) -> Option<usize> {
     (from..units.len()).rev().find(|&i| {
         let u = &units[i];
         match pick {
@@ -164,6 +164,8 @@ fn edit_settings(e: &Event) -> [EventEdit; 2] {
 enum Field<'a> {
     U8(&'a mut u8),
     I8(&'a mut i8),
+    /// A widened u16 field that still takes one byte in the record (0..=255).
+    U8w(&'a mut u16),
     U16(&'a mut u16),
     I16(&'a mut i16),
     U32(&'a mut u32),
@@ -174,6 +176,7 @@ impl Field<'_> {
         match self {
             Field::U8(v) => **v as i64,
             Field::I8(v) => **v as i64,
+            Field::U8w(v) => **v as i64,
             Field::U16(v) => **v as i64,
             Field::I16(v) => **v as i64,
             Field::U32(v) => **v as i64,
@@ -185,6 +188,7 @@ impl Field<'_> {
         match self {
             Field::U8(v) => **v = x.clamp(0, u8::MAX as i64) as u8,
             Field::I8(v) => **v = x.clamp(i8::MIN as i64, i8::MAX as i64) as i8,
+            Field::U8w(v) => **v = x.clamp(0, u8::MAX as i64) as u16,
             Field::U16(v) => **v = x.clamp(0, u16::MAX as i64) as u16,
             Field::I16(v) => **v = x.clamp(i16::MIN as i64, i16::MAX as i64) as i16,
             Field::U32(v) => **v = x.clamp(0, u32::MAX as i64) as u32,
@@ -193,7 +197,7 @@ impl Field<'_> {
 
     fn size(&self) -> u16 {
         match self {
-            Field::U8(_) | Field::I8(_) => 1,
+            Field::U8(_) | Field::I8(_) | Field::U8w(_) => 1,
             Field::U16(_) | Field::I16(_) => 2,
             Field::U32(_) => 4,
         }
@@ -204,6 +208,7 @@ impl Field<'_> {
         match self {
             Field::U8(v) => **v as u32,
             Field::I8(v) => **v as u8 as u32,
+            Field::U8w(v) => **v as u32,
             Field::U16(v) => **v as u32,
             Field::I16(v) => **v as u16 as u32,
             Field::U32(v) => **v,
@@ -215,6 +220,7 @@ impl Field<'_> {
         match self {
             Field::U8(_) => b as u8 as i64,
             Field::I8(_) => b as u8 as i8 as i64,
+            Field::U8w(_) => b as u8 as u16 as i64,
             Field::U16(_) => b as u16 as i64,
             Field::I16(_) => b as u16 as i16 as i64,
             Field::U32(_) => b as i64,
@@ -237,8 +243,8 @@ fn field(e: &mut Event, off: u16) -> Option<Field<'_>> {
         10 => U8(&mut e.archetype),
         11 => I16(&mut c.squad_count),
         13 => I16(&mut c.army_strength),
-        15 => U8(&mut c.army_inactive),
-        16 => U8(&mut r.patrol_army),
+        15 => U8w(&mut c.army_inactive),
+        16 => U8w(&mut r.patrol_army),
         17 => I8(&mut r.patrol_delta),
         18 => U8(&mut c.stats_check),
         19 => I16(&mut c.level),
@@ -247,60 +253,60 @@ fn field(e: &mut Event, off: u16) -> Option<Field<'_>> {
         25 => I16(&mut c.holiness_mana),
         27..=28 => U8(&mut e.unknown_27[o - 27]),
         29 => U8(&mut c.buildings_check),
-        30..=32 => U8(&mut c.buildings[o - 30]),
+        30..=32 => U8w(&mut c.buildings[o - 30]),
         33..=35 => U8(&mut c.buildings_owner[o - 33]),
         36 => U8(&mut c.units_check),
-        37..=39 => U8(&mut c.units[o - 37]),
-        40..=42 => U8(&mut c.units_named[o - 40]),
+        37..=39 => U8w(&mut c.units[o - 37]),
+        40..=42 => U8w(&mut c.units_named[o - 40]),
         43..=45 => U8(&mut c.units_owner[o - 43]),
         46 => U8(&mut c.artifacts_check),
-        47..=49 => U8(&mut c.artifacts[o - 47]),
+        47..=49 => U8w(&mut c.artifacts[o - 47]),
         50..=52 => U8(&mut c.artifacts_owner[o - 50]),
         53 => U8(&mut c.defeated_check),
-        54..=55 => U8(&mut c.defeated_armies[o - 54]),
+        54..=55 => U8w(&mut c.defeated_armies[o - 54]),
         56 => U8(&mut c.happened_yes_check),
         57 | 59 => U16(&mut c.happened_yes[(o - 57) / 2]),
         61 => U8(&mut c.not_happened_check),
         62 | 64 => U16(&mut c.not_happened[(o - 62) / 2]),
         66 => U8(&mut c.beaten_check),
-        67..=68 => U8(&mut c.beaten_armies[o - 67]),
+        67..=68 => U8w(&mut c.beaten_armies[o - 67]),
         69 => U8(&mut c.happened_no_check),
         70 | 72 => U16(&mut c.happened_no[(o - 70) / 2]),
-        74 => U8(&mut c.meet_army),
-        75 => U8(&mut c.army_active),
+        74 => U8w(&mut c.meet_army),
+        75 => U8w(&mut c.army_active),
         76 => U8(&mut c.confirm_question),
         77 => U16(&mut r.relative_event),
         79 => U16(&mut r.relative_delay_hours),
-        81 => U8(&mut r.cast_spell),
+        81 => U8w(&mut r.cast_spell),
         82 => U8(&mut r.picture),
         83 => I16(&mut r.experience),
         85 => I16(&mut r.gold),
         87..=88 => U8(&mut e.unknown_87[o - 87]),
         89 => I16(&mut r.mana),
         91..=92 => U8(&mut e.unknown_91[o - 91]),
-        93..=96 => U8(&mut r.spells_learned[o - 93]),
-        97..=100 => U8(&mut r.units_add[o - 97]),
-        101..=104 => U8(&mut r.units_add_named[o - 101]),
-        105..=108 => U8(&mut r.units_remove[o - 105]),
-        109..=112 => U8(&mut r.units_remove_named[o - 109]),
-        113..=116 => U8(&mut r.artifacts_add[o - 113]),
-        117..=120 => U8(&mut r.artifacts_remove[o - 117]),
-        121..=122 => U8(&mut r.activate_armies[o - 121]),
-        123 => U8(&mut r.deactivate_army),
+        93..=96 => U8w(&mut r.spells_learned[o - 93]),
+        97..=100 => U8w(&mut r.units_add[o - 97]),
+        101..=104 => U8w(&mut r.units_add_named[o - 101]),
+        105..=108 => U8w(&mut r.units_remove[o - 105]),
+        109..=112 => U8w(&mut r.units_remove_named[o - 109]),
+        113..=116 => U8w(&mut r.artifacts_add[o - 113]),
+        117..=120 => U8w(&mut r.artifacts_remove[o - 117]),
+        121..=122 => U8w(&mut r.activate_armies[o - 121]),
+        123 => U8w(&mut r.deactivate_army),
         124 => U16(&mut r.completes_quest),
         126 => U16(&mut r.delay_hours),
         128 | 130 | 132 | 134 => U16(&mut r.light_lanterns[(o - 128) / 2]),
-        136 => U8(&mut r.removed_units_to_army),
-        137 => U8(&mut r.new_hero_class),
+        136 => U8w(&mut r.removed_units_to_army),
+        137 => U8w(&mut r.new_hero_class),
         138 => U16(&mut r.chained_event),
         140 => U8(&mut e.subordinate),
         141 => U8(&mut e.once),
-        142 => U8(&mut r.units_from_army),
+        142 => U8w(&mut r.units_from_army),
         143 => U8(&mut r.move_to_hero),
-        144 => U8(&mut r.show_army),
+        144 => U8w(&mut r.show_army),
         145 => U8(&mut r.hero_one_hp),
-        146 => U8(&mut c.army_at_home),
-        147 => U8(&mut r.start_battle_with),
+        146 => U8w(&mut c.army_at_home),
+        147 => U8w(&mut r.start_battle_with),
         148 => U8(&mut r.no_meeting),
         149 => U8(&mut r.repeat_after_yes),
         150 => U8(&mut e.generate_battle_army),
@@ -331,7 +337,7 @@ pub enum EventOutcome {
     /// The artifacts the event's window took from the player: only the ones really held
     /// (0x4a8fe5, the `[Event] DelItem` row). Sent right after the event's `Fired`, and only
     /// when at least one was taken.
-    ItemsLost { event: EventId, items: Vec<u8> },
+    ItemsLost { event: EventId, items: Vec<u16> },
     /// The unit types the event's window took from the player, one per unit really removed,
     /// in removal order (the taken unit's own type, 0x4a9711 and 0x4961d0). Sent right after the
     /// event's `Fired`, and only when at least one was removed; the window's departed row shows
@@ -387,9 +393,9 @@ pub trait EventWorld {
     /// The armies of faction `faction`, each with its units (its leader first).
     fn faction_units(&self, faction: u8) -> Vec<Vec<UnitRecord>>;
     /// The player's items: the pack, and what his units wear.
-    fn player_items(&self) -> (Vec<u8>, Vec<u8>);
+    fn player_items(&self) -> (Vec<u16>, Vec<u16>);
     /// What the units of the armies of faction `faction` wear.
-    fn faction_worn_items(&self, faction: u8) -> Vec<u8>;
+    fn faction_worn_items(&self, faction: u8) -> Vec<u16>;
     /// The player beat this army.
     fn player_defeated(&self, army: ArmyId) -> bool;
     /// It is destroyed, or someone beat it.
@@ -418,7 +424,7 @@ pub trait EventWorld {
     fn add_gold(&mut self, gold: i64);
     fn add_mana(&mut self, mana: i64);
     /// `named` 0 = an ordinary unit; `from_army` is the army it is taken from.
-    fn add_unit(&mut self, unit: u8, named: u8, from_army: Option<ArmyId>);
+    fn add_unit(&mut self, unit: u16, named: u16, from_army: Option<ArmyId>);
     /// Whether the player's squad is the hero alone, read before a joining event adds units.
     fn hero_alone(&self) -> bool {
         false
@@ -428,13 +434,13 @@ pub trait EventWorld {
     /// Unit `index` of the player's army leaves it, for `to_army` if given; `lead`: the
     /// removal's slot names a character, so the unit becomes that army's leader.
     fn remove_unit(&mut self, index: usize, lead: bool, to_army: Option<ArmyId>);
-    fn give_item(&mut self, artifact: u8);
+    fn give_item(&mut self, artifact: u16);
     /// Takes the artifact from the pack, else from a unit wearing it; false when the player
     /// holds none of it (0x49a8a8 with the take flag).
-    fn take_item(&mut self, artifact: u8) -> bool;
-    fn learn_spell(&mut self, spell: u8);
+    fn take_item(&mut self, artifact: u16) -> bool;
+    fn learn_spell(&mut self, spell: u16);
     /// Cast a spell on the player's army.
-    fn apply_spell(&mut self, spell: u8);
+    fn apply_spell(&mut self, spell: u16);
     fn activate_army(&mut self, army: ArmyId);
     fn deactivate_army(&mut self, army: ArmyId);
     fn show_army(&mut self, army: ArmyId);
@@ -446,16 +452,16 @@ pub trait EventWorld {
     fn shown_by(&mut self, _event: EventId) {}
     fn change_patrol(&mut self, army: ArmyId, delta: i8);
     /// The hero becomes this unit type; class bonuses are lost.
-    fn set_hero_class(&mut self, unit: u8);
+    fn set_hero_class(&mut self, unit: u16);
     fn start_battle(&mut self, army: ArmyId);
     fn delay_player(&mut self, minutes: u64);
 
     // Community Update extensions. `unit` is a member of the holder's army in joining order
     // (0 = its leader, the hero for the player); `None` means everyone.
     /// Opcode 6: the unit wears exactly `items` (0 = an empty slot), fitting or not.
-    fn equip_unit(&mut self, holder: Holder, unit: u8, items: [u8; 4]);
+    fn equip_unit(&mut self, holder: Holder, unit: u8, items: [u16; 4]);
     /// Opcode 7: the unit becomes unit type `with`.
-    fn replace_unit(&mut self, holder: Holder, unit: u8, with: u8);
+    fn replace_unit(&mut self, holder: Holder, unit: u8, with: u16);
     /// Opcode 8: the army's speed correction (the editor's −3..5).
     fn set_army_speed(&mut self, holder: Holder, correction: i8);
     /// Opcode 9: the army's or building's faction byte becomes group 1 player, 2 ally,
@@ -466,10 +472,10 @@ pub trait EventWorld {
     fn set_relation(&mut self, holder: Holder, index: u8, value: i8);
     /// Opcode 11: slot k of the unit(s) holds spell k of `spells` for good, or nothing for
     /// a 0.
-    fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u8]);
+    fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u16]);
     /// Opcode 12: the unit becomes the scenario's named character `named` (1-based) of unit
     /// type `class` (0: keep its type).
-    fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u8, class: u8);
+    fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u16, class: u8);
     /// Opcode 13: experience for the unit(s).
     fn give_unit_xp(&mut self, holder: Holder, unit: Option<u8>, xp: i64);
     /// The battle rules of the install's exe (see [`Build`]): Community 1.2 by default. The
@@ -482,9 +488,9 @@ pub trait EventWorld {
     /// `mode` is the beta's quantifier (0x47a800e): 0 every looked-at unit holds every
     /// spell, 1 none holds any, 2 one holds one, 3 one lacks one; on the beta a unit slot
     /// past the holder's count fails the check.
-    fn has_spells(&self, holder: Holder, unit: Option<i32>, mode: u8, spells: &[u8]) -> bool;
+    fn has_spells(&self, holder: Holder, unit: Option<i32>, mode: u8, spells: &[u16]) -> bool;
     /// Opcode 16: the spell leaves the hero's spell book.
-    fn forget_spell(&mut self, spell: u8);
+    fn forget_spell(&mut self, spell: u16);
     /// Opcode 17: the army's figure on the map (model 0–12).
     fn set_army_model(&mut self, holder: Holder, model: u8);
     /// Opcode 18: a random number in `lo..=hi`.
@@ -505,11 +511,11 @@ pub trait EventWorld {
     /// of the first 12); mode 2 puts the picks into the four item cells (an empty pick
     /// leaves the old item) and locks them all, 3 unlocks them, 11–14 lock the cell
     /// mode − 11, 21–24 unlock the cell mode − 21.
-    fn lock_items(&mut self, _holder: Holder, _unit: Option<u8>, _mode: u8, _items: [u8; 4]) {}
+    fn lock_items(&mut self, _holder: Holder, _unit: Option<u8>, _mode: u8, _items: [u16; 4]) {}
     /// The beta's opcode 11 modes (beta fix97: 0x48b5758): `unit` the slot (None: every
     /// slot of the first 12); mode 1 adds every pick for good, 2 removes every pick, a
     /// negative −N adds it until N hours of game time later.
-    fn unit_spells(&mut self, _holder: Holder, _unit: Option<u8>, _mode: i64, _spells: &[u8]) {}
+    fn unit_spells(&mut self, _holder: Holder, _unit: Option<u8>, _mode: i64, _spells: &[u16]) {}
     /// The beta's opcode 20 (beta fix97: 0x48b3203): the army moves to cell (x, y),
     /// clamped to the map.
     fn move_army_to(&mut self, _army: ArmyId, _x: i32, _y: i32) {}
@@ -536,7 +542,7 @@ pub trait EventWorld {
     /// and hiring by `g` (0..=10 the market and the trade rules, 1001..=1999 the hiring) and
     /// `m`; `items` and `spells` the event's give-item and learn-spell lists (an id the
     /// install does not have is dropped by the world).
-    fn edit_building(&mut self, _x: i16, _g: i16, _m: i16, _items: &[u8], _spells: &[u8]) {}
+    fn edit_building(&mut self, _x: i16, _g: i16, _m: i16, _items: &[u16], _spells: &[u16]) {}
     /// The beta's function 27 (0x48b5a56): x == 0 the hero — `hold` holds him (no walk step
     /// starts until any other g frees him); x == 1..=255 an army's patrol, see
     /// [`EventWorld::set_army_patrol`].
@@ -555,7 +561,7 @@ pub trait EventWorld {
     /// `spell` the cast byte (0: nothing), x the target (0 the hero, 1..=255 an army on the
     /// map, below 0 the building |x|), the gold whether the camera stays (g != 0), the mana
     /// whether the spell acts (m == 0, on a hero or an army only).
-    fn show_spell(&mut self, _spell: u8, _x: i16, _g: i16, _m: i16) {}
+    fn show_spell(&mut self, _spell: u16, _x: i16, _g: i16, _m: i16) {}
     /// The beta's function 25 (0x48b59c0, 0x48a90b9): the sounds and music — x the file
     /// (1..=255, −1 the game's own, 0 and below the stop), g the battle-music key (4, 5,
     /// 1000 + n, −n) or the play mode (0..=3, any other 0), m the volume percent (below 1
@@ -842,7 +848,7 @@ struct Failed {
 #[derive(Default)]
 struct Queued {
     battle: ArmyId,
-    spell: u8,
+    spell: u16,
     delay: u16,
     /// Lanterns lit or an army shown: their animations start the chain timer.
     shown: bool,
@@ -1632,7 +1638,7 @@ impl EventEngine {
     /// some event that needs a meeting with it is eligible and every condition checked
     /// before the meet-army test holds.
     pub fn meeting_waiting(&self, w: &dyn EventWorld, army: ArmyId) -> bool {
-        let waits = |id: EventId| self.ev(id).conditions.meet_army as u16 == army && self.meeting_mark_holds(id, w);
+        let waits = |id: EventId| self.ev(id).conditions.meet_army == army && self.meeting_mark_holds(id, w);
         army != 0 && (1..=self.events.len() as EventId).any(waits)
     }
 
@@ -1642,7 +1648,7 @@ impl EventEngine {
     pub fn meeting_marks(&self, w: &dyn EventWorld) -> Vec<ArmyId> {
         let mut marks: Vec<ArmyId> = Vec::new();
         for id in 1..=self.events.len() as EventId {
-            let army = self.ev(id).conditions.meet_army as u16;
+            let army = self.ev(id).conditions.meet_army;
             if army != 0 && !marks.contains(&army) && self.meeting_mark_holds(id, w) {
                 marks.push(army);
             }
@@ -1653,7 +1659,7 @@ impl EventEngine {
     /// The mark's check for one event: it is eligible and every condition before its meet-army
     /// test holds (a question asked at the meeting keeps it, `after_meeting`).
     fn meeting_mark_holds(&self, id: EventId, w: &dyn EventWorld) -> bool {
-        let army = self.ev(id).conditions.meet_army as u16;
+        let army = self.ev(id).conditions.meet_army;
         self.eligible(id, w).is_ok() && self.check(id, w, Some(army)).is_none_or(|f| f.after_meeting)
     }
 
@@ -1669,7 +1675,7 @@ impl EventEngine {
     /// The meeting's note for event `id`'s window: an event with a meet-army condition, run while
     /// that army is met (the condition is what made it eligible), names the army on its window.
     fn met_army_window(&self, id: EventId) -> Option<EventOutcome> {
-        let army = self.ev(id).conditions.meet_army as u16;
+        let army = self.ev(id).conditions.meet_army;
         (army != 0 && self.meeting == Some(army)).then_some(EventOutcome::MeetingArmy { event: id, army })
     }
 
@@ -1725,7 +1731,7 @@ impl EventEngine {
                 out.push(EventOutcome::ItemsLost { event: id, items: lost });
             }
         }
-        let from = (r.units_from_army != 0).then_some(r.units_from_army as u16);
+        let from = (r.units_from_army != 0).then_some(r.units_from_army);
         let alone = w.hero_alone();
         for (i, u) in r.units_add.iter().enumerate() {
             if *u != 0 {
@@ -1742,8 +1748,8 @@ impl EventEngine {
         // Units removed: nothing happens unless one slot finds a unit. The search would
         // reach the hero by a type match; Razdor never removes him *(guess: whether the
         // original could, events.md Unknowns)*.
-        let to = (r.removed_units_to_army != 0).then_some(r.removed_units_to_army as u16);
-        let slots: Vec<(u8, u8)> = (0..4).filter(|&i| r.units_remove[i] != 0).map(|i| (r.units_remove[i], r.units_remove_named[i])).collect();
+        let to = (r.removed_units_to_army != 0).then_some(r.removed_units_to_army);
+        let slots: Vec<(u16, u16)> = (0..4).filter(|&i| r.units_remove[i] != 0).map(|i| (r.units_remove[i], r.units_remove_named[i])).collect();
         let units = w.player_units();
         if slots.iter().any(|&(t, n)| find_unit(&units, t, n, 1).is_some()) {
             let mut taken = Vec::new();
@@ -1824,20 +1830,20 @@ impl EventEngine {
         }
         // 7. Activate, then deactivate.
         for a in nonzero(&r.activate_armies) {
-            w.activate_army(a as u16);
+            w.activate_army(a);
         }
         if r.deactivate_army != 0 {
-            self.deactivate(w, r.deactivate_army as u16);
+            self.deactivate(w, r.deactivate_army);
         }
         // 8. The patrol; in opcode mode the opcode is the delta all the same (the patch
         // reuses the byte and leaves this step alone).
         if r.patrol_army != 0 && r.patrol_delta != 0 {
-            w.change_patrol(r.patrol_army as u16, r.patrol_delta);
+            w.change_patrol(r.patrol_army, r.patrol_delta);
         }
         // 9–10. The shown army and the lanterns.
         let mut q = Queued::default();
         if r.show_army != 0 {
-            w.show_army(r.show_army as u16);
+            w.show_army(r.show_army);
             q.shown = true;
         }
         for p in nonzero(&r.light_lanterns) {
@@ -1867,9 +1873,9 @@ impl EventEngine {
         // 136, not 142) and the new class at once.
         q.spell = r.cast_spell;
         if r.move_to_hero != 0 && r.removed_units_to_army != 0 {
-            w.move_army_to_hero(r.removed_units_to_army as u16);
+            w.move_army_to_hero(r.removed_units_to_army);
         }
-        q.battle = r.start_battle_with as u16;
+        q.battle = r.start_battle_with;
         if r.new_hero_class != 0 {
             w.set_hero_class(r.new_hero_class);
         }
@@ -1973,7 +1979,7 @@ impl EventEngine {
             if let Some(h) = Holder::from_code(x) {
                 let pick = |u: &UnitRecord| match g {
                     1001..=1999 => u.unit == (g - 1000) as u32,
-                    2001..=2999 => i16::from(u.named) == g - 2000,
+                    2001..=2999 => i32::from(u.named) == i32::from(g) - 2000,
                     _ => false,
                 };
                 let slots: Vec<i16> = w
@@ -2006,8 +2012,10 @@ impl EventEngine {
         // −1 (any negative) means the whole army; slots past 255 do not exist.
         let units = |v: i16| if v < 0 { None } else { Some(v.min(255) as u8) };
         let unit = u8::try_from(g).ok();
-        let spells: Vec<u8> = nonzero(&r.spells_learned).collect();
+        let spells: Vec<u16> = nonzero(&r.spells_learned).collect();
         let beta = w.build().has_beta_features();
+        // A unit type or a named character: a byte before the beta.
+        let number = |v: i16| u16::try_from(v).ok().filter(|&v| beta || v <= 255);
         match op {
             6 => {
                 // The beta's modes (beta fix97: 0x48b5570): gold −1 is every slot of the
@@ -2025,7 +2033,7 @@ impl EventEngine {
                 }
             }
             7 => {
-                if let (Some(h), Some(u), Ok(with)) = (holder, unit, u8::try_from(m)) {
+                if let (Some(h), Some(u), Some(with)) = (holder, unit, number(m)) {
                     w.replace_unit(h, u, with);
                 }
             }
@@ -2067,7 +2075,7 @@ impl EventEngine {
                 }
             }
             12 => {
-                if let (Some(h), Some(u), Ok(named)) = (holder, unit, u8::try_from(m)) {
+                if let (Some(h), Some(u), Some(named)) = (holder, unit, number(m)) {
                     let class = (named as usize).checked_sub(1).and_then(|k| self.named_units.get(k)).copied().unwrap_or(0);
                     w.set_named_unit(h, u, named, class);
                 }
@@ -2157,7 +2165,7 @@ impl EventEngine {
             // lists go with it (the zeros out, the world drops the ids it does not have).
             32 => {
                 if beta {
-                    let items: Vec<u8> = nonzero(&r.artifacts_add).collect();
+                    let items: Vec<u16> = nonzero(&r.artifacts_add).collect();
                     w.edit_building(x, g, m, &items, &spells);
                 }
             }
@@ -2328,7 +2336,7 @@ impl EventEngine {
         let op = opcode(e).filter(|&o| has12 || !(16..=21).contains(&o));
         let before = |name| Some(Failed { name, after_meeting: false });
         let after = |name| Some(Failed { name, after_meeting: true });
-        if c.defeated_check != 0 && !nonzero(&c.defeated_armies).all(|a| w.player_defeated(a as u16)) {
+        if c.defeated_check != 0 && !nonzero(&c.defeated_armies).all(|a| w.player_defeated(a)) {
             return before("defeated by the player");
         }
         // The lists name events; times fired and the answer byte are read (an answer of 1 is
@@ -2346,16 +2354,16 @@ impl EventEngine {
         if c.not_happened_check != 0 && !nonzero(&c.not_happened).all(|id| times(id) == 0) {
             return before("not happened");
         }
-        if c.army_active != 0 && !w.army_active(c.army_active as u16) {
+        if c.army_active != 0 && !w.army_active(c.army_active) {
             return before("army active");
         }
-        if c.army_inactive != 0 && !w.army_inactive(c.army_inactive as u16) {
+        if c.army_inactive != 0 && !w.army_inactive(c.army_inactive) {
             return before("army inactive");
         }
-        if c.beaten_check != 0 && !nonzero(&c.beaten_armies).all(|a| w.army_beaten(a as u16)) {
+        if c.beaten_check != 0 && !nonzero(&c.beaten_armies).all(|a| w.army_beaten(a)) {
             return before("beaten by anyone");
         }
-        if c.meet_army != 0 && meeting != Some(c.meet_army as u16) {
+        if c.meet_army != 0 && meeting != Some(c.meet_army) {
             return before("meet army");
         }
         // Byte 145 is a condition: the hero's HP is exactly 1; on the beta it also holds
@@ -2366,12 +2374,12 @@ impl EventEngine {
                 return after("hero at 1 HP");
             }
         }
-        if c.army_at_home != 0 && !w.army_at_home(c.army_at_home as u16) {
+        if c.army_at_home != 0 && !w.army_at_home(c.army_at_home) {
             return after("army at home");
         }
         // Opcode 14 (c28048).
         if op == Some(14) {
-            let spells: Vec<u8> = nonzero(&r.spells_learned).collect();
+            let spells: Vec<u16> = nonzero(&r.spells_learned).collect();
             // The unit byte is read unsigned in Community 1.2 (c280b6, MOVZX), signed in the
             // older build (MOVSX): a byte of 128–255 is then a negative index.
             let units = opcode14_unit(r.gold, w.build());
@@ -2427,7 +2435,7 @@ impl EventEngine {
                 if b == 0 || code == 0 {
                     continue;
                 }
-                let Some((mine, faction)) = w.building_state(b as u16) else { return after("buildings") };
+                let Some((mine, faction)) = w.building_state(b) else { return after("buildings") };
                 let ok = (code == SIDE_PLAYER && mine) || (code == OWNER_NOT_PLAYER && !mine) || code as i32 - 1 == faction as i32;
                 if !ok {
                     return after("buildings");
@@ -2462,7 +2470,7 @@ impl EventEngine {
     /// The units taken go into a list of three places, as in the original: once it is full,
     /// each new one overwrites the third, so the unit noted there is free again.
     fn units_hold(&self, c: &crate::dt::dtm::EventConditions, w: &dyn EventWorld) -> bool {
-        let fits = |u: &UnitRecord, t: u8, name: u8, player: bool| {
+        let fits = |u: &UnitRecord, t: u16, name: u16, player: bool| {
             (u.unit == t as u32 && name == 0)
                 || (u.named > 0 && u.named == name)
                 || (player && t == 0xFF && u.from_event && u.named == 0)
@@ -2520,7 +2528,7 @@ impl EventEngine {
                     || units.iter().any(|u| u.hp > 0 && u.named == c.units_named[j] && u.unit == c.units[j] as u32)
             });
         }
-        let bytes: Vec<u8> = c.units_named.iter().chain(c.units_owner.iter()).copied().collect();
+        let bytes: Vec<u16> = c.units_named.iter().copied().chain(c.units_owner.iter().map(|&x| u16::from(x))).collect();
         (0..3).all(|j| {
             if bytes[j..j + 4].iter().all(|&b| b == 0) {
                 return true;
@@ -2539,8 +2547,8 @@ impl EventEngine {
     /// packs are not). Code 0 fails.
     fn artifacts_hold(&self, c: &crate::dt::dtm::EventConditions, w: &dyn EventWorld) -> bool {
         let (mut pack, mut worn) = w.player_items();
-        let mut ai: HashMap<u8, Vec<u8>> = HashMap::new();
-        let take = |list: &mut Vec<u8>, a: u8| list.iter().position(|&x| x == a).map(|k| list.remove(k)).is_some();
+        let mut ai: HashMap<u8, Vec<u16>> = HashMap::new();
+        let take = |list: &mut Vec<u16>, a: u16| list.iter().position(|&x| x == a).map(|k| list.remove(k)).is_some();
         for i in 0..3 {
             let (a, code) = (c.artifacts[i], c.artifacts_owner[i]);
             if a == 0 {
@@ -2577,35 +2585,35 @@ pub(crate) mod mock {
         Xp(i64),
         Gold(i64),
         Mana(i64),
-        AddUnit(u8, u8, Option<ArmyId>),
+        AddUnit(u16, u16, Option<ArmyId>),
         RemoveUnit(usize, Option<ArmyId>),
-        GiveItem(u8),
-        TakeItem(u8),
-        Learn(u8),
-        Spell(u8),
+        GiveItem(u16),
+        TakeItem(u16),
+        Learn(u16),
+        Spell(u16),
         Activate(ArmyId),
         Deactivate(ArmyId),
         Show(ArmyId),
         MoveToHero(ArmyId),
         Lantern(u16),
         Patrol(ArmyId, i8),
-        Class(u8),
+        Class(u16),
         Battle(ArmyId),
         Delay(u64),
-        Equip(Holder, u8, [u8; 4]),
-        Replace(Holder, u8, u8),
+        Equip(Holder, u8, [u16; 4]),
+        Replace(Holder, u8, u16),
         Speed(Holder, i8),
         Faction(Holder, u8),
         Relation(Holder, u8, i8),
-        SetSpells(Holder, Option<u8>, Vec<u8>),
-        Named(Holder, u8, u8, u8),
+        SetSpells(Holder, Option<u8>, Vec<u16>),
+        Named(Holder, u8, u16, u8),
         UnitXp(Holder, Option<u8>, i64),
-        Forget(u8),
+        Forget(u16),
         Model(Holder, u8),
         Target(ArmyId, i32, i32),
         Teleport(i32, i32),
-        LockItems(Holder, Option<u8>, u8, [u8; 4]),
-        UnitSpells(Holder, Option<u8>, i64, Vec<u8>),
+        LockItems(Holder, Option<u8>, u8, [u16; 4]),
+        UnitSpells(Holder, Option<u8>, i64, Vec<u16>),
         MoveArmy(ArmyId, i32, i32),
         ChangeHp(Holder, Option<u8>, i64),
         DefeatOff(bool),
@@ -2613,11 +2621,11 @@ pub(crate) mod mock {
         FreePay(i16, bool),
         RewardRule(i16, i16, i16),
         ClearRewardRules(i16),
-        EditBuilding(i16, i16, i16, Vec<u8>, Vec<u8>),
+        EditBuilding(i16, i16, i16, Vec<u16>, Vec<u16>),
         HeroHold(bool),
         ArmyPatrol(ArmyId, i32, bool),
         ObjectText(i16, i16, String),
-        ShowSpell(u8, i16, i16, i16),
+        ShowSpell(u16, i16, i16, i16),
         Sounds(i16, i16, i16),
     }
 
@@ -2638,10 +2646,10 @@ pub(crate) mod mock {
         pub units: Vec<UnitRecord>,
         /// Armies by faction, each with its units.
         pub armies: HashMap<u8, Vec<Vec<UnitRecord>>>,
-        pub pack: Vec<u8>,
-        pub worn: Vec<u8>,
+        pub pack: Vec<u16>,
+        pub worn: Vec<u16>,
         /// What the armies of a faction wear.
-        pub ai_worn: HashMap<u8, Vec<u8>>,
+        pub ai_worn: HashMap<u8, Vec<u16>>,
         pub defeated: HashSet<ArmyId>,
         pub beaten: HashSet<ArmyId>,
         pub active: HashSet<ArmyId>,
@@ -2651,7 +2659,7 @@ pub(crate) mod mock {
         /// The event point under him (see [`EventWorld::point`]); a point `place` counts too.
         pub point: Option<Place>,
         /// Lasting spells by holder (opcodes 11 and 14).
-        pub spells_on: HashMap<Holder, Vec<u8>>,
+        pub spells_on: HashMap<Holder, Vec<u16>>,
         /// Army cells (opcode 19).
         pub army_cells: HashMap<ArmyId, (i32, i32)>,
         /// The map's size in cells (opcode 20's clamping); None: unknown.
@@ -2662,7 +2670,7 @@ pub(crate) mod mock {
     }
 
     /// A unit of `unit`, alive.
-    pub fn unit(unit: u32, named: u8) -> UnitRecord {
+    pub fn unit(unit: u32, named: u16) -> UnitRecord {
         UnitRecord { unit, named, hp: 10, from_event: false }
     }
 
@@ -2717,10 +2725,10 @@ pub(crate) mod mock {
         fn faction_units(&self, faction: u8) -> Vec<Vec<UnitRecord>> {
             self.armies.get(&faction).cloned().unwrap_or_default()
         }
-        fn player_items(&self) -> (Vec<u8>, Vec<u8>) {
+        fn player_items(&self) -> (Vec<u16>, Vec<u16>) {
             (self.pack.clone(), self.worn.clone())
         }
-        fn faction_worn_items(&self, faction: u8) -> Vec<u8> {
+        fn faction_worn_items(&self, faction: u8) -> Vec<u16> {
             self.ai_worn.get(&faction).cloned().unwrap_or_default()
         }
         fn player_defeated(&self, army: ArmyId) -> bool {
@@ -2760,7 +2768,7 @@ pub(crate) mod mock {
             self.mana += mana;
             self.log.push(Fx::Mana(mana));
         }
-        fn add_unit(&mut self, u: u8, named: u8, from_army: Option<ArmyId>) {
+        fn add_unit(&mut self, u: u16, named: u16, from_army: Option<ArmyId>) {
             self.squads += 1;
             self.units.push(UnitRecord { from_event: true, ..unit(u as u32, named) });
             self.log.push(Fx::AddUnit(u, named, from_army));
@@ -2770,20 +2778,20 @@ pub(crate) mod mock {
             self.units.remove(index);
             self.log.push(Fx::RemoveUnit(index, to_army));
         }
-        fn give_item(&mut self, artifact: u8) {
+        fn give_item(&mut self, artifact: u16) {
             self.pack.push(artifact);
             self.log.push(Fx::GiveItem(artifact));
         }
-        fn take_item(&mut self, artifact: u8) -> bool {
+        fn take_item(&mut self, artifact: u16) -> bool {
             let Some(k) = self.pack.iter().position(|&a| a == artifact) else { return false };
             self.pack.remove(k);
             self.log.push(Fx::TakeItem(artifact));
             true
         }
-        fn learn_spell(&mut self, spell: u8) {
+        fn learn_spell(&mut self, spell: u16) {
             self.log.push(Fx::Learn(spell));
         }
-        fn apply_spell(&mut self, spell: u8) {
+        fn apply_spell(&mut self, spell: u16) {
             self.log.push(Fx::Spell(spell));
         }
         fn activate_army(&mut self, army: ArmyId) {
@@ -2806,7 +2814,7 @@ pub(crate) mod mock {
         fn change_patrol(&mut self, army: ArmyId, delta: i8) {
             self.log.push(Fx::Patrol(army, delta));
         }
-        fn set_hero_class(&mut self, unit: u8) {
+        fn set_hero_class(&mut self, unit: u16) {
             self.log.push(Fx::Class(unit));
         }
         fn start_battle(&mut self, army: ArmyId) {
@@ -2816,10 +2824,10 @@ pub(crate) mod mock {
             self.now += minutes;
             self.log.push(Fx::Delay(minutes));
         }
-        fn equip_unit(&mut self, holder: Holder, unit: u8, items: [u8; 4]) {
+        fn equip_unit(&mut self, holder: Holder, unit: u8, items: [u16; 4]) {
             self.log.push(Fx::Equip(holder, unit, items));
         }
-        fn replace_unit(&mut self, holder: Holder, unit: u8, with: u8) {
+        fn replace_unit(&mut self, holder: Holder, unit: u8, with: u16) {
             self.log.push(Fx::Replace(holder, unit, with));
         }
         fn set_army_speed(&mut self, holder: Holder, correction: i8) {
@@ -2831,17 +2839,17 @@ pub(crate) mod mock {
         fn set_relation(&mut self, holder: Holder, group: u8, value: i8) {
             self.log.push(Fx::Relation(holder, group, value));
         }
-        fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u8]) {
+        fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u16]) {
             self.spells_on.insert(holder, spells.to_vec());
             self.log.push(Fx::SetSpells(holder, unit, spells.to_vec()));
         }
-        fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u8, class: u8) {
+        fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u16, class: u8) {
             self.log.push(Fx::Named(holder, unit, named, class));
         }
         fn give_unit_xp(&mut self, holder: Holder, unit: Option<u8>, xp: i64) {
             self.log.push(Fx::UnitXp(holder, unit, xp));
         }
-        fn has_spells(&self, holder: Holder, unit: Option<i32>, mode: u8, spells: &[u8]) -> bool {
+        fn has_spells(&self, holder: Holder, unit: Option<i32>, mode: u8, spells: &[u16]) -> bool {
             let on = self.spells_on.get(&holder).cloned().unwrap_or_default();
             // The beta's modes (0x47a800e): the holder's units all hold what is on it, so
             // the modes are the same checks on the whole list.
@@ -2864,7 +2872,7 @@ pub(crate) mod mock {
             }
             ok
         }
-        fn forget_spell(&mut self, spell: u8) {
+        fn forget_spell(&mut self, spell: u16) {
             self.log.push(Fx::Forget(spell));
         }
         fn set_army_model(&mut self, holder: Holder, model: u8) {
@@ -2894,10 +2902,10 @@ pub(crate) mod mock {
                 _ => Vec::new(),
             }
         }
-        fn lock_items(&mut self, holder: Holder, unit: Option<u8>, mode: u8, items: [u8; 4]) {
+        fn lock_items(&mut self, holder: Holder, unit: Option<u8>, mode: u8, items: [u16; 4]) {
             self.log.push(Fx::LockItems(holder, unit, mode, items));
         }
-        fn unit_spells(&mut self, holder: Holder, unit: Option<u8>, mode: i64, spells: &[u8]) {
+        fn unit_spells(&mut self, holder: Holder, unit: Option<u8>, mode: i64, spells: &[u16]) {
             self.log.push(Fx::UnitSpells(holder, unit, mode, spells.to_vec()));
         }
         fn move_army_to(&mut self, army: ArmyId, x: i32, y: i32) {
@@ -2921,7 +2929,7 @@ pub(crate) mod mock {
         fn clear_reward_rules(&mut self, x: i16) {
             self.log.push(Fx::ClearRewardRules(x));
         }
-        fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u8], spells: &[u8]) {
+        fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u16], spells: &[u16]) {
             self.log.push(Fx::EditBuilding(x, g, m, items.to_vec(), spells.to_vec()));
         }
         fn set_hero_hold(&mut self, hold: bool) {
@@ -2933,7 +2941,7 @@ pub(crate) mod mock {
         fn set_object_text(&mut self, x: i16, g: i16, text: &str) {
             self.log.push(Fx::ObjectText(x, g, text.to_string()));
         }
-        fn show_spell(&mut self, spell: u8, x: i16, g: i16, m: i16) {
+        fn show_spell(&mut self, spell: u16, x: i16, g: i16, m: i16) {
             self.log.push(Fx::ShowSpell(spell, x, g, m));
         }
         fn set_sounds(&mut self, x: i16, g: i16, m: i16) {
@@ -4361,7 +4369,7 @@ mod tests {
             EventOutcome::UnitsLost { units, .. } => Some(units.clone()),
             _ => None,
         });
-        let run = |army: &[u32], remove: [u8; 4]| {
+        let run = |army: &[u32], remove: [u16; 4]| {
             let mut e = with_message(many(global()));
             e.results.units_remove = remove;
             let mut g = engine(vec![e]);
@@ -4755,7 +4763,7 @@ mod tests {
             tick_at(&mut g, &mut w, 0);
             w.log
         };
-        let items = [7u8, 0, 9, 0];
+        let items = [7u16, 0, 9, 0];
         // Mode 2 (every cell takes its pick, all locked) over every slot (gold −1) and slot 3.
         assert_eq!(run(Build::CommunityBeta121, -1, 2), vec![Fx::LockItems(Player, None, 2, items)]);
         assert_eq!(run(Build::CommunityBeta121, 3, 2), vec![Fx::LockItems(Player, Some(3), 2, items)]);
@@ -4786,7 +4794,7 @@ mod tests {
             tick_at(&mut g, &mut w, 0);
             w.log
         };
-        let spells = || vec![4u8, 5];
+        let spells = || vec![4u16, 5];
         // Mode 1 (add) over every slot, mode 2 (remove) at slot 5, mode −2 (add for 2 hours).
         assert_eq!(run(Build::CommunityBeta121, -1, 1), vec![Fx::UnitSpells(Player, None, 1, spells())]);
         assert_eq!(run(Build::CommunityBeta121, 5, 2), vec![Fx::UnitSpells(Player, Some(5), 2, spells())]);
@@ -4954,7 +4962,7 @@ mod tests {
     /// out). Community 1.2 does none of it.
     #[test]
     fn beta_opcode_32_edits_the_building() {
-        let run = |build: Build, items: [u8; 4], spells: [u8; 4], x: i16, g: i16, m: i16| {
+        let run = |build: Build, items: [u16; 4], spells: [u16; 4], x: i16, g: i16, m: i16| {
             let mut e = op(32, x, g, m);
             e.results.artifacts_add = items;
             e.results.spells_learned = spells;
@@ -5018,7 +5026,7 @@ mod tests {
     /// nothing. Community 1.2 does none of it.
     #[test]
     fn beta_opcode_24_passes_the_spell_show() {
-        let run = |build: Build, spell: u8, x: i16, g: i16, m: i16| {
+        let run = |build: Build, spell: u16, x: i16, g: i16, m: i16| {
             let mut e = op(24, x, g, m);
             e.results.cast_spell = spell;
             let mut g = engine(vec![e]);
@@ -5177,7 +5185,7 @@ mod tests {
     /// nameless slot is skipped. On 1.2 the old rule stays.
     #[test]
     fn beta_opcode_21_needs_a_living_unit_of_the_name_and_type() {
-        let run = |build: Build, named: [u8; 3], kinds: [u8; 3], units: Vec<UnitRecord>| {
+        let run = |build: Build, named: [u16; 3], kinds: [u16; 3], units: Vec<UnitRecord>| {
             let mut e = many(op(21, 0, 0, 0));
             let c = &mut e.conditions;
             (c.units, c.units_named) = (kinds, named);
@@ -5453,7 +5461,7 @@ mod real_maps {
         w.home.extend(s.armies.iter().map(|a| a.id as u16));
         for (i, b) in s.buildings.iter().enumerate() {
             if let Some(o) = b.owner() {
-                w.building_owner.insert(i as u16 + 1, o);
+                w.building_owner.insert(i as u16 + 1, u8::try_from(o).unwrap_or(255));
             }
         }
         let mut places: Vec<Place> = (1..=s.buildings.len() as u16).map(Place::Building).collect();

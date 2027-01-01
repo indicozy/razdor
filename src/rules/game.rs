@@ -298,7 +298,7 @@ pub struct Game {
     #[serde(default)]
     pub held_item: Option<ItemId>,
     /// The hero's spell book (1-based spell indices), cast with [`Game::cast`].
-    pub spells: Vec<u8>,
+    pub spells: Vec<u16>,
     /// Explored cells (`rules::fog`): off in the demo, on for scenarios.
     pub fog: Fog,
     /// Where the player clicked: the end of the walk under way.
@@ -4168,7 +4168,7 @@ mod tests {
         use crate::rules::events::EventWorld as _;
         // The (hp, max) of every unit after one noon, each wounded to 1 HP first. No report
         // opens (no income, no bill), so only the 15% is in play.
-        let noon = |start: HeroClass, unit: u8| {
+        let noon = |start: HeroClass, unit: u16| {
             let mut g = quiet_game(start);
             for l in g.world.locations.iter_mut().filter(|l| l.owned()) {
                 l.owner = crate::rules::world::Owner::Neutral;

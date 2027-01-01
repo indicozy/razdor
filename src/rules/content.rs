@@ -767,7 +767,7 @@ impl Content {
     }
 
     /// Spells a demo hero class has in its book at the start (demo `StartSpells=`).
-    pub fn start_spells(&self, hero: HeroClass) -> Vec<u8> {
+    pub fn start_spells(&self, hero: HeroClass) -> Vec<u16> {
         let list = self.try_unit(hero.unit()).and_then(|u| u.extra.get("StartSpells"));
         list.map_or_else(Vec::new, |l| l.split_whitespace().filter_map(|x| x.parse().ok()).collect())
     }

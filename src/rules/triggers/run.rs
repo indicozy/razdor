@@ -325,7 +325,7 @@ impl Game {
     }
 
     /// A named character of `named` (of unit type `unit`) among the troops `who` names.
-    fn named_unit_in(&self, who: Who, named: u8, unit: UnitId) -> bool {
+    fn named_unit_in(&self, who: Who, named: u16, unit: UnitId) -> bool {
         // A named character who died in battle is not in the army any more (his record stays).
         let troop = |t: &Troop| t.named == named && t.unit == unit && t.alive();
         match who {

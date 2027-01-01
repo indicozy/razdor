@@ -469,7 +469,7 @@ impl Game {
             return Err(ServiceError::CannotAfford);
         }
         self.spend(price);
-        self.spells.push(id as u8);
+        self.spells.push(id as u16);
         self.chronicle_spell(id);
         Ok(())
     }
@@ -2267,7 +2267,7 @@ mod tests {
 
     /// A beta game in a hero with `units` in the squad, standing outside (no building: the
     /// wages and the hiring read the squad and the content only).
-    fn beta_hero(units: &[u8]) -> Game {
+    fn beta_hero(units: &[u16]) -> Game {
         let mut s = map();
         let troops: Vec<_> = units.iter().map(|&u| troop(u, 0, 1)).collect();
         s.header.heroes[0] = hero(2, 2, 1000, &troops);
@@ -2947,7 +2947,7 @@ mod tests {
         let mut g = beta_inside(&shop_town(2));
         g.edit_building(1, 3, 0, &[], &[]);
         assert!(g.world.locations[0].shop.as_ref().unwrap().places.iter().all(|p| p.is_none()), "g 3 emptied the goods, the market stands on the random places");
-        let adds: [u8; 12] = [20, 21, 22, 23, 24, 25, 135, 20, 21, 22, 23, 24];
+        let adds: [u16; 12] = [20, 21, 22, 23, 24, 25, 135, 20, 21, 22, 23, 24];
         g.edit_building(1, 0, 0, &adds, &[]);
         let places = g.world.locations[0].shop.as_ref().unwrap().places.clone();
         for (k, &item) in adds.iter().enumerate() {
@@ -2975,7 +2975,7 @@ mod tests {
         assert!([20, 21, 23, 24].contains(&drawn.item.0), "{drawn:?}");
         // Twelve adds: the eleven free places take the first eleven, the twelfth goes over
         // the drawn good.
-        let adds: [u8; 12] = [20, 21, 22, 24, 25, 135, 20, 21, 22, 24, 25, 23];
+        let adds: [u16; 12] = [20, 21, 22, 24, 25, 135, 20, 21, 22, 24, 25, 23];
         g.edit_building(1, 0, 0, &adds, &[]);
         let places = g.world.locations[0].shop.as_ref().unwrap().places.clone();
         assert_eq!(places[0], Some(crate::rules::world::Good { item: ItemId(23), fixed: true }), "the twelfth went over the drawn good");

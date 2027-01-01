@@ -591,7 +591,7 @@ pub enum StripPanel {
 
 impl StripPanel {
     /// The panel of a unit of the hero's army: index 0 is the hero.
-    pub fn of_squad(index: usize, named: u8) -> StripPanel {
+    pub fn of_squad(index: usize, named: u16) -> StripPanel {
         if index == 0 {
             StripPanel::Hero
         } else if named > 0 {

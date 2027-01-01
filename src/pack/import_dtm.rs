@@ -87,7 +87,7 @@ pub fn import(s: &Scenario, map_id: &str, source_name: &str) -> Result<Imported,
     for &i in &offered {
         classes.push(CLASSES[i]);
     }
-    let mut troops: Vec<(u8, u8, u8)> = Vec::new();
+    let mut troops: Vec<(u16, u8, u8)> = Vec::new();
     for t in preset.troops.iter().filter(|t| !t.is_empty()) {
         if unit_alias(t.unit).is_none() {
             return Err(format!("hero troop unit {0} has no alias in the dt: table: a unit id is not in it", t.unit));
@@ -196,7 +196,7 @@ fn object_kind(class: u8) -> Option<(&'static str, u8, u8)> {
 }
 
 /// The dt: alias of `unit` (the unit's Latin name), or `None` when the table has no entry.
-fn unit_alias(unit: u8) -> Option<&'static str> {
+fn unit_alias(unit: u16) -> Option<&'static str> {
     unit_names(DtKind::Unit).find(|name| unit_resolve(DtKind::Unit, name) == Some(unit as u32))
 }
 
@@ -258,7 +258,7 @@ fn armies(s: &Scenario) -> Result<(String, String, Option<String>, Vec<Gap>), St
         // Typed troops: non-empty slots, in order, only when the slots are contiguous from slot 0
         // and every unit has a dt: alias; otherwise the whole array goes raw (raw unit codes,
         // stored levels).
-        let mut troops: Vec<(u8, u8, u8)> = Vec::new();
+        let mut troops: Vec<(u16, u8, u8)> = Vec::new();
         let mut troop_slots: Vec<usize> = Vec::new();
         for (slot, t) in a.troops.iter().enumerate() {
             if !t.is_empty() {
@@ -298,7 +298,7 @@ fn armies(s: &Scenario) -> Result<(String, String, Option<String>, Vec<Gap>), St
             // army is kept and the leader travels raw — the raw named_character byte is kept
             // with it, exactly like the "leader byte disagrees" case.
             let typed_ok = match entry {
-                Some(e) => e.unit == a.leader_unit && e.name == a.leader_name && unit_alias(a.leader_unit).is_some() && a.leader_level != 255,
+                Some(e) => u16::from(e.unit) == a.leader_unit && e.name == a.leader_name && unit_alias(a.leader_unit).is_some() && a.leader_level != 255,
                 None => false,
             };
             if !typed_ok {
@@ -533,7 +533,7 @@ fn armies(s: &Scenario) -> Result<(String, String, Option<String>, Vec<Gap>), St
     for (pos, nc) in s.named_characters.iter().enumerate() {
         if used_characters.contains(&pos) {
             // The typed leader's character entry: resolve its text key.
-            let army_id = format!("army-{}", s.armies.iter().find(|a| a.named_character == pos as u8 + 1).map(|a| a.id).unwrap_or(0));
+            let army_id = format!("army-{}", s.armies.iter().find(|a| a.named_character == u16::from(pos as u8) + 1).map(|a| a.id).unwrap_or(0));
             raw_entries.push((nc.unit, format!("leader.{army_id}.named.name")));
         } else {
             let key = format!("named.{}.name", pos + 1);
@@ -585,14 +585,14 @@ fn buildings(s: &Scenario) -> Result<(String, String, Vec<Gap>), String> {
         // Typed garrison: non-empty slots, in order. A slot with a unit the dt: table
         // cannot name travels raw (the whole array), it is not an error.
         let mut garrison_no_alias = false;
-        let mut garrison: Vec<(u8, u8, u8)> = Vec::new();
+        let mut garrison: Vec<(u16, u8, u8)> = Vec::new();
         for t in b.garrison.iter().filter(|t| !t.is_empty()) {
             if unit_alias(t.unit).is_none() { garrison_no_alias = true; }
             garrison.push((t.unit, t.level, t.count));
         }
         // Typed recruit: non-empty slots, in order (same raw fallback).
         let mut recruit_no_alias = false;
-        let mut recruit: Vec<(u8, u8, u8)> = Vec::new();
+        let mut recruit: Vec<(u16, u8, u8)> = Vec::new();
         for slot in b.barracks.iter().filter(|slot| slot.unit != 0 || slot.start_count != 0 || slot.max_count != 0) {
             if unit_alias(slot.unit).is_none() { recruit_no_alias = true; }
             recruit.push((slot.unit, slot.start_count, slot.max_count));
@@ -849,7 +849,7 @@ fn victory_decision(s: &Scenario, title: &str, victory_index: Option<usize>) -> 
     for (pos, _a) in s.armies.iter().enumerate() {
         let conditions = EventConditions {
             beaten_check: 1,
-            beaten_armies: [(pos + 1) as u8, 0],
+            beaten_armies: [(pos + 1) as u16, 0],
             ..EventConditions::default()
         };
         if candidate(conditions) == *raw {
@@ -858,7 +858,7 @@ fn victory_decision(s: &Scenario, title: &str, victory_index: Option<usize>) -> 
         }
     }
     // Every enemy beaten (the compile order: the enemies' raw ids, at most two).
-    let enemies: Vec<u8> = s.armies.iter().filter(|a| a.faction == 4).map(|a| a.id).collect();
+    let enemies: Vec<u16> = s.armies.iter().filter(|a| a.faction == 4).map(|a| u16::from(a.id)).collect();
     let conditions = EventConditions {
         beaten_check: 1,
         beaten_armies: [enemies.first().copied().unwrap_or(0), enemies.get(1).copied().unwrap_or(0)],
@@ -879,7 +879,7 @@ fn victory_decision(s: &Scenario, title: &str, victory_index: Option<usize>) -> 
         let id = format!("{type_name}-{counter}");
         let conditions = EventConditions {
             buildings_check: 1,
-            buildings: [(pos + 1) as u8, 0, 0],
+            buildings: [(pos + 1) as u16, 0, 0],
             buildings_owner: [1, 0, 0],
             ..EventConditions::default()
         };
@@ -965,7 +965,7 @@ fn texts(map_id: &str, title: &str, description: &str, victory: &VictoryDecision
 
 /// `maps/<id>/map.toml`: fixed key order, the hero's typed fields and the raw ext.
 #[allow(clippy::too_many_arguments)]
-fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], troops: &[(u8, u8, u8)], hero_preset: &crate::dt::dtm::HeroPreset, start: (&str, Option<u32>), buildings_toml: &str, armies_toml: &str, raw_named_characters: Option<&str>, victory: &VictoryDecision) -> String {
+fn map_toml(s: &Scenario, map_id: &str, hero_cell: [u32; 2], classes: &[&str], troops: &[(u16, u8, u8)], hero_preset: &crate::dt::dtm::HeroPreset, start: (&str, Option<u32>), buildings_toml: &str, armies_toml: &str, raw_named_characters: Option<&str>, victory: &VictoryDecision) -> String {
     let (start_date, start_time) = start;
     let mut t = String::new();
     t.push_str(&write::line("title", &write::string(&format!("{map_id}.title"))));
@@ -1165,8 +1165,8 @@ fn relations(m: &[[i8; 4]; 4]) -> String {
 /// (the header index) is added when the preset is not offered.
 fn preset_value(p: &crate::dt::dtm::HeroPreset, slot: Option<u8>) -> String {
     let troops = p.troops.iter().map(|t| format!("{{ unit = {}, level = {}, count = {} }}", t.unit, t.level, t.count)).collect::<Vec<_>>().join(", ");
-    let artifacts = p.artifacts.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
-    let spells = p.spells.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
+    let artifacts = p.artifacts.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+    let spells = p.spells.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
     let slot_text = slot.map(|k| format!("slot = {k}, ")).unwrap_or_default();
     format!(
         "{{ {slot_text}unknown_0 = {}, unknown_4 = {}, gold = {}, mana = {}, start_building = {}, unknown_17 = [{}], troops = [{}], x = {}, y = {}, artifacts = [{}], spells = [{}] }}",

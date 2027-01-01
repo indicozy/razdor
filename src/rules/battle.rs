@@ -336,7 +336,7 @@ pub struct Fighter {
     /// Index into the player's squad, for writing results back.
     pub squad_index: Option<usize>,
     /// The named character it is (unit +0x14), 0 for none: its strip is the blue one.
-    pub named: u8,
+    pub named: u16,
     pub level: i32,
     /// XP towards the next level as the battle began (for display).
     pub xp: i32,
