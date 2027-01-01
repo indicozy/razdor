@@ -1106,6 +1106,12 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             }
             Screen::WorldMap
         }
+        // `gif[:full]`: the beta's function 26 (0x48a97b4) — a GIF built in code over the map,
+        // at its own size, or (`full`) scaled to the whole screen.
+        "gif" => {
+            super::gif_player::scene(arg.map(|a| a == "full").unwrap_or(false));
+            Screen::WorldMap
+        }
         "walk" => {
             let (x, y) = arg.and_then(|a| a.split_once(',')).ok_or("no offset dx,dy")?;
             let (dx, dy): (i32, i32) = (x.parse().map_err(|_| "bad dx")?, y.parse().map_err(|_| "bad dy")?);

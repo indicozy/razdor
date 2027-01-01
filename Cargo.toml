@@ -70,6 +70,9 @@ getrandom = "0.3"
 # The beta's function 25 (0x48b59c0, 0x48a90b9) map sounds: the `.mp3` files beside the map are
 # decoded with it (the `audio` feature only; `.wav` and `.raw` need no decoder).
 symphonia = { version = "0.5", default-features = false, features = ["mp3"], optional = true }
+# The beta's function 26 (0x48a97b4): the GIF over the map (`ui::gif_player`), one frame at a time
+# on a worker; the snapshot scene builds its GIF with the encoder.
+gif = { version = "0.13", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 axum = "0.8"

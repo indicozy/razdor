@@ -1683,17 +1683,24 @@ fn sound_action(req: SoundRequest) -> SoundAction {
     }
 }
 
-/// The file of map sound `n` beside the map: `Maps_Rus/<map's name>/N.mp3`, else `N.wav`, else
-/// `N.raw` (the folder's name is compared ignoring case, like the install's own lookups). `None`
-/// when the folder or the file is missing: the function's sound is silence. The name can come
-/// from another player's save, so only a plain file name is looked up, never a path.
-fn map_sound_file(dir: &Path, stem: &str, n: u32) -> Option<PathBuf> {
+/// The folder of the map `stem` among the install's maps (`Maps_Rus/<map's name>`, the name
+/// compared ignoring case, like the install's own lookups). `None` when the folder is missing or
+/// the name is a path: the name can come from another player's save, so only a plain file name is
+/// looked up, never a path. Shared by the map sounds (function 25) and the map's GIF (function
+/// 26).
+pub(super) fn map_folder(dir: &Path, stem: &str) -> Option<PathBuf> {
     let mut parts = Path::new(stem).components();
     let plain = matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None));
     if !plain || stem.contains(['/', '\\', ':']) {
         return None;
     }
-    let folder = razdor::dt::install::find_path(dir, &format!("{}/{stem}", razdor::dt::install::MAPS_DIR)).ok()?;
+    razdor::dt::install::find_path(dir, &format!("{}/{stem}", razdor::dt::install::MAPS_DIR)).ok()
+}
+
+/// The file of map sound `n` beside the map: `Maps_Rus/<map's name>/N.mp3`, else `N.wav`, else
+/// `N.raw`. `None` when the folder or the file is missing: the function's sound is silence.
+fn map_sound_file(dir: &Path, stem: &str, n: u32) -> Option<PathBuf> {
+    let folder = map_folder(dir, stem)?;
     for ext in ["mp3", "wav", "raw"] {
         let path = folder.join(format!("{n}.{ext}"));
         if path.is_file() {

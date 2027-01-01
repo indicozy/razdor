@@ -848,12 +848,14 @@ impl MapView {
 
     /// Another map is now shown (a new game, a loaded one, the campaign's next map): what the
     /// pointer marked on the old one is dropped. Its building numbers index the old map's
-    /// locations (report 1708: Warmongers Returns 4 -> 5 crashed on the old outline).
+    /// locations (report 1708: Warmongers Returns 4 -> 5 crashed on the old outline). The old
+    /// map's GIF (function 26, 0x48a97b4) stops with it.
     pub fn forget_map(&mut self) {
         self.hover = None;
         self.outlined = None;
         self.pointer_cell = None;
         self.clash_marks.clear();
+        super::gif_player::stop();
     }
 
     /// The camera looks at `at` (world units) and stays there: the opening fog view, the event
@@ -898,11 +900,11 @@ impl MapView {
         self.opening = Some(s);
     }
 
-    /// The camera is on its way to an event's places (or back), or function 24's show runs:
-    /// the next window waits until it is there (the original queues the glides at the event's
-    /// OK, before its next step).
+    /// The camera is on its way to an event's places (or back), or function 24's show runs, or
+    /// function 26's GIF runs (0x48a97b4): the next window waits until it is there or the film
+    /// ends (the original queues the glides at the event's OK, before its next step).
     pub fn holds_dialogs(&self, dialogs: &VecDeque<Dialog>) -> bool {
-        self.returning.is_some() || self.shows.front().is_some_and(|s| s.free(dialogs)) || !self.spell_fx.is_empty() || self.spell_show.is_some() || spell_shows_pending()
+        self.returning.is_some() || self.shows.front().is_some_and(|s| s.free(dialogs)) || !self.spell_fx.is_empty() || self.spell_show.is_some() || spell_shows_pending() || super::gif_player::busy()
     }
 
     /// A place an event showed is due now (its window is closed), in `game.shown` or in
@@ -7201,8 +7203,9 @@ fn play_event(game: &Game, event: &Event) {
 pub(super) fn describe(event: &Event, game: &Game) -> Option<String> {
     match event {
         // An event's spell writes nothing: the original shows only its effect. The beta's
-        // function 24's show and function 25's sound write nothing either (0x47a2aa0, 0x48b59c0).
-        Event::NewDay(_) | Event::Captured(_) | Event::Script(_) | Event::EventSpell { .. } | Event::EventShowSpell { .. } | Event::EventSound { .. } | Event::Package(_) => None,
+        // function 24's show, function 25's sound and function 26's GIF write nothing either
+        // (0x47a2aa0, 0x48b59c0, 0x48a97b4).
+        Event::NewDay(_) | Event::Captured(_) | Event::Script(_) | Event::EventSpell { .. } | Event::EventShowSpell { .. } | Event::EventSound { .. } | Event::EventGif { .. } | Event::Package(_) => None,
         Event::SpellCast { spell, target, outcome } => game.spell(*spell).map(|s| super::spellbook::landed(s, *target, *outcome)),
         Event::Tribute { paid, mana, .. } => Some(match paid {
             razdor::rules::game::Tribute::Gold(g) => trf!("The village pays its tribute: {g} gold and {mana} mana.", g, mana),
@@ -7294,6 +7297,9 @@ pub(super) fn handle_events(game: &mut Game, events: Vec<Event>, message: &mut O
             // The beta's function 25 (0x48b59c0, 0x48a90b9): a sound of the map itself; the
             // audio drains the request on its next frame.
             Event::EventSound { file, mode, volume } => super::audio::map_sound(file, mode, volume),
+            // The beta's function 26 (0x48a97b4): the map's own GIF, streamed one frame at a
+            // time over the map; the map's time stands still until it ends.
+            Event::EventGif { file, full, plays } => super::gif_player::play(file, full, plays, game),
             Event::Captured(_) | Event::Met(_) | Event::Battle(_) => {}
             // A level gained is silent: `Unit-Upgrade` is the promotion screen's (0x4b1af8).
             Event::LevelUp(..) => {}
@@ -7787,11 +7793,17 @@ fn map_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &mut
 
 fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &mut Option<String>, dialogs: &mut VecDeque<Dialog>, session: Option<&mut super::session::Keeper>) -> Option<Screen> {
     clear_background(rgb(10, 12, 10));
+    // The beta's function 26 (0x48a97b4): the GIF's frames are taken up here and drawn at the
+    // end of the frame; while it runs the map's time stands still (the marks below, the tick
+    // and the next window wait for it). The held is taken before the call: the frame takes the
+    // film out of its place, and `holds_dialogs` would no longer see it.
+    let held = view.holds_dialogs(dialogs);
+    let gif_active = super::gif_player::frame(dialogs.is_empty(), held);
     // The minimap's meeting marks are recomputed only while the event display is idle (the
     // original's 0x4abf44 runs when the scan is idle, after the dialogs): an army met keeps its
     // ally colour while the meeting's dialog or a showing is on screen.
     // An unfinished step (`Game::tick_within`) has not happened yet for the marks either.
-    if dialogs.is_empty() && !view.flying() && view.spell_fx.is_empty() && view.spell_show.is_none() && !spell_shows_pending() && !game.event_display_busy() && !game.ai_pending() {
+    if dialogs.is_empty() && !gif_active && !view.flying() && view.spell_fx.is_empty() && view.spell_show.is_none() && !spell_shows_pending() && !game.event_display_busy() && !game.ai_pending() {
         game.refresh_meeting_marks();
     }
 
@@ -8039,10 +8051,11 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
     }
 
     // Time stands still while a window is open. Function 24's show stands it still too
-    // (0x47a2aa0), including the shows still in line.
+    // (0x47a2aa0), including the shows still in line, and so does function 26's GIF
+    // (0x48a97b4).
     let mut events = game.drain_events();
     let tile0 = game.tile();
-    let ticked = !input_blocked() && events.is_empty() && photo::may_tick() && view.spell_show.is_none() && !spell_shows_pending();
+    let ticked = !input_blocked() && events.is_empty() && photo::may_tick() && view.spell_show.is_none() && !spell_shows_pending() && !gif_active;
     if ticked {
         // The AI's moves of a step may take more than the frame has: they stop at the budget and
         // go on in the next frames, which keep drawing (`Game::tick_within`).
@@ -8387,6 +8400,11 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
     }
     if !trailer_clean() {
         draw_toasts(&mut view.toasts, crate::ui::clock::now(), super::frame_state::screen_h() - bar_h() - 14.0 * super::chrome::k(), None);
+    }
+    // The beta's function 26 (0x48a97b4): the GIF is drawn over the map last (the music and
+    // the sounds keep going); a window drawn later in `App::frame` is drawn over the GIF.
+    if gif_active {
+        super::gif_player::draw();
     }
     next
 }

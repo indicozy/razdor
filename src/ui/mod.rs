@@ -31,6 +31,7 @@ pub mod game_bar;
 pub mod gamepad;
 pub mod fake_touch;
 pub mod gestures;
+pub mod gif_player;
 pub mod hall_ink;
 pub mod hotkeys;
 pub mod hub_view;
