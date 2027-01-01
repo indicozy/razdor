@@ -17,7 +17,7 @@ use super::game::{arranged, troop_unit, unit_into_troop, Event, Foe, Game};
 use super::town::ServiceError;
 use super::units::Unit;
 use super::ai::troop_max_hp;
-use super::world::{Army, EventInfo, Troop};
+use super::world::{place_troops, Army, EventInfo, LocationKind, Owner, Troop};
 use crate::dt::data::Build;
 use crate::dt::dtm::EventKind;
 
@@ -1837,6 +1837,142 @@ impl EventWorld for Game {
                     loc.description_set = Some(text.to_string());
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// The beta's map function 30 (beta fix97: 0x48b6304; the kind change 0x48b2fb2): the
+    /// building |x|, none such nothing. m 101..=115 without 113 and 114 the new kind m − 100
+    /// and the picture kind with it; a bridge (13, 14) never changes its kind, nothing at all.
+    /// m 0..=15: no kind change (a bridge too), the picture kind m (0: the present one). Any other m: nothing.
+    /// g == 0 with a kind change only the kind; otherwise g must be 1..=256 and the picture
+    /// (picture kind, g − 1) in the table, else nothing at all and the kind stays too. g == 0
+    /// without a kind change: nothing. A kind change gives a town, castle, fort or ruin without
+    /// a garrison record yet the scenario's garrison and takes a ruin's owner away (goods,
+    /// hiring, spells, income, name and attitude stay). The picture's size follows the table,
+    /// clamped to the anchor; the footprint's changed cells free and take their tiles
+    /// ([`World::resize_footprint`]), the armies and the hero on them moving to the nearest
+    /// free tile as function 20 moves it (the rings 1..=13), and the AI armies within 25
+    /// columns and 25 rows of the anchor deciding anew.
+    fn change_building(&mut self, x: i16, g: i16, m: i16) {
+        let id = x.unsigned_abs();
+        let Some(l) = self.world.locations.iter().position(|b| b.id == id) else { return };
+        let (new_kind, pk) = match m {
+            // A bridge never changes its kind: nothing at all (0x48b633d). Its picture can change.
+            101..=115 if self.world.locations[l].kind.is_bridge() => return,
+            101..=115 if m != 113 && m != 114 => match crate::dt::dtm::BuildingType::from_code((m - 100) as u8) {
+                Some(t) => (Some(LocationKind::from_building(t)), (m - 100) as u8),
+                None => return,
+            },
+            0..=15 => (None, if m == 0 { self.world.locations[l].picture.0 } else { m as u8 }),
+            _ => return,
+        };
+        // The picture is validated before the kind change: one the table does not hold leaves
+        // the kind as it is too.
+        let picture = if g == 0 {
+            if new_kind.is_none() {
+                return;
+            }
+            None
+        } else {
+            if !(1..=256).contains(&g) {
+                return;
+            }
+            let variant = (g - 1) as u8;
+            match self.content.picture_sizes.get(&(pk, variant)) {
+                Some(&(w, h)) => Some((variant, w, h)),
+                None => return,
+            }
+        };
+        // The kind change (beta fix97: 0x48b2fb2); the same kind: nothing of it.
+        if let Some(kind) = new_kind.filter(|&k| k != self.world.locations[l].kind) {
+            let loc = &mut self.world.locations[l];
+            loc.kind = kind;
+            loc.changed = true;
+            self.world.buildings_rev += 1;
+            let loc = &mut self.world.locations[l];
+            if !loc.garrison_record && kind.garrisoned() {
+                // The garrison from the scenario's slots, as the map load makes it. Once made, the
+                // record stays, also when its units are dead (+0x156, 0x48b2fec).
+                loc.garrison_record = true;
+                let (mut garrison, dropped) = place_troops(&self.content, &[], &loc.garrison_slots);
+                self.world.dropped_units += dropped;
+                let paid = self.world.start.total_minutes() as u64;
+                garrison.iter_mut().for_each(|t| t.last_paid = paid);
+                loc.garrison = garrison;
+            }
+            if kind == LocationKind::Ruins {
+                // The owner goes as the function 28's gold −1 takes it.
+                loc.owner = Owner::Neutral;
+                loc.take_sides(3, [0; 4]);
+            }
+        }
+        // The picture and its size, clamped to the anchor (the bottom right stays).
+        let Some((variant, w, h)) = picture else { return };
+        let anchor = self.world.locations[l].anchor;
+        self.world.locations[l].picture = (pk, variant);
+        self.world.buildings_rev += 1;
+        let old_size = self.world.locations[l].size;
+        let new_size = (w.min(anchor.0 + 1).max(1), h.min(anchor.1 + 1).max(1));
+        if old_size == new_size {
+            return;
+        }
+        self.world.locations[l].changed = true;
+        let changed = self.world.resize_footprint(l, old_size, new_size);
+        // An army on a changed cell goes to the nearest free tile, the rings 1..=13 around it
+        // each taken row by row from the top left; none free leaves it.
+        let moved: Vec<usize> = (0..self.world.armies.len()).filter(|&i| changed.contains(&self.world.armies[i].tile(&self.world.map))).take(12).collect();
+        for i in moved {
+            let t = self.world.armies[i].tile(&self.world.map);
+            let grid = self.world.map.grid;
+            let Some(to) = (1..=13).find_map(|r| {
+                grid.disk(t, r)
+                    .into_iter()
+                    .filter(|&n| grid.distance(t, n) == r)
+                    .find(|&n| self.world.map.passable(n) && self.world.location_covering(n).is_none())
+            }) else {
+                continue;
+            };
+            let a = &mut self.world.armies[i];
+            a.pos = self.world.map.center(to);
+            a.post = to;
+            a.box_centre = None;
+            a.path.clear();
+        }
+        // The hero on a changed cell the same way, the armies' tiles not free; it is priced
+        // after their moves, as [`Game::teleport_player`] prices a step.
+        let pt = self.tile();
+        if changed.contains(&pt) {
+            let grid = self.world.map.grid;
+            let to = (1..=13).find_map(|r| {
+                grid.disk(pt, r)
+                    .into_iter()
+                    .filter(|&n| grid.distance(pt, n) == r)
+                    .find(|&n| {
+                        self.world.map.passable(n)
+                            && self.world.location_covering(n).is_none()
+                            && !self.world.armies.iter().any(|a| a.tile(&self.world.map) == n)
+                    })
+            });
+            if let Some(to) = to {
+                self.pos = self.world.map.center(to);
+                self.path.clear();
+                self.goal = None;
+                self.location = None;
+                self.bridge_stood_on = None;
+                let cost = if self.aboard() { self.world.mixed_cost(to) } else { self.world.map.cost(to).unwrap_or(0) };
+                self.step_base = Some(u32::from(cost) * self.hero_speed());
+                self.look_around();
+            }
+        }
+        // The AI armies near the anchor drop their routes and decide anew.
+        for a in &mut self.world.armies {
+            if super::ai::managed(a) {
+                let t = a.tile(&self.world.map);
+                if (t.0 - anchor.0).abs() <= 25 && (t.1 - anchor.1).abs() <= 25 {
+                    a.path.clear();
+                    a.mind.countdown = 0;
+                }
             }
         }
     }
@@ -4532,6 +4668,24 @@ mod tests {
         fire(build, &s, pre)
     }
 
+    /// A picture size table entry: the picture (kind, variant) and its footprint (w, h).
+    type PictureSize = ((u8, u8), (i32, i32));
+
+    /// [`fire`] with the content's picture size table extended by `sizes` — the table beta
+    /// function 30 (0x48b6304) sizes a changed building's footprint from.
+    fn fire_with(build: Build, s: &Scenario, sizes: &[PictureSize], pre: impl FnOnce(&mut Game)) -> Game {
+        let mut c = content();
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        c.picture_sizes.extend(sizes.iter().copied());
+        let mut g = Game::unstarted(Arc::new(c), s, HeroClass::Knight);
+        pre(&mut g);
+        g.start_script();
+        g.auto_promote_squad();
+        read(&mut g);
+        g
+    }
+
     /// The beta's opcode 20 moves a scenario army (beta fix97: 0x48b3203): mana 1..=255
     /// names it, the column the XP, the row the gold, clamped to the map. An active army
     /// goes to the nearest free tile with its route dropped, its patrol centre moved along
@@ -5710,6 +5864,286 @@ mod tests {
         assert_eq!(h.world.army_leaders[0], "Ivan V", "the leader table follows");
         assert_eq!(a.description, " as written \n", "the description is kept as written");
         assert_eq!(a.name_set.as_deref(), Some("Sir Bo"), "the override is saved too");
+    }
+
+    // --- Community Update beta 1.2.1, part 3: the map function 30 -----------------------------
+
+    /// The beta's map function 30 (beta fix97: 0x48b6304; the kind change 0x48b2fb2): the
+    /// building |x|, none such nothing; m 101..=115 without 113 and 114 the new kind m − 100
+    /// with the picture kind following it, g == 0 only the kind; a bridge (13, 14) never
+    /// changes its kind, nothing at all. Any other m: nothing. On 1.2 the opcode does none
+    /// of it.
+    #[test]
+    fn beta_function_30_changes_the_kind_by_m() {
+        let village = |events: Vec<DtEvent>| {
+            let mut s = world(events);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (1, 1))];
+            s
+        };
+        let kind_of = |m: i16| {
+            let s = village(vec![op(30, 1, 0, m)]);
+            fire_with(Build::CommunityBeta121, &s, &[], |_| {}).world.locations[0].kind
+        };
+        // m 101..=115 without 113 and 114: the kind m − 100.
+        assert_eq!(kind_of(101), LocationKind::Town);
+        assert_eq!(kind_of(103), LocationKind::Castle);
+        assert_eq!(kind_of(104), LocationKind::Fort);
+        assert_eq!(kind_of(112), LocationKind::Ruins);
+        assert_eq!(kind_of(115), LocationKind::Obelisk);
+        // The same kind changes nothing of it; 113 and 114 and every other m: nothing.
+        assert_eq!(kind_of(102), LocationKind::Village);
+        assert_eq!(kind_of(113), LocationKind::Village);
+        assert_eq!(kind_of(114), LocationKind::Village);
+        assert_eq!(kind_of(100), LocationKind::Village);
+        assert_eq!(kind_of(116), LocationKind::Village);
+        assert_eq!(kind_of(16), LocationKind::Village);
+        assert_eq!(kind_of(-1), LocationKind::Village);
+        // The building |x|: none such, nothing (x == 0 too — the scenario has no id 0).
+        let s = village(vec![op(30, 5, 0, 103), op(30, 0, 0, 103)]);
+        let g = fire_with(Build::CommunityBeta121, &s, &[], |_| {});
+        assert_eq!(g.world.locations[0].kind, LocationKind::Village, "no building |5| and none |0|");
+        // A bridge never changes its kind: nothing at all then. Its picture changes (0x48b6329).
+        let bridge = |kind: BuildingType, m: i16| {
+            let mut s = world(vec![op(30, 1, 1, m)]);
+            s.buildings = vec![building(kind, 8, 6, (1, 1))];
+            let g = fire_with(Build::CommunityBeta121, &s, &[((3, 0), (2, 2))], |_| {});
+            let l = &g.world.locations[0];
+            (l.kind, l.picture, l.size)
+        };
+        assert_eq!(bridge(BuildingType::StoneBridge, 103), (LocationKind::StoneBridge, (13, 0), (1, 1)));
+        assert_eq!(bridge(BuildingType::WoodenBridge, 2), (LocationKind::WoodenBridge, (14, 0), (1, 1)), "no such picture");
+        assert_eq!(bridge(BuildingType::WoodenBridge, 3), (LocationKind::WoodenBridge, (3, 0), (2, 2)));
+        // On 1.2 the opcode does none of it: the building stays as the map has it.
+        let s = village(vec![op(30, 1, 1, 103)]);
+        let g = fire_with(Build::Community12, &s, &[((3, 0), (2, 2))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!((l.kind, l.picture, l.size), (LocationKind::Village, (2, 0), (1, 1)), "1.2 does none of it");
+    }
+
+    /// The beta's map function 30: m 0..=15 changes no kind, the picture kind is m (0: the
+    /// present one); g must be 1..=256 with the picture (picture kind, g − 1) in the table,
+    /// else nothing at all — the kind stays too when the opcode would change it. g == 0 with
+    /// a kind change changes only the kind; g == 0 without one, nothing.
+    #[test]
+    fn beta_function_30_changes_the_picture_by_m_and_g() {
+        let village = |events: Vec<DtEvent>| {
+            let mut s = world(events);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (1, 1))];
+            s
+        };
+        let sizes = [((2, 0), (1, 1)), ((2, 1), (2, 2)), ((1, 0), (3, 1)), ((3, 0), (2, 3))];
+        let change = |g: i16, m: i16| {
+            let s = village(vec![op(30, 1, g, m)]);
+            let g = fire_with(Build::CommunityBeta121, &s, &sizes, |_| {});
+            let l = &g.world.locations[0];
+            (l.kind, l.picture, l.size)
+        };
+        // m 0..=15: no kind change, the picture kind m, the variant g − 1, the size the table.
+        assert_eq!(change(1, 2), (LocationKind::Village, (2, 0), (1, 1)), "m 2: picture kind 2, variant 0");
+        assert_eq!(change(2, 2), (LocationKind::Village, (2, 1), (2, 2)), "m 2: variant 1, the size from the table");
+        assert_eq!(change(1, 1), (LocationKind::Village, (1, 0), (3, 1)), "m 1: picture kind 1");
+        assert_eq!(change(1, 0), (LocationKind::Village, (2, 0), (1, 1)), "m 0: the present picture kind");
+        // g == 0 without a kind change: nothing.
+        assert_eq!(change(0, 2), (LocationKind::Village, (2, 0), (1, 1)));
+        // g outside 1..=256 or the picture the table does not hold: nothing at all — with a
+        // kind change the kind stays too.
+        assert_eq!(change(257, 2), (LocationKind::Village, (2, 0), (1, 1)));
+        assert_eq!(change(5, 2), (LocationKind::Village, (2, 0), (1, 1)), "the table does not hold (5, 0)");
+        assert_eq!(change(2, 103), (LocationKind::Village, (2, 0), (1, 1)), "the table does not hold (3, 1): the kind stays too");
+        // g == 0 with a kind change: only the kind.
+        assert_eq!(change(0, 103), (LocationKind::Castle, (2, 0), (1, 1)));
+    }
+
+    /// The beta's map function 30: the picture's size from the table, clamped to the anchor
+    /// (the bottom right stays); the footprint's changed cells free and take their tiles —
+    /// the freed road comes back at the bare costs on the foot and on the ship map, a taken
+    /// cell becomes the building's only when no other building covers it and no object
+    /// stands on it, a neighbour's cell is never taken.
+    #[test]
+    fn beta_function_30_resizes_the_footprint() {
+        // 4×4 → 7×7 near the edge: the anchor (6, 6) stays, every new cell taken, road and all.
+        let s = {
+            let mut s = world(vec![op(30, 1, 1, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 6, 6, (4, 4))];
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 0), (7, 7))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.size, (7, 7));
+        assert_eq!(l.anchor, (6, 6), "the anchor stays");
+        assert_eq!(l.tile, l.centre(), "the tile is the new footprint's centre");
+        for t in crate::rules::world::footprint_cells((6, 6), (7, 7)) {
+            assert_eq!(g.world.location_covering(t), Some(0), "{t:?} is not the building's");
+            assert_eq!(g.world.map.cost(t), Some(crate::rules::map::ROAD), "{t:?} is not road");
+        }
+        // Clamped to the anchor: the table's 7×7 at (2, 1) fits 3×2 (anchor.x + 1, anchor.y + 1).
+        let s = {
+            let mut s = world(vec![op(30, 1, 1, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 2, 1, (1, 1))];
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 0), (7, 7))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.size, (3, 2), "clamped to the anchor");
+        assert_eq!(l.anchor, (2, 1));
+        // The freed cells of a 2×2 shrinking to 1×1: the road comes off, the bare grass cost
+        // stands again on the foot map.
+        let s = {
+            let mut s = world(vec![op(30, 1, 2, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (2, 2))];
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 1), (1, 1))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.picture, (2, 1));
+        assert_eq!(l.size, (1, 1));
+        for t in [(7, 5), (8, 5), (7, 6)] {
+            assert_eq!(g.world.location_covering(t), None, "{t:?} is still indexed");
+            assert_eq!(g.world.map.cost(t), Some(5), "{t:?} is not at the bare grass cost");
+        }
+        // A freed cell of water: the bare water cost on the ship map and the sea flag back.
+        let s = {
+            let mut s = world(vec![op(30, 1, 2, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (2, 2))];
+            set(&mut s, 7, 6, crate::dt::dtm::Surface::ShallowsFords);
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 1), (1, 1))], |_| {});
+        assert_eq!(g.world.map.cost((7, 6)), None, "the water is walked after all");
+        assert_eq!(g.world.map.water_cost((7, 6)), Some(2), "the bare shallow cost is not back");
+        assert!(g.world.sea[(6 * 16 + 7) as usize], "the sea flag is not back");
+        // A neighbour's cell and an object's cell are never taken.
+        let s = {
+            let mut s = world(vec![op(30, 1, 1, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (1, 1)), building(BuildingType::Village, 5, 6, (1, 1))];
+            object(&mut s, 6, 3, crate::rules::map::object_class::TREES, 5);
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 0), (4, 4))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.size, (4, 4));
+        assert_eq!(g.world.location_covering((5, 6)), Some(1), "the neighbour's cell is taken");
+        assert_eq!(g.world.location_covering((6, 3)), None, "the tree's cell is taken");
+        assert_eq!(g.world.map.cost((6, 3)), Some(9), "the tree's cell is paved after all");
+        for t in [(8, 6), (7, 6), (6, 6), (5, 5), (8, 3)] {
+            assert_eq!(g.world.location_covering(t), Some(0), "{t:?} is not the building's");
+            assert_eq!(g.world.map.cost(t), Some(crate::rules::map::ROAD), "{t:?} is not road");
+        }
+    }
+
+    /// The beta's map function 30: the armies and the hero on the footprint's changed cells
+    /// move to the nearest free tile — the rings 1..=13 around it each taken row by row from
+    /// the top left, the tile itself not counting, any building tile not free; none free
+    /// leaves it. The hero's free tile counts the armies' too, priced after their moves.
+    #[test]
+    fn beta_function_30_moves_the_armies_and_the_hero_off_changed_cells() {
+        let sizes = [((2, 0), (2, 2))];
+        // The village 1×1 at (8, 6) grows to 2×2: (7, 5), (8, 5) and (7, 6) are taken.
+        let grown = |events: Vec<DtEvent>| {
+            let mut s = world(events);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (1, 1))];
+            s
+        };
+        // An army on a taken cell goes to the nearest free tile; one inside the old shape
+        // that the new shape keeps is not on a changed cell and stays.
+        let mut s = grown(vec![op(30, 1, 1, 2)]);
+        s.armies = vec![army(1, 7, 6, 1, &[troop(4, 0, 1)]), army(2, 8, 6, 1, &[troop(4, 0, 1)])];
+        let g = fire_with(Build::CommunityBeta121, &s, &sizes, |_| {});
+        let a = &g.world.armies[0];
+        assert_eq!(a.tile(&g.world.map), (6, 5), "the army on the taken cell does not move");
+        assert_eq!(a.post, (6, 5));
+        assert!(a.path.is_empty(), "the route is dropped");
+        assert_eq!(g.world.armies[1].tile(&g.world.map), (8, 6), "the army inside the old shape stays");
+        // The hero on a changed cell the same way — the armies' tiles not free.
+        let mut s = grown(vec![op(30, 1, 1, 2)]);
+        s.header.heroes[0] = hero(7, 6, 100, &[troop(4, 0, 1)]);
+        s.armies = vec![army(1, 6, 5, 1, &[troop(4, 0, 1)])];
+        let g = fire_with(Build::CommunityBeta121, &s, &sizes, |_| {});
+        // The nearest free tile of (7, 6) row by row: (6, 5) the army holds, (7, 5) and
+        // (8, 5) the building takes, (6, 6) free.
+        assert_eq!(g.tile(), (6, 6), "the hero on the changed cell does not move");
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (6, 5), "the army off the changed cells stays");
+    }
+
+    /// The beta's map function 30: a kind change to a town, castle, fort or ruin without a
+    /// garrison record yet gives it the scenario's garrison; to ruins the owner goes away as
+    /// the function 28's gold −1 takes it. The income, the name and the rest stay.
+    #[test]
+    fn beta_function_30_regarrisons_and_unowns_the_new_kind() {
+        // The village with scenario garrison slots becomes a castle: the garrison from them.
+        let mut b = building(BuildingType::Village, 8, 6, (1, 1));
+        b.gold_per_day = 7;
+        b.name = "Old village".into();
+        b.garrison[0] = troop(4, 0, 2);
+        let mut s = world(vec![op(30, 1, 0, 103)]);
+        s.buildings = vec![b];
+        let g = fire_with(Build::CommunityBeta121, &s, &[], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.kind, LocationKind::Castle);
+        assert_eq!(l.garrison.len(), 2, "the garrison from the scenario's slots");
+        assert!(l.garrison.iter().all(|t| t.unit == UnitId(4) && t.level == 1));
+        assert_eq!(l.garrison[0].last_paid, g.world.start.total_minutes() as u64, "the garrison draws no wage");
+        assert_eq!((l.gold_income, l.name.as_str()), (7, "Old village"), "the income and the name stay");
+        // The castle of an army becomes ruins: the owner goes, the faction neutral.
+        let mut b = building(BuildingType::Castle, 8, 6, (1, 1));
+        b.owner_army = 1;
+        b.relations = [2, 1, 0, -1];
+        let mut s = world(vec![op(30, 1, 0, 112)]);
+        s.buildings = vec![b];
+        let g = fire_with(Build::CommunityBeta121, &s, &[], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.kind, LocationKind::Ruins);
+        assert_eq!(l.owner, Owner::Neutral);
+        // A castle whose garrison is dead keeps its empty record: no new one (0x48b2fec).
+        let mut b = building(BuildingType::Castle, 8, 6, (1, 1));
+        b.garrison[0] = troop(4, 0, 2);
+        let mut s = world(vec![op(30, 1, 0, 104)]);
+        s.buildings = vec![b];
+        let beaten = fire_with(Build::CommunityBeta121, &s, &[], |g| g.world.locations[0].garrison.clear());
+        assert_eq!(beaten.world.locations[0].kind, LocationKind::Fort);
+        assert!(beaten.world.locations[0].garrison.is_empty(), "no new garrison");
+        assert_eq!((l.faction, l.attitude, l.relations), (3, 0, [0, 0, 0, 0]), "as the function 28's gold −1");
+    }
+
+    /// The beta's map function 30: the kind, picture, size and ownership survive a save, and
+    /// with them the map — the changed building's costs, the footprint index and its tile
+    /// after the load.
+    #[test]
+    fn beta_function_30_survives_a_save() {
+        let mut b = building(BuildingType::Village, 8, 6, (1, 1));
+        b.garrison[0] = troop(4, 0, 2);
+        let mut s = world(vec![op(30, 1, 1, 103)]);
+        s.buildings = vec![b];
+        let sizes = [((3, 0), (2, 3))];
+        let g = fire_with(Build::CommunityBeta121, &s, &sizes, |_| {});
+        // Village → Castle (m 103), picture (3, 0), size 2×3: the anchor (8, 6) stays.
+        let l = &g.world.locations[0];
+        assert_eq!((l.kind, l.picture, l.size), (LocationKind::Castle, (3, 0), (2, 3)));
+        assert_eq!(l.anchor, (8, 6));
+        assert_eq!(l.tile, (8, 5), "the footprint's centre");
+        assert!(g.world.buildings_rev > 0, "the drawn map is made again");
+        assert_eq!(l.garrison.len(), 2, "the garrison from the slots");
+        // The taken cells are the building's, road and all.
+        let taken = [(7, 4), (8, 4), (7, 5), (8, 5), (7, 6)];
+        for t in taken {
+            assert_eq!(g.world.location_covering(t), Some(0), "{t:?} is not the building's");
+            assert_eq!(g.world.map.cost(t), Some(crate::rules::map::ROAD), "{t:?} is not road");
+        }
+        // The save, the load and the map's statics back: the changed building keeps all of it.
+        let json = serde_json::to_string(&g).unwrap();
+        let mut h: Game = serde_json::from_str(&json).unwrap();
+        h.content = g.content.clone();
+        h.world.restore_statics(crate::rules::world::World::from_scenario(&s, &g.content)).unwrap();
+        let l = &h.world.locations[0];
+        assert_eq!((l.kind, l.picture, l.size), (LocationKind::Castle, (3, 0), (2, 3)));
+        assert_eq!(l.anchor, (8, 6));
+        assert_eq!(l.tile, (8, 5));
+        assert_eq!(l.owner, Owner::Neutral);
+        assert_eq!(l.garrison.len(), 2);
+        for t in taken {
+            assert_eq!(h.world.location_covering(t), Some(0), "{t:?} is not the building's after the load");
+            assert_eq!(h.world.map.cost(t), Some(crate::rules::map::ROAD), "{t:?} is not road after the load");
+        }
     }
 }
 
