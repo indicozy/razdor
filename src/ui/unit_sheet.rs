@@ -434,7 +434,7 @@ fn stat_lines(content: &Content, s: &Sheet) -> Vec<Line> {
             let strike = label("StrikeHit", n_("Magic strike (- hits)"));
             let strike = format!("{} ({kind})", strike.split('(').next().unwrap_or(&strike).trim_end());
             lines.push((strike, format!("-{p}"), pc));
-            buff_lines(&mut lines, curse_effect(o, school, p), false);
+            buff_lines(&mut lines, curse_effect(o, school, p, content.unit(s.kind).magic_moves), false);
         }
         if matches!(dir, MagicDirection::ToAlly | MagicDirection::ToAll) {
             let heal = match school {
@@ -445,7 +445,7 @@ fn stat_lines(content: &Content, s: &Sheet) -> Vec<Line> {
             if heal > 0 {
                 lines.push((label("CureHit", n_("Heals (+ hits)")), format!("+{heal}"), pc));
             }
-            buff_lines(&mut lines, bless_effect(o, school, p), true);
+            buff_lines(&mut lines, bless_effect(o, school, p, content.unit(s.kind).magic_moves), true);
         }
     }
     // The three protections as one `SProtectAllMagic` line when they are equal and above 0

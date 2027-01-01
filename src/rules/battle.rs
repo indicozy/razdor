@@ -361,6 +361,13 @@ pub struct Fighter {
     pub regen: i32,
     /// Community `Bleed`: % of AB + AS + MP lost at each action start (0 = not bleeding).
     pub bleed: i32,
+    /// Community `LifeDebt` (beta: 0x4791461): the damage of a hit goes to the debt instead of
+    /// the HP, and the regeneration drops by the rise of the owed percent.
+    debt: i32,
+    /// The owed percent of the debt: min(999, (100 × debt + max/2) / max). At the unit's own
+    /// regeneration (beta: 0x4791504) it returns to the regeneration, the debt comes due and
+    /// both go back to 0.
+    owed: i32,
     /// May still move into or out of the reserve this turn.
     reserve_move: bool,
     /// Community `Suicide`: struck its blow and waits for its removal. Its HP is 0 (unless its
@@ -421,6 +428,8 @@ impl Fighter {
             actions: 0,
             cur_initiative: 0,
             bleed: 0,
+            debt: 0,
+            owed: 0,
             reserve_move: true,
             suicided: false,
             // A byte: the side test is "not 0" and the mana adds the bytes (48b6ba, 48bfb4).
@@ -786,26 +795,41 @@ const PIERCE_MELEE: [Bonus; 4] = [Bonus::ArmorIgnore, Bonus::VampirsGist, Bonus:
 const PIERCE_SHOT: [Bonus; 3] = [Bonus::ArmorIgnore, Bonus::Artillery, Bonus::PoisonArmorIgnore];
 
 /// A blessing of power `p` in `school` on a unit that has an attack (before the target's
-/// nature and attack are taken into account).
-pub fn bless_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32) -> Buff {
+/// nature and attack are taken into account). `magic_moves` is the caster type's `MagicMoves`
+/// key, the cap on the Elemental actions (a key of 0 counts as 3).
+pub fn bless_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32, magic_moves: i32) -> Buff {
     let (bm, bn, w) = (o.bless_main_spell.max(1), o.bless_next_spell.max(1), o.wizard_main_spell.max(1));
     match school {
         MagicSchool::Life => Buff { defence: 3 * p / (2 * bm) + 1, attack: 3 * p / (2 * bn), ..Buff::default() },
-        MagicSchool::Elemental => Buff { actions: actions_for(o.build, p), initiative: p / w + 1, ..Buff::default() },
+        MagicSchool::Elemental => Buff { actions: actions_for(o.build, p, magic_moves), initiative: p / w + 1, ..Buff::default() },
         MagicSchool::Death => Buff { attack: p / bm + 1, defence: p / bn, ..Buff::default() },
     }
 }
 
 /// A curse of hostile power `p` (already reduced by the target's protection) in `school`,
-/// on a unit that has an attack.
-pub fn curse_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32) -> Buff {
+/// on a unit that has an attack. `magic_moves` caps the Elemental actions (a key of 0 counts 3).
+pub fn curse_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32, magic_moves: i32) -> Buff {
     let (cm, cn, w) = (o.curse_main_spell.max(1), o.curse_next_spell.max(1), o.wizard_main_spell.max(1));
     // Life divides by the integer ⅔ of CurseMainSpell (4ed3a8) and a fixed 10 (4ed3b0).
     let life = (2 * cm / 3).max(1);
     match school {
         MagicSchool::Life => Buff { defence: -(p / life + 1), attack: -(p / 10), ..Buff::default() },
-        MagicSchool::Elemental => Buff { actions: -actions_for(o.build, p), initiative: -(1 + p / w), ..Buff::default() },
+        MagicSchool::Elemental => Buff { actions: -actions_for(o.build, p, magic_moves), initiative: -(1 + p / w), ..Buff::default() },
         MagicSchool::Death => Buff { attack: -(1 + p / cm), defence: -(p / cn), ..Buff::default() },
+    }
+}
+
+/// The beta 1.2.1's enchant (beta: 0x4790fe6): a curse-like effect of hostile power `p` (after
+/// the target's protection) in `school` that a physical hit carries. No actions; the curse's
+/// divisors.
+fn enchant_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32) -> Buff {
+    let (cm, cn, w) = (o.curse_main_spell.max(1), o.curse_next_spell.max(1), o.wizard_main_spell.max(1));
+    // Life divides by the integer ⅔ of CurseMainSpell (4ed3a8) and a fixed 10 (4ed3b0).
+    let life = (2 * cm / 3).max(1);
+    match school {
+        MagicSchool::Life => Buff { defence: -(p / life + 1), attack: -(p / 10), ..Buff::default() },
+        MagicSchool::Death => Buff { attack: -(1 + p / cm), defence: -(p / cn), ..Buff::default() },
+        MagicSchool::Elemental => Buff { initiative: -(1 + p / w), ..Buff::default() },
     }
 }
 
@@ -819,9 +843,27 @@ fn actions_of_power(p: i32) -> i32 {
     }
 }
 
+/// The beta 1.2.1's steps (0x48b716b): Community 1.2's 3 carried on to 4, 5 and 6.
+fn beta_actions_of_power(p: i32) -> i32 {
+    match p {
+        ..=19 => 0,
+        20..=44 => 1,
+        45..=99 => 2,
+        100..=224 => 3,
+        225..=499 => 4,
+        500..=999 => 5,
+        _ => 6,
+    }
+}
+
 /// [`actions_of_power`] for `build`. The older build's steps (483680): 20–44 → 1, 45–99 → 2,
-/// 100–255 → 3, anything else → 0.
-fn actions_for(build: Build, p: i32) -> i32 {
+/// 100–255 → 3, anything else → 0. The beta 1.2.1 runs its own steps (0x48b716b), never above
+/// the caster type's `MagicMoves` (a key of 0 counts as 3).
+fn actions_for(build: Build, p: i32, magic_moves: i32) -> i32 {
+    if build.has_beta_features() {
+        let cap = if magic_moves == 0 { 3 } else { magic_moves };
+        return beta_actions_of_power(p).min(cap);
+    }
     if build.has_12_features() {
         return actions_of_power(p);
     }
@@ -844,6 +886,17 @@ fn round_even(n: i64, d: i64) -> i64 {
         std::cmp::Ordering::Less => q,
         std::cmp::Ordering::Greater => q + 1,
         std::cmp::Ordering::Equal => q + (q & 1),
+    }
+}
+
+/// `n / d` rounded half away from zero, as the Community `LifeDebt` settlement rounds
+/// (beta: 0x4791504), not Delphi's `Round`.
+fn round_away(n: i64, d: i64) -> i64 {
+    let (q, r) = (n / d, n % d);
+    if 2 * r.unsigned_abs() >= d.unsigned_abs() {
+        q + n.signum()
+    } else {
+        q
     }
 }
 
@@ -1050,7 +1103,18 @@ impl Battle {
             })
             .collect();
         let plain = self.plain_roles[team.index()];
-        let roles: Vec<AiRole> = built.iter().map(|s| ai_power_role(s, plain).1).collect();
+        let mut roles: Vec<AiRole> = built.iter().map(|s| ai_power_role(s, plain).1).collect();
+        // beta ForceRow (beta: 0x479188a, 0x479189b, 0x47918b3): 1 makes the role a Warrior,
+        // 2 turns a Warrior role into a Shooter.
+        if self.content.options.build.has_beta_features() {
+            for (k, &i) in ids.iter().enumerate() {
+                match self.content.unit(self.fighters[i].unit).force_row {
+                    1 => roles[k] = AiRole::Warrior,
+                    2 if roles[k] == AiRole::Warrior => roles[k] = AiRole::Shooter,
+                    _ => {}
+                }
+            }
+        }
         let strength: Vec<i64> = ids.iter().map(|&i| experience::tactical(&self.content, self.fighters[i].unit, &self.fighters[i].base, building) as i64).collect();
         let mut cell: Vec<Option<Slot>> = vec![None; ids.len()];
         let order = formation.col_order();
@@ -1102,6 +1166,19 @@ impl Battle {
             let rows = if roles[k] == AiRole::Warrior { [Row::Front, Row::Reserve, Row::Back] } else { [Row::Back, Row::Reserve, Row::Front] };
             if !rows.iter().any(|&row| place(&mut cell, k, row, &open)) {
                 break;
+            }
+        }
+        // beta ForceRow 3 (beta: 0x479193b): after everything is placed, a unit with it moves
+        // to the first free cell of the reserve row, left to right; no free cell, it stays.
+        if self.content.options.build.has_beta_features() {
+            for (k, &i) in ids.iter().enumerate() {
+                if self.content.unit(self.fighters[i].unit).force_row != 3 || cell[k].is_some_and(|s| s.row == Row::Reserve) {
+                    continue;
+                }
+                let free = (0..formation.cols).map(|c| Slot::new(Row::Reserve, c)).find(|&s| open(s) && !cell.contains(&Some(s)));
+                if let Some(s) = free {
+                    cell[k] = Some(s);
+                }
             }
         }
         for (k, &i) in ids.iter().enumerate() {
@@ -1596,7 +1673,19 @@ impl Battle {
     fn regenerate(&mut self, i: usize) {
         let f = &mut self.fighters[i];
         let max = f.base.max_hp();
-        let delta = round_even(max as i64 * f.regen as i64, 100) as i32;
+        let delta;
+        // A Community `LifeDebt` unit settles its debt at its own regeneration (beta:
+        // 0x4791504): the owed percent goes back to the regeneration, the debt comes due
+        // and clears. The settlement rounds half away from zero; without a debt the usual
+        // routine runs, half to even.
+        if self.content.options.build.has_beta_features() && f.debt > 0 {
+            f.regen += f.owed;
+            delta = round_away(max as i64 * f.regen as i64, 100) as i32 - f.debt;
+            f.debt = 0;
+            f.owed = 0;
+        } else {
+            delta = round_even(max as i64 * f.regen as i64, 100) as i32;
+        }
         let spared = self.god && f.team == Team::Player && delta < 0;
         if delta == 0 || (delta > 0 && f.hp >= max) || spared {
             return;
@@ -2076,6 +2165,12 @@ impl Battle {
                 if t.slot.row != Row::Reserve || blessed_again {
                     return None;
                 }
+                // beta TentNoBuff (0x48b720e): a reserve unit whose type has the key offers a
+                // heal of a wounded living unit of its side and nothing else from there — no
+                // blessing, no curse, no other spell.
+                if self.content.options.build.has_beta_features() && self.content.unit(f.unit).tent_no_buff {
+                    return if heals { Some(Heal) } else { None };
+                }
             } else {
                 // NoHeal's mark is tested only here: a reserve caster still tends a marked
                 // reserve unit (c2967a).
@@ -2359,6 +2454,11 @@ impl Battle {
             return p;
         }
         let Some(school) = self.school(a) else { return p };
+        self.power_after_protection(t, p, school)
+    }
+
+    /// Power `p` against `t`'s `school` protection.
+    fn power_after_protection(&self, t: usize, p: i32, school: MagicSchool) -> i32 {
         let prot = self.fighters[t].stats.protection(school).clamp(0, 100);
         // `Round(P × (1 − prot/100))` on the FPU: Delphi's Round, half to even (485b84). The
         // FPU precision is unknown (engine.md), so the product is taken as exact.
@@ -2459,14 +2559,20 @@ impl Battle {
         let target = &self.fighters[t];
         match self.school(a) {
             Some(MagicSchool::Life) if matches!(target.stats.nature, Nature::Undead | Nature::Elemental) => Buff::default(),
-            Some(school) => bless_effect(self.opt(), school, p),
+            Some(school) => bless_effect(self.opt(), school, p, self.magic_moves_of(a)),
             None => Buff::default(),
         }
     }
 
     /// Curse of hostile power `p` by school.
     fn curse_of(&self, a: usize, p: i32) -> Buff {
-        self.school(a).map_or(Buff::default(), |school| curse_effect(self.opt(), school, p))
+        self.school(a).map_or(Buff::default(), |school| curse_effect(self.opt(), school, p, self.magic_moves_of(a)))
+    }
+
+    /// The caster `a`'s type `MagicMoves` key: the cap on the actions Elemental magic gives or
+    /// takes (beta: 0x48b716b). The other builds read it as 0, which the cap ignores.
+    fn magic_moves_of(&self, a: usize) -> i32 {
+        self.content.unit(self.fighters[a].unit).magic_moves
     }
 
     /// The blessing `a` would give `t` now, as the hover shows it: no attack gain for a
@@ -2755,6 +2861,25 @@ impl Battle {
         true
     }
 
+    /// The Community `Redirect` (beta: 0x479124e): the unit that loses the HP of a hit on `i`,
+    /// the first living one with the key in `i`'s row, by column. `None` when `i` keeps its
+    /// loss: it has the key, sits in the reserve, or its row has no such unit.
+    fn redirected(&self, i: usize) -> Option<usize> {
+        if !self.content.options.build.has_beta_features() {
+            return None;
+        }
+        let f = &self.fighters[i];
+        if f.has(Bonus::Redirect) || f.slot.row == Row::Reserve {
+            return None;
+        }
+        self.fighters
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.team == f.team && g.standing() && g.slot.row == f.slot.row && g.has(Bonus::Redirect))
+            .min_by_key(|(_, g)| g.slot.col)
+            .map(|(n, _)| n)
+    }
+
     /// The melee case (cell codes 4 and 5, 48b2f6): the target's preventive strike, the blow
     /// and vanilla Poison, Berserk of the target, CtrPoison, Suicide and PoisonS, the Splash
     /// recording, Stun, the on-hit block, vampirism, Hunger, the counter blow and the kill
@@ -2765,8 +2890,8 @@ impl Battle {
             return out;
         }
         let raw = self.physical_damage(id, target, kind);
-        out.amount = raw.min(self.fighters[target].hp);
-        self.wound(target, out.amount);
+        out.amount = self.wound(target, raw);
+        self.apply_enchant(id, target, false);
         // The beta's Immunity blocks every poison that would take hold (beta: 0x4790590).
         if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = POISON_REGEN;
@@ -2853,8 +2978,8 @@ impl Battle {
             return out;
         }
         let raw = self.physical_damage(id, target, ActionKind::Shot);
-        out.amount = raw.min(self.fighters[target].hp);
-        self.wound(target, out.amount);
+        out.amount = self.wound(target, raw);
+        self.apply_enchant(id, target, true);
         // The beta's Immunity blocks every poison that would take hold (beta: 0x4790590).
         if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = POISON_REGEN;
@@ -2894,8 +3019,7 @@ impl Battle {
             out.kind = ActionKind::Strike;
             let raw = self.strike_damage(id, target, p);
             d = raw;
-            out.amount = raw.min(self.fighters[target].hp);
-            self.wound(target, out.amount);
+            out.amount = self.wound(target, raw);
             if self.log_on {
                 self.log.push(crate::trf!("{name} hits {tname} with magic for {dealt}", name, tname, dealt = out.amount));
             }
@@ -2910,6 +3034,26 @@ impl Battle {
             out.buff = self.curse_of(id, p);
             self.apply_buff(id, target, out.buff);
             self.fighters[target].cursed = true;
+            // The beta's EternalGift floor: a cursed unit's base attack and defence and
+            // initiative never fall below 0 (beta: 0x4791e9b).
+            if self.opt().build.has_beta_features() && self.fighters[id].has(Bonus::EternalGift) {
+                let t = &mut self.fighters[target];
+                for s in [Stat::AttackBlow, Stat::AttackShot, Stat::DefenceBlow, Stat::DefenceShot, Stat::Initiative] {
+                    t.base[s] = t.base[s].max(0);
+                }
+            }
+            // The beta's EternalManeuvers with EternalGift: an Elemental curse takes away the
+            // actions the blessing added to the target's base Manevres, never below 1
+            // (beta: 0x4791826, 0x4791845).
+            if self.opt().build.has_beta_features()
+                && self.fighters[id].has(Bonus::EternalGift)
+                && self.content.unit(self.fighters[id].unit).eternal_maneuvers
+                && school == Some(MagicSchool::Elemental)
+            {
+                let gain = actions_for(self.opt().build, p, self.magic_moves_of(id));
+                let t = &mut self.fighters[target];
+                t.base[Stat::Manevres] = (t.base[Stat::Manevres] - gain).max(1);
+            }
             if self.log_on {
                 self.log.push(crate::trf!("{name} curses {tname}: {what}", name, tname, what = out.buff.describe()));
             }
@@ -2918,9 +3062,7 @@ impl Battle {
                 // The target's loss is capped at its HP, but the caster gains the whole
                 // amount (48afce, 48b100).
                 let drain = p / self.opt().curse_main_spell.max(1) / 2 + 1;
-                let loss = drain.min(self.fighters[target].hp);
-                self.wound(target, loss);
-                out.amount += loss;
+                out.amount += self.wound(target, drain);
                 let f = &mut self.fighters[id];
                 f.hp = (f.hp + drain).min(f.max_hp());
             }
@@ -2982,6 +3124,12 @@ impl Battle {
             // the case again on it, 48a93c blesses it again) or a Splash heal scaled down to 0
             // gets here; it does nothing. Off, it blesses again: the original's bug, kept.
             out.kind = ActionKind::Bless;
+        } else if self.content.options.build.has_beta_features()
+            && self.fighters[id].slot.row == Row::Reserve
+            && self.content.unit(self.fighters[id].unit).tent_no_buff
+        {
+            // beta TentNoBuff (0x48b720e): a reserve unit whose type has the key blesses nothing
+            // from the reserve; this heal lands nowhere.
         } else {
             out.kind = ActionKind::Bless;
             out.buff = self.bless_of(id, target, p);
@@ -2995,6 +3143,16 @@ impl Battle {
             let applied = if again { Buff { actions: 0, ..out.buff } } else { out.buff };
             self.apply_buff(id, target, applied);
             self.fighters[target].blessed = true;
+            // The beta's EternalManeuvers with EternalGift: an Elemental blessing adds its
+            // actions to the target's base Manevres for good (beta: 0x4791826, 0x4791845).
+            if self.opt().build.has_beta_features()
+                && self.fighters[id].has(Bonus::EternalGift)
+                && self.content.unit(self.fighters[id].unit).eternal_maneuvers
+                && self.school(id) == Some(MagicSchool::Elemental)
+            {
+                let gain = actions_for(self.opt().build, p, self.magic_moves_of(id));
+                self.fighters[target].base[Stat::Manevres] += gain;
+            }
             if self.log_on {
                 self.log.push(crate::trf!("{name} blesses {tname}: {what}", name, tname, what = out.buff.describe()));
             }
@@ -3144,6 +3302,46 @@ impl Battle {
         self.refresh(target);
     }
 
+    /// The beta 1.2.1's enchant (beta: 0x4790fe6): after a physical hit by a `LifeEnchant`,
+    /// `DeathEnchant` or `ElementalEnchant` unit, the curse-like effect on the target: power half
+    /// of its base attack, through the target's protection of the enchant's school, onto this
+    /// turn's modifiers — never the eternal form.
+    fn apply_enchant(&mut self, id: usize, target: usize, shot: bool) {
+        if !self.opt().build.has_beta_features() {
+            return;
+        }
+        let school = if self.fighters[id].has(Bonus::LifeEnchant) {
+            MagicSchool::Life
+        } else if self.fighters[id].has(Bonus::DeathEnchant) {
+            MagicSchool::Death
+        } else if self.fighters[id].has(Bonus::ElementalEnchant) {
+            MagicSchool::Elemental
+        } else {
+            return;
+        };
+        let power = self.fighters[id].base[if shot { Stat::AttackShot } else { Stat::AttackBlow }] / 2;
+        if power <= 0 {
+            return;
+        }
+        // The exe puts the power and the school into the striker's record, runs the usual
+        // hostile spell formula (485b3c: neighbours, Splash, protection) and restores them.
+        let f = &mut self.fighters[id];
+        let kept = (f.power, f.stats.magic);
+        (f.power, f.stats.magic) = (power, Some(school));
+        let p = self.hostile_power_of(id, target, self.cast_power(id));
+        let f = &mut self.fighters[id];
+        (f.power, f.stats.magic) = kept;
+        if p <= 0 {
+            return;
+        }
+        let b = enchant_effect(self.opt(), school, p);
+        let t = &mut self.fighters[target];
+        t.mods.attack += b.attack;
+        t.mods.defence += b.defence;
+        t.mods.initiative += b.initiative;
+        self.refresh(target);
+    }
+
     /// What `i` really loses of `amount`: nothing for the player's units under the cheat
     /// console's `god`.
     fn spare(&self, i: usize, amount: i32) -> i32 {
@@ -3164,14 +3362,34 @@ impl Battle {
         }
     }
 
-    /// `i` loses `amount` hit points (already capped at its HP) through the damage routine
-    /// (48a354): they count in its side's damage taken.
-    fn wound(&mut self, i: usize, amount: i32) {
-        let amount = self.spare(i, amount);
+    /// A hit of `amount` on `aimed` through the damage routine (48a354): the loss is capped at
+    /// the HP of the unit that takes it and counts in its side's damage taken. Returns the
+    /// capped loss. The beta's `Redirect` sits inside this routine: the damage was worked out
+    /// against the aimed unit and every other effect of the hit stays on it, only the HP loss
+    /// moves; if the unit that took it dies, the aimed one falls to 0 HP too (beta: 0x47912f5).
+    fn wound(&mut self, aimed: usize, amount: i32) -> i32 {
+        let i = self.redirected(aimed).unwrap_or(aimed);
+        let capped = amount.min(self.fighters[i].hp);
+        let amount = self.spare(i, capped);
         let f = &mut self.fighters[i];
-        f.hp -= amount;
+        // A Community `LifeDebt` unit sends the hit to the debt instead of the HP (beta:
+        // 0x4791461): the owed percent rises with the debt, the regeneration drops by the
+        // rise. The damage counters stay as for a normal hit.
+        if amount > 0 && self.content.options.build.has_beta_features() && f.has(Bonus::LifeDebt) {
+            let max = f.base.max_hp().max(1);
+            let before = f.owed;
+            f.debt += amount;
+            f.owed = ((100 * f.debt as i64 + (max / 2) as i64) / max as i64).min(999) as i32;
+            f.regen -= f.owed - before;
+        } else {
+            f.hp -= amount;
+        }
         f.lost += amount;
         self.turn_lost[f.team.index()] += amount as i64;
+        if i != aimed && self.fighters[i].hp <= 0 {
+            self.fighters[aimed].hp = 0;
+        }
+        capped
     }
 
     /// HP `team` lost through the damage routine so far (side +0xC).
@@ -3194,12 +3412,25 @@ impl Battle {
     }
 
     /// Whether the death of `dead` takes `killer` with it (48a3f0): a `DeathCurse` unit always,
-    /// a `Ghost` when its killer's Death protection is below 30 × the ghost's actions. The
-    /// killer must be able to die (`spare`: the player's side in god mode cannot).
+    /// a `Ghost` when its killer's Death protection is below [`Battle::ghost_curse_threshold`].
+    /// The killer must be able to die (`spare`: the player's side in god mode cannot).
     fn curse_takes(&self, dead: usize, killer: usize) -> bool {
         let d = &self.fighters[dead];
-        let curse = d.has(Bonus::DeathCurse) || (d.has(Bonus::Ghost) && self.fighters[killer].stats[Stat::ProtectDeath] < 30 * d.base[Stat::Manevres]);
+        let curse = d.has(Bonus::DeathCurse) || (d.has(Bonus::Ghost) && self.fighters[killer].stats[Stat::ProtectDeath] < self.ghost_curse_threshold(dead));
         curse && self.spare(killer, 1) > 0
+    }
+
+    /// The Death protection a `Ghost`'s killer must reach to live (48b71e9): 30 × the ghost's
+    /// actions. On beta the ghost type's `GhostLimit` key caps the product when it is above 0.
+    pub(crate) fn ghost_curse_threshold(&self, ghost: usize) -> i32 {
+        let product = 30 * self.fighters[ghost].base[Stat::Manevres];
+        if self.content.options.build.has_beta_features() {
+            let limit = self.content.unit(self.fighters[ghost].unit).ghost_limit;
+            if limit > 0 {
+                return product.min(limit);
+            }
+        }
+        product
     }
 
     /// The killer of a curse dies first: its remaining HP counts in its side's damage taken, and
@@ -3364,6 +3595,15 @@ impl Battle {
         let opts = self.all_options(id);
         // A reserve unit goes straight to the moves (4864e0), a Ghost's cast included.
         if self.fighters[id].slot.row == Row::Reserve {
+            // The beta's ForceRow 3: it stays there and does nothing while a living unit of its
+            // side stands in the front or back row (beta: 0x479193b).
+            let team = self.fighters[id].team;
+            if self.content.options.build.has_beta_features()
+                && self.content.unit(self.fighters[id].unit).force_row == 3
+                && (self.row_occupied(team, Row::Front) || self.row_occupied(team, Row::Back))
+            {
+                return Some(Plan::Pass);
+            }
             return Some(self.ai_move(id, &opts));
         }
         // The hero's units hold the line: no stepping back out of the front row.
@@ -3663,7 +3903,7 @@ impl Battle {
         let f = &self.fighters[id];
         let team = f.team;
         let mp = f.power as i64;
-        let tier = actions_for(self.content.options.build, f.power) as i64;
+        let tier = actions_for(self.content.options.build, f.power, self.magic_moves_of(id)) as i64;
         let by_cell = |v: &[usize]| {
             let mut v = v.to_vec();
             v.sort_by_key(|&t| (self.fighters[t].slot.row, self.fighters[t].slot.col));
@@ -3721,7 +3961,7 @@ impl Battle {
         }
         for &t in &by_cell(hostile) {
             let tf = &self.fighters[t];
-            let s = actions_for(self.content.options.build, self.hostile_power_of(id, t, f.power)) as i64 * tf.ai_power as i64;
+            let s = actions_for(self.content.options.build, self.hostile_power_of(id, t, f.power), self.magic_moves_of(id)) as i64 * tf.ai_power as i64;
             let ten = if all_ghost && tf.cursed { 10 } else { 1 };
             if s < 1 || tf.mods.initiative < 0 || tf.actions < 1 {
                 better(&mut alt[1], self.strike_power(id, t) * ten, t);

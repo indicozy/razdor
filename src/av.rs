@@ -98,7 +98,7 @@ pub fn echo(battle: &Battle, actor: usize, hit: &crate::rules::battle::Hit) -> O
         return Some(Echo::Counter);
     }
     let (a, t) = (&battle.fighters[actor], &battle.fighters[hit.target]);
-    let ghost = t.base.has(&Bonus::Ghost) && a.stats[Stat::ProtectDeath] < 30 * t.base[Stat::Manevres];
+    let ghost = t.base.has(&Bonus::Ghost) && a.stats[Stat::ProtectDeath] < battle.ghost_curse_threshold(hit.target);
     (hit.killed && !a.alive() && (t.base.has(&Bonus::DeathCurse) || ghost)).then_some(Echo::Curse)
 }
 

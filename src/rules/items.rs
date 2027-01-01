@@ -117,7 +117,25 @@ pub fn rebuild_stats(content: &Content, unit: &Unit, spells: &[&SpellDef]) -> St
     let school = lvl.magic.is_some();
     let touches = |st: Stat| st != Stat::MagicPower || school;
     let worn: Vec<&ArtefactDef> = unit.items.iter().flatten().filter_map(|&i| content.try_item(i)).collect();
-    let potions = PotionBlock::of(content, &unit.potions);
+    if content.experimental.simultaneous_bonuses {
+        s.bonuses = lvl.bonuses.clone();
+        for bonus in worn.iter().filter_map(|d| d.bonus.as_ref()) {
+            if !s.bonuses.contains(bonus) { s.bonuses.push(bonus.clone()); }
+        }
+        // Variants of the same effect use the strongest, without multiplying copies.
+        if s.has(&Bonus::PoisonS) { s.bonuses.retain(|b| *b != Bonus::Poison); }
+        if s.has(&Bonus::GodStrike) { s.bonuses.retain(|b| *b != Bonus::GodAnger); }
+        if s.has(&Bonus::OldVampirsGist) { s.bonuses.retain(|b| *b != Bonus::VampirsGist); }
+    } else {
+        let bonus = worn.iter().filter_map(|d| d.bonus.clone()).next_back().or_else(|| lvl.bonuses.first().cloned());
+        s.bonuses = bonus.into_iter().collect();
+    }
+    let mut potions = PotionBlock::of(content, &unit.potions);
+    // The beta's Herbalist: the whole potion block counts double (beta: 0x479162b).
+    if content.options.build.has_beta_features() && s.has(&Bonus::Herbalist) {
+        for v in potions.add.values_mut() { *v = v.wrapping_mul(2); }
+        for v in potions.percent.values_mut() { *v = v.wrapping_mul(2); }
+    }
     for d in &worn {
         for (&st, &v) in &d.fixed {
             if v > 0 && touches(st) {
@@ -179,18 +197,9 @@ pub fn rebuild_stats(content: &Content, unit: &Unit, spells: &[&SpellDef]) -> St
     if (1..=3).contains(&unit.def.0) && unit.hp == 1 {
         s[Stat::Initiative] = 1;
     }
-    if content.experimental.simultaneous_bonuses {
-        s.bonuses = lvl.bonuses.clone();
-        for bonus in worn.iter().filter_map(|d| d.bonus.as_ref()) {
-            if !s.bonuses.contains(bonus) { s.bonuses.push(bonus.clone()); }
-        }
-        // Variants of the same effect use the strongest, without multiplying copies.
-        if s.has(&Bonus::PoisonS) { s.bonuses.retain(|b| *b != Bonus::Poison); }
-        if s.has(&Bonus::GodStrike) { s.bonuses.retain(|b| *b != Bonus::GodAnger); }
-        if s.has(&Bonus::OldVampirsGist) { s.bonuses.retain(|b| *b != Bonus::VampirsGist); }
-    } else {
-        let bonus = worn.iter().filter_map(|d| d.bonus.clone()).next_back().or_else(|| lvl.bonuses.first().cloned());
-        s.bonuses = bonus.into_iter().collect();
+    // The beta's `Redirect`: 70% of the maximum HP, after everything else (beta: 0x4791392).
+    if content.options.build.has_beta_features() && s.has(&Bonus::Redirect) {
+        s[Stat::Hits] = s[Stat::Hits].wrapping_mul(70) / 100;
     }
     s
 }
@@ -317,8 +326,15 @@ pub fn drink(content: &Content, unit: &mut Unit, item: ItemId, now: u64) -> Resu
     let max = unit.max_hp(content);
     let before = unit.hp;
     let f = heal_amount(def);
+    // The beta's Herbalist doubles the healing of a potion that does not raise the dead;
+    // the reviving test below keeps the potion's own f (beta: 0x47915a6).
+    let heal = if content.options.build.has_beta_features() && (-999..=999).contains(&f) && unit.stats(content).has(&Bonus::Herbalist) {
+        f.wrapping_mul(2)
+    } else {
+        f
+    };
     if unit.hp != 0 {
-        unit.hp = unit.hp.wrapping_add(f);
+        unit.hp = unit.hp.wrapping_add(heal);
         if unit.hp < 1 {
             unit.hp = 0;
             unit.died_at = Some(now);
@@ -1363,5 +1379,115 @@ mod tests {
         assert_eq!(describe(&c, ItemId(4)), "armour, defence = 26, defence +2");
         assert_eq!(describe(&c, ItemId(6)), "potion, heals 30");
         assert_eq!(describe(&c, ItemId(5)), "ring, attack +50%, defence +10%, Piercing blow");
+    }
+
+    /// The beta's Herbalist (beta: 0x479162b): the rebuild counts the whole potion block
+    /// double, on a unit of the type's bonus.
+    #[test]
+    fn beta_herbalist_doubles_the_potion_block_in_the_rebuild() {
+        let mut potion = item(1, ArtefactType::Potion);
+        potion.add = StatMods::from([(Stat::AttackBlow, 5)]);
+        potion.percent = StatMods::from([(Stat::Hits, 10)]);
+        let herbalist = UnitDef { hits: 100, bonus: Some(Bonus::Herbalist), ..warrior(5, 20, 0) };
+        let mut c = content(vec![herbalist], vec![potion]);
+        let mut u = wearing(&c, 5, &[]);
+        u.potions = vec![ItemId(1)];
+        let s = u.stats(&c);
+        assert_eq!((s[Stat::AttackBlow], s[Stat::Hits]), (25, 110), "1.2: 20 + 5, then +10%");
+        c.options.build = crate::dt::data::Build::CommunityBeta121;
+        let s = u.stats(&c);
+        assert_eq!((s[Stat::AttackBlow], s[Stat::Hits]), (30, 120), "beta: 20 + 10, then +20%");
+    }
+
+    /// The bonus the rebuild works out — a worn item's here — doubles the block the same way.
+    #[test]
+    fn beta_herbalist_from_a_worn_item_counts_the_same() {
+        let mut ring = item(1, ArtefactType::Ring);
+        ring.bonus = Some(Bonus::Herbalist);
+        let mut potion = item(2, ArtefactType::Potion);
+        potion.add = StatMods::from([(Stat::AttackBlow, 5)]);
+        let mut c = content(vec![warrior(5, 20, 0)], vec![ring, potion]);
+        let mut u = wearing(&c, 5, &[1]);
+        u.potions = vec![ItemId(2)];
+        assert_eq!(u.stats(&c)[Stat::AttackBlow], 25, "1.2: 20 + 5");
+        c.options.build = crate::dt::data::Build::CommunityBeta121;
+        assert_eq!(u.stats(&c)[Stat::AttackBlow], 30, "beta: 20 + 2 × 5");
+    }
+
+    /// Drinking under the beta's Herbalist (beta: 0x47915a6): the healing of a potion of
+    /// −999..999 counts double, the elixir of 1000 revives as today.
+    #[test]
+    fn beta_herbalist_doubles_healing_and_poison_but_not_the_revival() {
+        let mut heal = item(1, ArtefactType::Potion);
+        heal.fixed = StatMods::from([(Stat::Hits, 30)]);
+        let mut poison = item(2, ArtefactType::Potion);
+        poison.fixed = StatMods::from([(Stat::Hits, -10)]);
+        let mut elixir = item(3, ArtefactType::Potion);
+        elixir.fixed = StatMods::from([(Stat::Hits, 1000)]);
+        let herbalist = UnitDef { hits: 100, bonus: Some(Bonus::Herbalist), ..warrior(5, 20, 0) };
+        let mut c = content(vec![herbalist], vec![heal, poison, elixir]);
+        let mut u = wearing(&c, 5, &[]);
+        u.hp = 50;
+        assert_eq!(drink(&c, &mut u, ItemId(1), 0), Ok(30), "1.2: 30 heals");
+        assert_eq!(u.hp, 80);
+        assert_eq!(drink(&c, &mut u, ItemId(2), 0), Ok(-10), "1.2: the poison takes 10");
+        assert_eq!(u.hp, 70);
+        let mut dead = wearing(&c, 5, &[]);
+        dead.hp = 0;
+        dead.died_at = Some(5);
+        assert_eq!(drink(&c, &mut dead, ItemId(3), 9), Ok(10), "1.2: 100 × 1000 / 10000");
+        c.options.build = crate::dt::data::Build::CommunityBeta121;
+        let mut u = wearing(&c, 5, &[]);
+        u.hp = 30;
+        assert_eq!(drink(&c, &mut u, ItemId(1), 0), Ok(60), "beta: 2 × 30");
+        assert_eq!(u.hp, 90);
+        u.hp = 80;
+        assert_eq!(drink(&c, &mut u, ItemId(1), 0), Ok(20), "capped at the maximum");
+        assert_eq!(u.hp, 100);
+        assert_eq!(drink(&c, &mut u, ItemId(2), 0), Ok(-20), "beta: the poison takes 2 × 10");
+        assert_eq!(u.hp, 80);
+        let mut dead = wearing(&c, 5, &[]);
+        dead.hp = 0;
+        dead.died_at = Some(5);
+        assert_eq!(drink(&c, &mut dead, ItemId(3), 9), Ok(10), "the elixir revives as today");
+        assert_eq!(dead.hp, 10);
+        assert!(dead.died_at.is_none());
+    }
+
+    /// A potion of f = 600 doubles for a living unit but never counts as a reviving one: the
+    /// test that raises the dead keeps the potion's own f (beta: 0x47915a6).
+    #[test]
+    fn beta_herbalist_a_600_potion_never_raises_the_dead() {
+        let mut potion = item(1, ArtefactType::Potion);
+        potion.fixed = StatMods::from([(Stat::Hits, 600)]);
+        let mut poison = item(2, ArtefactType::Potion);
+        poison.fixed = StatMods::from([(Stat::Hits, -600)]);
+        let herbalist = UnitDef { hits: 1500, bonus: Some(Bonus::Herbalist), ..warrior(5, 20, 0) };
+        let mut c = content(vec![herbalist], vec![potion, poison]);
+        let mut u = wearing(&c, 5, &[]);
+        u.hp = 100;
+        assert_eq!(drink(&c, &mut u, ItemId(1), 0), Ok(600), "1.2: +600");
+        assert_eq!(u.hp, 700);
+        let mut dead = wearing(&c, 5, &[]);
+        dead.hp = 0;
+        dead.died_at = Some(5);
+        assert_eq!(drink(&c, &mut dead, ItemId(1), 9), Err(EquipError::Dead), "1.2: 600 raises no one");
+        c.options.build = crate::dt::data::Build::CommunityBeta121;
+        let mut u = wearing(&c, 5, &[]);
+        u.hp = 100;
+        assert_eq!(drink(&c, &mut u, ItemId(1), 0), Ok(1200), "beta: 2 × 600");
+        assert_eq!(u.hp, 1300);
+        u.hp = 900;
+        assert_eq!(drink(&c, &mut u, ItemId(1), 0), Ok(600), "at most the maximum");
+        assert_eq!(u.hp, 1500);
+        let mut hurt = wearing(&c, 5, &[]);
+        hurt.hp = 1300;
+        assert_eq!(drink(&c, &mut hurt, ItemId(2), 0), Ok(-1200), "beta: the poison takes 2 × 600");
+        assert_eq!(hurt.hp, 100);
+        let mut doomed = wearing(&c, 5, &[]);
+        doomed.hp = 500;
+        assert_eq!(drink(&c, &mut doomed, ItemId(2), 0), Ok(-500), "the doubled poison brings it to 0");
+        assert_eq!((doomed.hp, doomed.died_at), (0, Some(0)), "brought to 0, it stays dead");
+        assert_eq!(drink(&c, &mut doomed, ItemId(1), 0), Err(EquipError::Dead), "600 never revives");
     }
 }

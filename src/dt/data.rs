@@ -490,7 +490,8 @@ impl Bonus {
 /// The per-build load rules of the unit and artefact data: an older build's exe does not know
 /// the bonus tokens it lacks (they read as no bonus, as an unknown token does; the beta 1.2.1's
 /// own tokens are known to the beta only), and does not read the per-type `Evasion`,
-/// `ManaDrain`, `MinMagicPower` or `AlwaysFirst` (evolution-mod.md §1, 0x48f5ce, 0x48f580).
+/// `ManaDrain`, `MinMagicPower` or the beta's own `AlwaysFirst`, `ForceRow`, `EternalManeuvers`,
+/// `TentNoBuff`, `MagicMoves` and `GhostLimit` (evolution-mod.md §1, 0x48f5ce, 0x48f580).
 /// Community 1.2 keeps the first three; the beta 1.2.1 keeps all of them.
 pub fn apply_build(units: &mut [UnitDef], artefacts: &mut [ArtefactDef], build: Build) {
     // The beta's exe knows every token and key: nothing is dropped.
@@ -506,6 +507,12 @@ pub fn apply_build(units: &mut [UnitDef], artefacts: &mut [ArtefactDef], build: 
         lacks(&mut u.bonus);
         // `AlwaysFirst` is the beta's own key: every other build reads it as no.
         u.always_first = false;
+        // The beta 1.2.1's own unit keys: every other build reads them as 0 / no.
+        u.force_row = 0;
+        u.eternal_maneuvers = false;
+        u.tent_no_buff = false;
+        u.magic_moves = 0;
+        u.ghost_limit = 0;
         if !build.has_12_features() {
             u.evasion = None;
             u.min_magic_power = None;
@@ -809,6 +816,20 @@ pub struct UnitDef {
     /// Community Update beta 1.2.1: the type acts first whatever its initiative; the ini key
     /// `AlwaysFirst`, any non-zero value is true.
     pub always_first: bool,
+    /// Community Update beta 1.2.1: the row the type is placed in; the ini key `ForceRow`, a
+    /// value above 3 counts as 0. Read by the beta's exe only.
+    pub force_row: i32,
+    /// Community Update beta 1.2.1: an EternalGift Elemental bless/curse changes the target's
+    /// base Manevres for good; the ini key `EternalManeuvers`, any non-zero value is true.
+    pub eternal_maneuvers: bool,
+    /// Community Update beta 1.2.1: the ini key `TentNoBuff`, any non-zero value is true.
+    pub tent_no_buff: bool,
+    /// Community Update beta 1.2.1: the cap on the actions Elemental magic gives or takes; the
+    /// ini key `MagicMoves`, a key of 0 counts as 3.
+    pub magic_moves: i32,
+    /// Community Update beta 1.2.1: the cap on a Ghost's killing curse; the ini key
+    /// `GhostLimit`, a key of 0 is no cap.
+    pub ghost_limit: i32,
     /// Keys not listed above.
     pub extra: BTreeMap<String, String>,
 }
@@ -858,6 +879,11 @@ impl UnitDef {
             min_magic_power: f.opt_int("MinMagicPower"),
             mana_drain: f.opt_int("ManaDrain"),
             always_first: f.int("AlwaysFirst") != 0,
+            force_row: Some(f.int("ForceRow")).filter(|r| (0..=3).contains(r)).unwrap_or(0),
+            eternal_maneuvers: f.int("EternalManeuvers") != 0,
+            tent_no_buff: f.int("TentNoBuff") != 0,
+            magic_moves: f.int("MagicMoves").clamp(0, 255),
+            ghost_limit: f.int("GhostLimit").clamp(0, 255),
             extra: BTreeMap::new(),
         };
         f.warnings_into(warnings);
@@ -1779,6 +1805,39 @@ Evasion=15\r\n";
         assert_eq!((units[0].bonus.clone(), units[0].always_first), (None, false));
         apply_build(&mut units, &mut none, Build::OlderCommunity);
         assert_eq!((units[0].bonus.clone(), units[0].always_first), (None, false));
+    }
+
+    #[test]
+    fn beta_the_five_new_unit_keys() {
+        // The beta 1.2.1's own unit keys: `ForceRow`, `EternalManeuvers`, `TentNoBuff`,
+        // `MagicMoves` and `GhostLimit`, read loosely like every other number.
+        let unit = |keys: &str| {
+            let ini = Ini::parse(&format!(
+                "[1 Unit]\r\nGlobalIndex=1\r\nName=One\r\nStartExpirience=1\r\nCost=10\r\nHits=10\r\nAttackBlow=5\r\n{keys}"
+            ));
+            parse_units(&ini).value
+        };
+        let five = |u: &UnitDef| (u.force_row, u.eternal_maneuvers, u.tent_no_buff, u.magic_moves, u.ghost_limit);
+        let u = &unit("ForceRow=2\r\nEternalManeuvers=1\r\nTentNoBuff=2\r\nMagicMoves=5\r\nGhostLimit=90\r\n")[0];
+        assert_eq!(five(u), (2, true, true, 5, 90));
+        // The two flags: any non-zero value is true, an absent key reads as no.
+        assert!(unit("EternalManeuvers=7\r\n")[0].eternal_maneuvers);
+        assert!(!unit("EternalManeuvers=0\r\n")[0].eternal_maneuvers);
+        assert!(!unit("")[0].eternal_maneuvers);
+        assert!(unit("TentNoBuff=-1\r\n")[0].tent_no_buff, "any non-zero value is true");
+        // The exe keeps each as 0..=255 (0x47274c) and a ForceRow above 3 as 0. MagicMoves'
+        // 0-is-3 and GhostLimit's 0-is-no-cap live where they are read.
+        let raw = &unit("ForceRow=9\r\nMagicMoves=-2\r\nGhostLimit=0\r\n")[0];
+        assert_eq!((raw.force_row, raw.magic_moves, raw.ghost_limit), (0, 0, 0));
+        // The beta keeps the five keys; every other build reads them as 0 / no.
+        let mut units = unit("ForceRow=2\r\nEternalManeuvers=1\r\nTentNoBuff=1\r\nMagicMoves=5\r\nGhostLimit=90\r\n");
+        let mut none = Vec::new();
+        apply_build(&mut units, &mut none, Build::CommunityBeta121);
+        assert_eq!(five(&units[0]), (2, true, true, 5, 90));
+        for build in [Build::Community12, Build::OlderCommunity] {
+            apply_build(&mut units, &mut none, build);
+            assert_eq!(five(&units[0]), (0, false, false, 0, 0), "{build:?}");
+        }
     }
 
     #[test]
