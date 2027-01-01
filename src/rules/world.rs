@@ -1217,7 +1217,8 @@ impl World {
         world.points = s
             .points
             .iter()
-            .map(|p| MapPoint { id: p.id as u16, tile: (p.x as i32, p.y as i32), radius: p.radius as i32, lit: p.active != 0 && p.radius != 0 })
+            .enumerate()
+            .map(|(i, p)| MapPoint { id: s.point_number(i), tile: (p.x as i32, p.y as i32), radius: p.radius as i32, lit: p.active != 0 && p.radius != 0 })
             .collect();
         // The building and army strings have their double spaces collapsed at load
         // (0x4b2aa1); the named characters' names are kept as they are.

@@ -21,6 +21,19 @@ const NAMED_MAX: u16 = 4000;
 /// The first one a block brings: 32 fit the map's own list (0x26e2197).
 const NAMED_FIRST: u16 = 33;
 
+/// The ground the beta's new terrain codes 16-19 play as (0x47a40ec): plain, lowland, snow, sand.
+/// The exe keeps the code for the picture and takes this ground's where the file is missing
+/// (0x47a40b0); Razdor always draws this ground's.
+const NEW_GROUNDS: [u8; 4] = [6, 5, 14, 10];
+
+/// The ground of a terrain code on the beta (0x47a4040): a code past the new ones is plain.
+fn ground(code: u8) -> u8 {
+    match code {
+        0..=15 => code,
+        _ => NEW_GROUNDS.get(code as usize - 16).copied().unwrap_or(NEW_GROUNDS[0]),
+    }
+}
+
 /// One record of the map: its kind and number (from 0) in the block.
 struct At<'a> {
     wide: &'a WideBlocks,
@@ -88,14 +101,16 @@ impl Scenario {
     }
 
     /// The map with its real numbers, as the beta plays it; the map itself when it has no
-    /// blocks. Every other build ignores the blocks: see [`Scenario::played`].
+    /// blocks and none of the beta's new grounds. Every other build ignores the blocks: see
+    /// [`Scenario::played`].
     pub fn widened(&self) -> Cow<'_, Scenario> {
-        if self.wide == WideBlocks::default() {
+        if self.wide == WideBlocks::default() && self.terrain.iter().all(|&c| c < 16) {
             return Cow::Borrowed(self);
         }
         let mut s = self.clone();
         // Taken out, so that the numbers are never widened twice.
         let wide = std::mem::take(&mut s.wide);
+        s.terrain.iter_mut().for_each(|c| *c = ground(*c));
         let at = |kind: u8, index: usize| At { wide: &wide, kind, index: u16::try_from(index).unwrap_or(u16::MAX) };
         for (p, h) in s.header.heroes.iter_mut().enumerate() {
             preset(h, &at(HEADER, 0), 0x3c + 50 * p, wide.any_side(PRESET, 0x10 + p as u16));
@@ -112,7 +127,7 @@ impl Scenario {
 }
 
 fn preset(h: &mut HeroPreset, at: &At, start: usize, building_side: u8) {
-    at.troops(&mut h.troops, start + 17);
+    at.troops(&mut h.troops, start + 19); // 0x4b44ab: the slots count from 1
     at.artefacts(&mut h.artifacts, start + 41);
     at.spells(&mut h.spells, start + 44);
     // The start building has a record of its own, whatever offset it gives (0x26df070).
@@ -222,9 +237,17 @@ mod tests {
     }
 
     #[test]
+    fn the_new_grounds_play_as_the_old_ones() {
+        let mut s = crate::rules::world::testkit::scenario(8, 8);
+        s.terrain[..7].copy_from_slice(&[15, 16, 17, 18, 19, 20, 255]);
+        assert_eq!(s.widened().terrain[..7], [15, 6, 5, 14, 10, 6, 6]);
+        assert!(matches!(s.played(Build::Community12), Cow::Borrowed(_)));
+    }
+
+    #[test]
     fn a_side_byte_adds_255_each_in_every_kind_of_record() {
         let records = [
-            rec(0, 0, 0x3c + 17, 1),
+            rec(0, 0, 0x3c + 19, 1),
             rec(0, 0, 0x3c + 41, 2),
             rec(0, 0, 0x3c + 44, 1),
             rec(7, 0x10, 0, 3),

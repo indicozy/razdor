@@ -35,14 +35,14 @@ Amok/Taunt/Control (the last three: §3). 1.2's bonus list ends before them (com
 |---|---|---|---|
 | Neighbour and row raise | none | For one blow the attacker's AB and AS and the defender's DB and DS are each raised by a percent, both sides of the blow: when v > 0, v += trunc(v × percent / 100). percent = neighbours + row. Neighbours: for each of the two cells left and right in the same row (rows 1-3), +25 per living unit there with Vanguard, +33 per living unit there with Bastion; the unit itself needs nothing. Row: rows 1 and 2, +25 per living HoldLine unit of the row, itself included, adds up; the unit itself needs no HoldLine (the test's jump is replaced by NOPs). | 4790000 (in place of 485908), 47901cc, 47901f0, 4790261, 47902a6, 47902fd |
 | Magic power raise | none | The whole spell formula still runs (485b3c: neighbours, Splash, protection); only the caster's neighbour percent is added, on its magic power. Not the row part. | 479010e |
-| Bastion (0x25) | AB, AS, DB, DS each doubled at every turn start, compounding; no building test (community-patches.md) | The turn doubling is OFF (the bonus number in the test became 0xff). New, once, when the battle record is made: own building defence >= 10 and Garrison or Bastion: AB, DB, DS doubled; Bastion also MP doubled. AS is not doubled. Physical damage taken in a building >= 10: × 2/3 for Bastion as for Garrison. | c26ed6, 479038a, 4790367 |
+| Bastion (0x25) | AB, AS, DB, DS each doubled at every turn start, compounding; no building test (community-patches.md) | The turn doubling is OFF (the bonus number in the test became 0xff). New, once, when the battle record is made: own building defence >= 10 and Garrison or Bastion: AB, DB, DS doubled; Bastion also MP doubled. AS is not doubled. Physical damage taken in a building >= 10: × 2/3 for Bastion as for Garrison. Shots: the older Garrison fix (at a building defence of exactly 10 the attack modifier gains AS at each turn start) now serves Bastion too. | c26ed6, 479038a, 4790367, 4790e01 |
 | ArmorBreaker (0x2a) | the lasting part 25% | The hit itself: the defender's DB and DS less trunc(40%), after the neighbours' part, then the normal damage routine. The lasting part: 40%. | 479009f; c292b7, c292c7, c297a2, c297b2, c29a6a, c29a7a |
 | Bleed (0x27) | 75% of the SUM of the three attacks | The table value (now 50) only says "bleeds" (> 0). At its own action the unit loses trunc((66 × the LARGEST of its present +0x2c, +0x30, +0x34, the three attacks, + 50) / 100) hits; at 0 or below it dies. | 4792048, 489f50 |
 | Hunger (0x16) | the melee-kill heal has an address slip (community-patches.md) | A kill sets HP to max HP; the slip is gone. | 4790e3b |
 | HoldLine (0x2e) | the token exists, no code tests it (community-patches.md) | The row raise above: +25 per living HoldLine unit of the row. | 47902a6 |
 | CtrPoison (0x1a) | 20 less every time, adding up | Sets −15 unless the value is already −15 or lower. The poison writers: −20 (0xffffffec) at three places, −25 at three places, −15 kept as a floor at two. | c25c61 → 47905e1; 4790f16, 4790f31, 4790f4c; 4790f67, 4790f82, 4790f9d; 4790590, 47905e1 |
 | Suicide (0x1b) | writes 0 into HP, row and column | The attacker and a killed target go through the game's own death routine at once, so the on-hit block no longer runs after the blow (a FateGift of the target does not save it). When the target's DeathCurse has already taken the attacker away, the routine is called a second time with the same list place, which may take the next unit. | c261df, c262bf → 4791dcd, 489f50 |
-| EternalGift (0x33) | the Life blessing subtracted from DB and DS | The Life blessing ADDS to DB and DS for good. Before a blessing and after a curse by a bearer (returning into the curse code), the target's DB, DS, AB, AS and initiative (record bytes 0x38, 0x3c, 0x2c, 0x30, 0x54; list) below 0 are raised to 0. | c2a04b, 4791e0e, 4791e9b, 4791e63, 48b1d1 |
+| EternalGift (0x33) | the Life blessing subtracted from DB and DS | The Life blessing ADDS to DB and DS for good. Before a blessing and after a curse by a bearer (returning into the curse code), the target's DB, DS, AB, AS and initiative (record bytes 0x38, 0x3c, 0x2c, 0x30, 0x54; list) below 0 are raised to 0. The attack part of a lasting blessing or curse goes by the unit's KIND (47a3c80): its AB if the kind has one, else its AS if it has one, else nothing (1.2: by the present AB, so a mage gained an AS). | c2a04b, 4791e0e, 4791e9b, 4791e63, 48b1d1 |
 | FateGift (0x34) | the 1.2 rule (community-patches.md) | Called from the three on-hit blocks after KillingStrike when the bonus is 0x34 and the hits are 0 or below. Actions = Manevres. Both attacks, magic power, both defences and max hits (+0x2c, +0x30, +0x34, +0x38, +0x3c, +0x4c): + trunc(25%) of the unit's own value. The three protections (+0x40, +0x44, +0x48): +25; regeneration (+0x5e): + trunc(25%) of its own value; these four stop at 99, a value already 99 or more stays. Then full hits, the bonus is used up (+0x62 = 0), the initiative modifier +0x89 grows by 5. "Own" = as the battle record was made, before the doubling of Garrison and Bastion (479038a). | c33749, c2939a, c29885, c29b4d, 498615, c33700 |
 | LifeDebt (0x36) | none | The hit is not taken from HP: it is summed per side and slot. owed = min(999, trunc((100 × sum + maxHP/2) / maxHP)); regeneration falls by owed − (owed so far). At the unit's regeneration tick, only when a debt is recorded (else the usual regeneration): regeneration += owed; HP += trunc((maxHP × regeneration ± 50) / 100) − sum, at most max; sum cleared. Kept per side, army slot and battle. | 4791461, 4791504 |
 | Redirect (0x37) | none | Max HP × 70/100, set in the stat rebuild after the drain. A hit on a non-Redirect unit in rows 1-2 goes to the first living Redirect unit of that row by column. Both parts are inside the damage routine, called from all five hits; the damage is worked out against the aimed unit; only the HP loss moves, capped at the HP of the unit that takes it. Poison, stun and on-hit effects stay on the aimed unit. If the Redirect unit has died of it, the first target's HP becomes 0 as well (it dies). | 4791392, 479124e, 47912f5, 47913da, 48a354, 48ad48, 48aff8, 48b12a, 48b280, 48b37f, 4917cb |
@@ -112,7 +112,7 @@ Read for unit kinds 0-1023. Each key is kept as 0-255, missing = 0; the tables a
   lowered by one while looking). Pay (47a3d65): the army's pay (+0x16e0) is ×50% with a living
   WarEconomy bearer, else ×70% with a living AddPayment (0x10) bearer, else ×100%, rounded (+50,
   47a3dc7). WarEconomy is tested first, so the two do not add up, and several bearers do not
-  either. So: hire −33%, pay −50%. **code**
+  either. So: hire −33%, pay −50%. The hero's mana wages (elementals) take the same percent (47a3db0). An AI army's elementals no longer take mana from the hero (47a3de8; 1.2 charged him for every army). **code**
 - MasterMerchant (0x41, 47a3e65): level 2 in byte 0x671250 (the older bonus 5 = level 1, none 0).
   Level 2: ×45 instead of ×30 over 100 on the buy side (47a3e8e), ×65/100 instead of half on the
   sell side (47a3ea7). **code**
@@ -381,6 +381,15 @@ own (XP 0x53, gold 0x55, mana 0x59) and the second one (offsets 0x15, 0x13, 0x19
   characters become one space, ends trimmed, cut at 80; empty = nothing. Gold 2: as it is. Written
   to the army's ([0x68ed04]) or building's ([0x68ed08]) string number gold. **code**
 
+### New grounds and hills (`.ter`, `.opt`)
+
+- Terrain codes 16-19 are new pictures of old grounds: at the load the game keeps the code for
+  drawing and plays the cell as plain 6, lowland 5, snow 14, sand 10 (47a4040, table 47a40ec); a
+  code from 20 on is plain for both. Without the new picture file the old ground's is drawn
+  (47a40b0). **code**
+- Massifs with a picture of 70 and up: the side is ((picture − 10) mod 60 + 10) div 10, so 1-6 again
+  (47a3380). **code**
+
 ### The map file: two extra blocks (and DTPL)
 
 Two extra blocks after the older content, found by their marks; the older reader ignores them. None
@@ -392,10 +401,10 @@ of the community installs checked here carries a DTWX (grep). **code**
   + 255 × side byte, side 0 = the old value; a field whose own byte is 0 stays empty (the readers
   test the own byte first). Which field: always the one at the SAME offset of the record itself.
   Routing order (26e2139 → 47a8099 → 26e0109 → c2af8f): kind 1 army, index below 0x404; kind 2
-  building, index below 0x2000; kind 3 events (index u16); kind 5 events too; kind 6 flags
+  building, index below 0x2000; kind 3 events (index u16); kind 5 events too; kind 6 named characters
   0x21-0xfa0 (33-4000); kind 7 presets; kind 0 header; kind 4 and others ignored.
   - Kind 0, the header (offset from its start; the three hero presets at 0x3c + 50 × p): map-wide
-    fields (offset below 0x12f, index 0); in a preset the six unit slots (17-34, three bytes each,
+    fields (offset below 0x12f, index 0); in a preset the six unit slots (19-36, three bytes each,
     the first = the unit kind; c2b15e), artefacts 41-43 (c2b092), spells 44 and on (c2b0f8).
   - Kind 7: index 0x10 + p (p = 0-2), 0x32 bytes each: the side byte of preset p's start building
     (preset offset 16). 26df070.
@@ -434,7 +443,7 @@ of the community installs checked here carries a DTWX (grep). **code**
   +0x80, in place of its slots 61-64, and its used count +0x120 is exactly 60. Bad start or length =
   not a long list. So an old game sees the first 60 and 5. **Razdor: implemented** —
   `src/dt/dtm.rs` reads DTEL (LONG_EVENTS_MARK, read_long_events, marker_events, event_list).
-- Saves of the beta: extra blocks "DTA9" (26e021d, tile owners) and "DT10" (26e21f7, flags and event
+- Saves of the beta: extra blocks "DTA9" (26e021d, tile owners) and "DT10" (26e21f7, names and event
   bytes). Razdor has its own saves: not needed.
 
 ## 6. Known differences and open points
@@ -453,7 +462,8 @@ Other open points:
 - The 14-ring case of function 20: not read.
 - Function 22: the exact screens passed over not checked.
 - 4905de (function 23's end-of-army code): the rest not read.
-- The sections `.ter`, `.icons`, `.lb`, `.rc11`: not read.
+- The sections `.icons`, `.lb`, `.rc11`: read only where a rule above names them (the widening of
+  numbers, pictures of cards and bonuses).
 - Armies: the exe's own texts say 1022; another count seen goes to 1023; the map block's check is
   index below 0x404. Why the difference: not known.
 - A controlled enemy unit attacking itself by the second mouse event of its own card (47a6d0f; most
@@ -527,4 +537,5 @@ the unit keys), `src/rules/battle.rs` (the gates and the bonuses), `src/rules/ev
 | Function 31 rules | `reward_rule` and the experience paths | Same |
 | DTEL | `dtm.rs` reads the long-event lists | Same |
 | DTWX, DTPL | `Scenario::widened` (`src/dt/dtm_wide.rs`): the game plays a copy of the map with the real numbers; the editor and the writer keep the file's bytes | Same; a portrait (+0x52) and the unit numbers in functions 7 and 1001-1999 do not go through the DTPL unit list |
+| Grounds 16-19, hills from 70 | `Scenario::widened` and `map::object_side`: the same ground and size | Same rules; the new ground pictures are never drawn (the old ground's is) |
 | The beta's saves (DTA9, DT10) | Razdor's own saves | Not needed |

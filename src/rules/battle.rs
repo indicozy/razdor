@@ -1875,8 +1875,10 @@ impl Battle {
             let percent = if self.content.options.build.has_12_features() { FORTIFY_PERCENT } else { OLD_FORTIFY_PERCENT };
             f.mods.defence += (f.base[Stat::DefenceBlow] * percent / 100).max(1) * (round - 1).min(FORTIFY_TURNS);
         }
-        // The Community Garrison fix: +AttackShot to the attack modifier.
-        if f.has(Bonus::Garrison) && own_building == 10 {
+        // The Community Garrison fix: +AttackShot to the attack modifier. The beta 1.2.1 gives it
+        // to Bastion too (beta: 0x4790e01).
+        let bastion = self.content.options.build.has_beta_features() && f.has(Bonus::Bastion);
+        if (f.has(Bonus::Garrison) || bastion) && own_building == 10 {
             f.mods.attack += f.base[Stat::AttackShot];
         }
         // Bastion doubles its attacks and defences every turn, with no building check.
@@ -3430,12 +3432,19 @@ impl Battle {
     /// Life blessing lowered both defences; here it raises them, as every blessing does. The
     /// change of actions left counts for this turn only; a curse cannot take them below 0.
     fn apply_buff(&mut self, caster: usize, target: usize, b: Buff) {
-        let eternal = self.content.options.build.has_12_features() && self.fighters[caster].has(Bonus::EternalGift);
+        let build = self.content.options.build;
+        let eternal = build.has_12_features() && self.fighters[caster].has(Bonus::EternalGift);
+        // The beta asks the unit's kind instead (beta: 0x47a3c80): a kind with no attack of its
+        // own, a mage or a healer, gets none. The hero has no kind there: the older test.
+        let t = &self.fighters[target];
+        let own = (build.has_beta_features() && !t.is_hero).then(|| self.content.unit(t.unit)).map(|u| (u.attack_blow, u.attack_shot));
         let t = &mut self.fighters[target];
         if eternal {
             // AB, or AS when AB is 0: an AB cursed below 0 still takes it (c29ea3 …).
-            let attack = if t.base[Stat::AttackBlow] != 0 { Stat::AttackBlow } else { Stat::AttackShot };
-            t.base[attack] += b.attack;
+            let (blow, gains) = own.map_or((t.base[Stat::AttackBlow] != 0, true), |(ab, shot)| (ab > 0, ab > 0 || shot > 0));
+            if gains {
+                t.base[if blow { Stat::AttackBlow } else { Stat::AttackShot }] += b.attack;
+            }
             t.base[Stat::DefenceBlow] += b.defence;
             t.base[Stat::DefenceShot] += b.defence;
             t.base[Stat::Initiative] += b.initiative;

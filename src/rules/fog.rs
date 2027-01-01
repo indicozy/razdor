@@ -209,7 +209,7 @@ pub fn start_lanterns(s: &Scenario) -> Vec<(Tile, i32)> {
 /// A lantern an event lights, by point id: `(cell, radius)`. An inactive lantern has the
 /// event-point model but keeps its radius; one without a radius gets none *(guess)*.
 pub fn lantern(s: &Scenario, point: u16) -> Option<(Tile, i32)> {
-    let p = s.points.iter().find(|p| p.id as u16 == point)?;
+    let p = (0..s.points.len()).find(|&i| s.point_number(i) == point).map(|i| &s.points[i])?;
     (p.radius > 0).then_some(((p.x as i32, p.y as i32), p.radius as i32))
 }
 

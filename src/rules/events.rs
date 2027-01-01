@@ -517,6 +517,10 @@ pub trait EventWorld {
     fn holder_units(&self, _holder: Holder) -> Vec<UnitRecord> {
         Vec::new()
     }
+    /// Whether the map has an army of this number, on the map or not, beaten or not.
+    fn army_numbered(&self, _army: ArmyId) -> bool {
+        true
+    }
     /// The beta's opcode 6 modes (beta fix97: 0x48b5570): `unit` the slot (None: every slot
     /// of the first 12); mode 2 puts the picks into the four item cells (an empty pick
     /// leaves the old item) and locks them all, 3 unlocks them, 11–14 lock the cell
@@ -911,8 +915,8 @@ impl EventEngine {
         for (i, b) in s.buildings.iter().enumerate() {
             places.push((Place::Building(i as u16 + 1), b.event_list(pool)));
         }
-        for p in &s.points {
-            places.push((Place::Point(p.id as u16), p.event_list(pool)));
+        for (i, p) in s.points.iter().enumerate() {
+            places.push((Place::Point(s.point_number(i)), p.event_list(pool)));
         }
         let events = s.events.iter().map(Event::for_play).collect();
         let mut g = EventEngine::from_parts(events, places, s.header.victory_event, s.header.defeat_event);
@@ -2452,7 +2456,7 @@ impl EventEngine {
             // (or no unit matched), any other when none lacks.
             let held = if w.build().has_beta_features() && r.gold >= 1000 {
                 match Holder::from_code(r.experience) {
-                    Some(h @ (Holder::Player | Holder::Army(_))) if r.gold <= 2999 => {
+                    Some(h @ (Holder::Player | Holder::Army(_))) if r.gold <= 2999 && !matches!(h, Holder::Army(a) if !w.army_numbered(a)) => {
                         let slots = beta_slots(&w.holder_units(h), r.gold, 14);
                         // No unit matched counts as lacking (0x48b6c64).
                         let mut has = false;
@@ -3009,6 +3013,9 @@ pub(crate) mod mock {
         }
         /// The mock keeps no units of an army or a garrison (as [`EventWorld::has_spells`]);
         /// the selectors look at the player's units only.
+        fn army_numbered(&self, army: ArmyId) -> bool {
+            army <= 255
+        }
         fn holder_units(&self, holder: Holder) -> Vec<UnitRecord> {
             match holder {
                 Holder::Player => self.units.clone(),

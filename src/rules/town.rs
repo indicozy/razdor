@@ -2325,6 +2325,17 @@ mod tests {
         assert_eq!(g.daily_wages(), (bill * 70 + 50) / 100, "a dead WarEconomy: the Rear Service's 30%");
     }
 
+    /// The same cut on the elementals' mana (0x47a3db0); 1.2 takes the whole.
+    #[test]
+    fn beta_mana_wages_take_the_same_cut() {
+        for (units, percent) in [(&[8][..], 100), (&[8, 12], 50), (&[8, 10], 70), (&[8, 10, 12], 50)] {
+            let g = beta_hero(units);
+            let bill = g.bills().1;
+            assert!(bill > 0);
+            assert_eq!(g.daily_mana_wages(), (bill * percent + 50) / 100, "{units:?}");
+        }
+    }
+
     #[test]
     fn beta_hire_takes_67_percent_with_a_living_war_economy() {
         let g = beta_hero(&[12]);

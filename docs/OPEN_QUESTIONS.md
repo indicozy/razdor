@@ -48,6 +48,11 @@ from reports and recent work. `docs/PLAYTEST_NOTES.md` keeps the player-facing s
   (`src/dt/dtm_wide.rs`) changes the record's unit fields only. No map known here has the block.
   To settle: a map with a DTPL unit list; then widen the picture field and the function's numbers.
 
+- **The beta's new grounds are drawn as the old ones (2027-01-02, beta 1.2.1).** Terrain codes 16-19
+  have pictures of their own in the beta's full archive (0x47a40b0 looks for the file); the
+  install here has none. Razdor plays the right ground and draws the old picture.
+  To settle: the beta's `Textures` and `Objects.ugs`; then keep the code for drawing.
+
 - **The army count limit (2027-01-01, beta 1.2.1 notes).** The exe's refusal texts say 1022 armies
   (0x26e02eb, 0x26e0339) and the game ends above 1022 (0x26e01b1); the DTWX kind 1 routing takes
   an index below 0x404 (= 1028); another count seen goes to 1023. Razdor has no army-count limit

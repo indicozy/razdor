@@ -1635,6 +1635,10 @@ impl EventWorld for Game {
 
     /// The units of a holder as the beta's selectors see them (beta fix97: 0x48b6b31): the
     /// player's army, an army's troops or a garrison, in joining order, the leader first.
+    fn army_numbered(&self, army: ArmyId) -> bool {
+        (1..=self.world.army_leaders.len()).contains(&(army as usize))
+    }
+
     fn holder_units(&self, holder: Holder) -> Vec<UnitRecord> {
         match holder {
             Holder::Player => self.player_units(),
@@ -8016,6 +8020,27 @@ mod wide_map_tests {
         assert!(h.squad.iter().any(|u| u.named == 300));
         assert_eq!(h.world.named_characters[299], "Eva");
         assert_eq!(h.gold, g.gold);
+    }
+
+    /// Past 255 points a point's number is its place in the list (0x4b314c), the record's own
+    /// byte is not enough.
+    #[test]
+    fn three_hundred_points_keep_their_own_events() {
+        let mut s = scenario(20, 20);
+        s.header.heroes[0] = hero(2, 2, 100, &[troop(4, 0, 1)]);
+        s.points = (0..300u16)
+            .map(|i| {
+                let mut p = crate::dt::dtm::Point { x: i % 20, y: i / 20, id: (i + 1) as u8, radius: 1, event_count: 1, ..Default::default() };
+                p.event_slots[0] = i + 1;
+                p
+            })
+            .collect();
+        s.events = vec![DtEvent::default(); 300];
+        let g = EventEngine::new(&s, Build::CommunityBeta121);
+        assert_eq!((g.events_at(Place::Point(44)), g.events_at(Place::Point(300))), (vec![44].as_slice(), vec![300].as_slice()));
+        let w = World::from_scenario(&s, &ck::content(Vec::new(), Vec::new()));
+        assert_eq!((w.points[299].id, w.points[299].tile), (300, (19, 14)));
+        assert_eq!(crate::rules::fog::lantern(&s, 300), Some(((19, 14), 1)));
     }
 
     #[test]

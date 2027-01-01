@@ -483,11 +483,8 @@ impl Game {
     pub fn daily_wages(&self) -> i32 {
         let bill = self.bills().0;
         if self.content.options.build.has_beta_features() {
-            // Beta 1.2.1: a living WarEconomy halves the bill, else a living Rear Service
-            // takes 30% of it; never both, and no ×78 income case on the beta.
-            let war = self.squad_living_has(&Bonus::WarEconomy);
-            let add = self.squad_living_has(&Bonus::AddPayment);
-            beta_bill_cut(bill, war, add)
+            // Beta 1.2.1: no ×78 income case.
+            self.beta_bill(bill)
         } else if self.squad_has_any(&Bonus::AddPayment) {
             self.rear_cut(bill)
         } else {
@@ -497,7 +494,14 @@ impl Game {
 
     /// Mana wages due at the next noon (elementals).
     pub fn daily_mana_wages(&self) -> i32 {
-        self.bills().1
+        let bill = self.bills().1;
+        if self.content.options.build.has_beta_features() { self.beta_bill(bill) } else { bill }
+    }
+
+    /// A bill of the player's army on the beta 1.2.1 (0x47a3d65), gold or mana alike: a living
+    /// WarEconomy halves it, else a living Rear Service takes 30% of it; never both.
+    fn beta_bill(&self, bill: i32) -> i32 {
+        beta_bill_cut(bill, self.squad_living_has(&Bonus::WarEconomy), self.squad_living_has(&Bonus::AddPayment))
     }
 
     /// The income the hire tab and the noon report show (0x497308): the `income` of every
@@ -537,7 +541,7 @@ impl Game {
         }
         self.gold += income;
         self.stored_income = stored;
-        let (_, mana_bill) = self.bills();
+        let mana_bill = self.daily_mana_wages();
         self.gold -= self.daily_wages();
         // Free units (`free_units`) owe no mana: no payment, so an empty purse does not flag a short noon.
         if !self.content.experimental.free_units {

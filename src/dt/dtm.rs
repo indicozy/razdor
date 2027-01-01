@@ -2049,6 +2049,13 @@ impl Scenario {
         out
     }
 
+    /// The number of point `i` (from 0). The exe counts the points in the list's order
+    /// (0x4b314c) and never reads the record's own byte; the two agree in the editor's maps.
+    /// Razdor takes the byte while it can hold every number: the beta's maps may have 8192.
+    pub fn point_number(&self, i: usize) -> u16 {
+        if self.points.len() > 255 { i as u16 + 1 } else { self.points[i].id as u16 }
+    }
+
     pub fn width(&self) -> u32 {
         self.header.width
     }

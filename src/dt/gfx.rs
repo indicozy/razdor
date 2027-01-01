@@ -1427,6 +1427,7 @@ mod tests {
         assert!(water.iter().all(|w| (w.width, w.height) == (64, 64)));
         let objects = dt.map_objects().unwrap();
         assert_eq!(objects.sprites.len(), 370);
+        assert!(!(1..=8).any(|c| (70..=255).any(|s| objects.decoration(c, s).is_some())), "no massif past the sizes 1-6 (`map::object_side`)");
         assert_eq!(objects.sprites.iter().filter(|s| s.section == ObjectSprite::BUILDINGS).count(), 85);
         // Every object and building of every map has a sprite: (class, sprite id) and
         // (picture type, variant) are the Objects.ugs keys.

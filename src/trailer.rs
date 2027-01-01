@@ -1325,8 +1325,8 @@ mod tests {
         assert_eq!(e, vec!["line 2: target: `army:`: write army:<id>, or army:<id>+dx,dy (the id as --plan prints it, without the A)".to_string()]);
         let e = errs("map РК1-Начало пути\nat 0s target=army:A36\nduration 2\n");
         assert!(e[0].starts_with("line 2: target: `army:A36`"), "{e:?}");
-        let e = errs("map РК1-Начало пути\nat 0s target=army:300\nduration 2\n");
-        assert!(e[0].starts_with("line 2: target: `army:300`"), "{e:?}");
+        let e = errs("map РК1-Начало пути\nat 0s target=army:70000\nduration 2\n");
+        assert!(e[0].starts_with("line 2: target: `army:70000`"), "{e:?}");
     }
 
     #[test]

@@ -5484,3 +5484,40 @@ fn beta_fate_gift_takes_its_quarter_before_the_bastions_doubling() {
     bt.on_hit(0, 1, 1, false);
     assert_eq!(bt.fighters[1].base[Stat::AttackBlow], 45);
 }
+
+#[test]
+fn beta_bastion_gets_the_garrison_shot_fix_at_defence_ten() {
+    // beta: 0x4790e01, the test of 0xc2651a widened to Bastion: each turn start at a building
+    // defence of exactly 10 the attack modifier gains the AS.
+    let wall = || UnitDef { bonus: Some(Bonus::Bastion), attack_shot: 7, ..warrior(30, 10, 4) };
+    let modifier = |build: Build, defence: i32| {
+        let mut c = Arc::try_unwrap(content_with(vec![wall()], Formation::WIDE)).expect("freshly made");
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        let mut bt = prepared(&Arc::new(c), &[(30, f(0))], &[(18, f(0))], Team::Player);
+        bt.set_building_defence(Team::Player, defence);
+        bt.begin();
+        bt.fighters[0].mods.attack
+    };
+    assert_eq!((modifier(BETA, 10), modifier(BETA, 11), modifier(BETA, 9)), (7, 0, 0));
+    assert_eq!(modifier(TWELVE, 10), 0, "1.2: Garrison only");
+}
+
+#[test]
+fn beta_eternal_gift_gives_no_attack_to_a_kind_without_one() {
+    // beta: 0x47a3c80: the kind's own AB, else its AS, else nothing.
+    let saint = || bonus(55, Bonus::EternalGift, mage(55, 40, MagicSchool::Death, MagicDirection::ToAlly));
+    let gained = |build: Build, blow: i32, shot: i32| {
+        let target = UnitDef { attack_shot: shot, ..warrior(88, blow, 2) };
+        let mut bt = on_build(build, vec![saint(), target], &[(55, b(2)), (88, f(0))], &[(18, f(5))]);
+        bt.apply_buff(0, 1, Buff { attack: 9, ..Default::default() });
+        let s = &bt.fighters[1].base;
+        (s[Stat::AttackBlow] - blow, s[Stat::AttackShot] - shot)
+    };
+    for build in [BETA, TWELVE] {
+        assert_eq!(gained(build, 5, 3), (9, 0));
+        assert_eq!(gained(build, 0, 3), (0, 9));
+    }
+    assert_eq!(gained(BETA, 0, 0), (0, 0));
+    assert_eq!(gained(TWELVE, 0, 0), (0, 9));
+}

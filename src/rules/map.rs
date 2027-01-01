@@ -543,8 +543,11 @@ pub fn object_effect(class: u8) -> Option<ObjectEffect> {
 
 /// A massif (classes 1–8: hills, mountains, rocks) covers a square of `sprite div 10` cells a
 /// side whose bottom-right cell is the object's own; plants (9–12) cover their own cell.
+/// The beta 1.2.1's new massifs, sprites 70 and up, repeat the sizes 1–6 (beta: 0x47a3380);
+/// no other install has a picture of those numbers.
 pub fn object_side(class: u8, sprite: u8) -> i32 {
     match class {
+        1..=8 if sprite >= 70 => ((sprite - 10) % 60 / 10 + 1) as i32,
         1..=8 => (sprite / 10) as i32,
         _ => 1,
     }
@@ -1755,6 +1758,13 @@ TTTTT
         // A hill in the water stays water (1 + 2); the plants, the mountain and the rock block.
         assert_eq!(ship, [None, None, None, None, Some(3), Some(1)]);
         assert!((0..6).all(|x| m.cost((x, 0)).is_none()), "never walked");
+    }
+
+    #[test]
+    fn the_betas_new_hills_repeat_the_old_sizes() {
+        let sides: Vec<i32> = [13, 69, 70, 79, 80, 129, 130, 190, 255].map(|s| object_side(1, s)).into();
+        assert_eq!(sides, [1, 6, 1, 1, 2, 6, 1, 1, 1]);
+        assert_eq!(object_side(9, 70), 1);
     }
 
     #[test]

@@ -3876,7 +3876,10 @@ impl Game {
             .filter(|t| t.alive() && t.kind == WageKind::Recruit && c.paid_in_mana(t.unit))
             .map(|t| c.wage_for(t.unit, t.kind))
             .sum();
-        self.pay_mana_bill(mana_bill);
+        // The beta's hero pays mana for his own army only (0x47a3de8).
+        if !c.options.build.has_beta_features() {
+            self.pay_mana_bill(mana_bill);
+        }
         let mut flag = self.mana_short;
         let a = &mut self.world.armies[i];
         a.gold -= bill;
