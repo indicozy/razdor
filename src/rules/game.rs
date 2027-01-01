@@ -233,6 +233,10 @@ pub enum Event {
     /// slider scales it), or stop the function's sounds when `file` is none. The battle
     /// music keys raise no event; the volume is clamped to 1..=100.
     EventSound { file: Option<u32>, mode: u8, volume: u8 },
+    /// Beta function 26 (0x48a97b4): a GIF request — play the map's picture `file` (its
+    /// number, 1..=255) over the map, the whole screen when `full` (the gold was 1), `plays`
+    /// times (the mana, at least 1). The map's time stands still until it ends.
+    EventGif { file: u8, full: bool, plays: u16 },
     /// A package's trigger opened a dialog (Razdor package feature, not DT behaviour).
     Package(super::triggers::PendingDialog),
 }

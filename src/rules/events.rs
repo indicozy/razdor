@@ -553,6 +553,10 @@ pub trait EventWorld {
     /// 1000 + n, −n) or the play mode (0..=3, any other 0), m the volume percent (below 1
     /// or above 100: 100).
     fn set_sounds(&mut self, _x: i16, _g: i16, _m: i16) {}
+    /// The beta's function 26 (0x48a97b4): the GIF over the map — `file` the picture's number
+    /// beside the map (1..=255), `full` the whole screen (the gold was 1), `plays` how many
+    /// times it runs (the mana, at least 1). The map's time stands still until it ends.
+    fn play_gif(&mut self, _file: u8, _full: bool, _plays: u16) {}
     /// The beta's map function 30 (beta fix97: 0x48b6304, the kind change 0x48b2fb2): the
     /// building |x| changes its picture or kind — m 101..=115 without 113 and 114 the new
     /// kind m − 100 (a bridge never changes its kind), m 0..=15 no kind change and the
@@ -2192,8 +2196,16 @@ impl EventEngine {
                     w.change_building(x, g, m);
                 }
             }
-            // The beta's own functions: later.
-            26 => {}
+            // The beta's function 26 (0x48a97b4): the GIF over the map — the file x (1..=255,
+            // any other x nothing), the whole screen when the gold was 1, the plays the mana
+            // (at least 1).
+            26 => {
+                if beta {
+                    if let Ok(file @ 1..=255) = u8::try_from(x) {
+                        w.play_gif(file, g == 1, m.max(1) as u16);
+                    }
+                }
+            }
             // 14 is a condition, 18 draws its digit at the finish, 21 is a condition.
             _ => {}
         }
@@ -2596,6 +2608,7 @@ pub(crate) mod mock {
         ObjectText(i16, i16, String),
         ShowSpell(u8, i16, i16, i16),
         Sounds(i16, i16, i16),
+        Gif(u8, bool, u16),
     }
 
     #[derive(Clone, Debug, Default)]
@@ -2915,6 +2928,9 @@ pub(crate) mod mock {
         }
         fn set_sounds(&mut self, x: i16, g: i16, m: i16) {
             self.log.push(Fx::Sounds(x, g, m));
+        }
+        fn play_gif(&mut self, file: u8, full: bool, plays: u16) {
+            self.log.push(Fx::Gif(file, full, plays));
         }
         fn map_size(&self) -> Option<(i32, i32)> {
             self.map_size
@@ -5034,6 +5050,31 @@ mod tests {
         assert_eq!(run(Build::CommunityBeta121, 0, 1, 0), vec![Fx::Sounds(0, 1, 0)]);
         // On 1.2 none of it happens.
         assert!(run(Build::Community12, 5, 0, 50).is_empty());
+    }
+
+    /// The beta's function 26 (0x48a97b4): opcode 26 passes the file x (1..=255), the whole
+    /// screen when the gold was 1 and the plays the mana (at least 1); x 0, below 0 and past
+    /// 255 play nothing. Community 1.2 does none of it.
+    #[test]
+    fn beta_opcode_26_passes_the_gif_play() {
+        let run = |build: Build, x: i16, g: i16, m: i16| {
+            let mut g = engine(vec![op(26, x, g, m)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        // The file, the whole screen and the plays pass as the rules ask.
+        assert_eq!(run(Build::CommunityBeta121, 5, 1, 3), vec![Fx::Gif(5, true, 3)]);
+        assert_eq!(run(Build::CommunityBeta121, 255, 0, 300), vec![Fx::Gif(255, false, 300)]);
+        // The plays are the mana, at least 1: 0 and below play once.
+        assert_eq!(run(Build::CommunityBeta121, 5, 0, 0), vec![Fx::Gif(5, false, 1)]);
+        assert_eq!(run(Build::CommunityBeta121, 5, 2, -7), vec![Fx::Gif(5, false, 1)]);
+        // x 0, below 0 and past 255 play nothing.
+        assert!(run(Build::CommunityBeta121, 0, 1, 3).is_empty());
+        assert!(run(Build::CommunityBeta121, -1, 1, 3).is_empty());
+        assert!(run(Build::CommunityBeta121, 256, 1, 3).is_empty());
+        // On 1.2 none of it happens.
+        assert!(run(Build::Community12, 5, 1, 3).is_empty());
     }
 
     /// The beta's function 22 (0x47a261c): byte 145's condition also holds at 0 HP on the

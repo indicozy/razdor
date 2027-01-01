@@ -1998,6 +1998,13 @@ impl EventWorld for Game {
         }
     }
 
+    /// The beta's function 26 (0x48a97b4): the GIF over the map. The file x (1..=255), the
+    /// whole screen when the gold was 1, the plays the mana (at least 1); the map's time
+    /// stands still until it ends. The request goes to the interface as an event.
+    fn play_gif(&mut self, file: u8, full: bool, plays: u16) {
+        self.effect_events.push(Event::EventGif { file, full, plays });
+    }
+
     /// The beta's map function 30 (beta fix97: 0x48b6304; the kind change 0x48b2fb2): the
     /// building |x|, none such nothing. m 101..=115 without 113 and 114 the new kind m − 100
     /// and the picture kind with it; a bridge (13, 14) never changes its kind, nothing at all.
@@ -6340,6 +6347,16 @@ mod tests {
             .collect()
     }
 
+    fn gifs(events: &[Event]) -> Vec<(u8, bool, u16)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::EventGif { file, full, plays } => Some((*file, *full, *plays)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The beta's function 24 (0x47a2aa0, 0x47a2d17) on the hero (x 0): the show lands on the
     /// hero's own cell, the gold says whether the camera stays, the hero's cells are not
     /// opened, and at mana 0 the spell acts on his army as a world spell would.
@@ -6505,14 +6522,31 @@ mod tests {
         assert!(pick(&mut g, Foe::Army(0)).is_empty());
     }
 
-    /// On Community 1.2 neither function runs: no show, no sound, no battle music.
+    /// The beta's function 26 (0x48a97b4): the picture's file x (1..=255) plays over the map,
+    /// the whole screen when the gold was 1, `plays` times (the mana, at least 1); the map's
+    /// time stands still until it ends. The request goes to the interface as an event.
+    #[test]
+    fn beta_function_26_plays_the_gif_over_the_map() {
+        let s = world(vec![
+            op(26, 5, 1, 3),   // file 5, the whole screen (g 1), 3 plays
+            op(26, 9, 0, 0),   // file 9, at its own size, 1 play (m 0 is at least 1)
+            op(26, 7, 2, -4),  // file 7, at its own size (g past 1), 1 play (m below 1)
+            op(26, 256, 1, 3), // x past 255: nothing
+            op(26, 0, 1, 3),   // x 0: nothing
+        ]);
+        let (_, events) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(gifs(&events), vec![(5, true, 3), (9, false, 1), (7, false, 1)], "the plays and the sizes; x 256 and 0 push nothing");
+    }
+
+    /// On Community 1.2 none of the three functions runs: no show, no sound, no GIF, no battle
+    /// music.
     #[test]
     fn community12_never_runs_the_functions_24_and_25() {
         let mut e = op(24, 0, 0, 0);
         e.results.cast_spell = 1;
-        let s = world(vec![e, op(25, 5, 0, 50), op(25, 3, 4, 80)]);
+        let s = world(vec![e, op(25, 5, 0, 50), op(25, 3, 4, 80), op(26, 5, 1, 3)]);
         let (g, events) = fire_shown(Build::Community12, &s, |_| {});
-        assert!(shows(&events).is_empty() && sounds(&events).is_empty());
+        assert!(shows(&events).is_empty() && sounds(&events).is_empty() && gifs(&events).is_empty());
         assert!(g.battle_music.is_empty());
     }
 
