@@ -355,7 +355,9 @@ impl Player {
                 return Ok(());
             }
             let Some(id) = b.active() else { return Ok(()) };
-            if b.fighters[id].team != Team::Enemy {
+            // The player's own unit, or one under his Control (Community beta 1.2.1, 0x47a6813); an
+            // Amok unit of his is the computer's.
+            if b.commander(id) == Some(Team::Player) {
                 return Ok(());
             }
             // Checked before any «Максимум» poll: a turn with no recorded move would start a search.

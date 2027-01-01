@@ -839,7 +839,7 @@ impl BattleView {
     /// Whether the replayed battle waits for a recorded action it does not have (the recording
     /// and the rules disagree): the player's turn with nothing left to play.
     pub fn replay_stuck(&self) -> bool {
-        self.feed.as_ref().is_some_and(VecDeque::is_empty) && self.battle.outcome() == Outcome::Ongoing && self.battle.active().is_some_and(|a| self.battle.fighters[a].team == Team::Player) && self.fx.is_none()
+        self.feed.as_ref().is_some_and(VecDeque::is_empty) && self.battle.outcome() == Outcome::Ongoing && self.battle.active().is_some_and(|a| self.battle.commander(a) == Some(Team::Player)) && self.fx.is_none()
     }
 
     /// A custom battle (`rules::custom`), each side played as `control` says.
@@ -850,6 +850,12 @@ impl BattleView {
     /// The player plays `team`'s units now (not while he watches).
     fn human(&self, team: Team) -> bool {
         !self.watch && self.control[team.index()] == Control::Player
+    }
+
+    /// Who plays the unit `id` now: the side its mark gives it (beta 1.2.1's Control,
+    /// 0x47a6813), else its own. An Amok unit belongs to no side, so the computer plays it.
+    fn human_plays(&self, id: usize) -> bool {
+        self.battle.commander(id).is_some_and(|team| self.human(team))
     }
 
     /// Nobody human plays: the watched quick battle, or a custom battle of AI against AI.
@@ -1050,7 +1056,7 @@ impl BattleView {
     /// player handed his side over).
     fn max_plays(&self) -> bool {
         let b = &self.battle;
-        b.max_ai() && b.active().is_some_and(|a| !self.human(b.fighters[a].team))
+        b.max_ai() && b.active().is_some_and(|a| !self.human_plays(a))
     }
 
     /// The side whose next decision «Максимум» thinks about now: the acting unit's when the
@@ -1060,7 +1066,13 @@ impl BattleView {
         if !b.max_ai() || b.outcome() != Outcome::Ongoing {
             return None;
         }
-        let acting = b.fighters[b.active()?].team;
+        // A thinker serves the units that stand on its side (`MaxThinker::poll`), whoever a mark
+        // of beta 1.2.1 makes their player (0x47a6813): the same side `max_move` asks.
+        let active = b.active()?;
+        let acting = b.fighters[active].team;
+        if !self.human_plays(active) {
+            return Some(acting);
+        }
         [acting, acting.other()].into_iter().find(|&t| !self.human(t))
     }
 
@@ -1224,9 +1236,9 @@ impl BattleView {
             self.next_speed();
         } else if self.fx.is_none() {
             if let Some(active) = self.battle.active() {
-                if self.feed.is_some() && self.battle.fighters[active].team == Team::Player {
+                if self.feed.is_some() && self.battle.commander(active) == Some(Team::Player) {
                     self.fx = self.replay_act(l, active);
-                } else if self.human(self.battle.fighters[active].team) {
+                } else if self.human_plays(active) {
                     self.player_input(l, active);
                 } else {
                     // The computer's unit acts as soon as the last animation ends: Battle_Step
@@ -1559,8 +1571,8 @@ impl BattleView {
         // 0x4c5fee, the arrow for the player's 0x4c5ab0): while the battle's last action
         // plays, the clock stays if the computer's unit made it.
         let enemy = match &self.fx {
-            Some(fx) if b.outcome() != Outcome::Ongoing => !self.human(b.fighters[fx.actor].team),
-            _ => b.outcome() == Outcome::Ongoing && b.active().is_some_and(|a| !self.human(b.fighters[a].team)),
+            Some(fx) if b.outcome() != Outcome::Ongoing => !self.human_plays(fx.actor),
+            _ => b.outcome() == Outcome::Ongoing && b.active().is_some_and(|a| !self.human_plays(a)),
         };
         let pausing = self.fx.as_ref().is_some_and(|f| matches!(f.kind, FxKind::Pass));
         super::cursor::battle_pointer(enemy, pausing, self.hold.is_some())
@@ -1639,10 +1651,10 @@ impl BattleView {
         let b = &self.battle;
         let k = l.k;
         let active = b.active();
-        // The side whose unit the player moves now (both sides, turn about, in a custom
-        // battle of player against player).
+        // The side the active unit stands on, and whether the player plays it now (its own
+        // side, or the side its mark gives it: beta 1.2.1's Control, 0x47a6813).
         let acting = active.map(|a| b.fighters[a].team);
-        let player_turn = acting.is_some_and(|t| self.human(t)) && self.fx.is_none();
+        let player_turn = active.is_some_and(|a| self.human_plays(a)) && self.fx.is_none();
         let (targets, moves) = match (player_turn, active) {
             // `moves` keeps the player's side to the cells the screen shows (Battle::shows_move).
             (true, Some(a)) => (b.targets(a), b.moves(a)),
@@ -1717,30 +1729,34 @@ impl BattleView {
             let p = p + shake;
             let hovered = hovered_cell == Some((f.team, f.slot));
             // The original's highlight states (4c57bc): the actor "current" (also while its
-            // action plays); on the player's turn its own side's cells it can act on "can act",
-            // the hostile targets "enemy" and the one under the mouse "aimed" (4c3e58); on the
-            // AI's turn its target "aimed" on the other side, "own target" on its own.
+            // action plays); on the player's turn the targets light by their action's kind, not by
+            // side (a mark lets a unit act on its own: beta 1.2.1's Control, 0x47a6813) — friendly
+            // "can act", the hostile ones "enemy" and the one under the mouse "aimed" (4c3e58); on
+            // the AI's turn its target "aimed" when the action is hostile, "own target" when
+            // friendly.
             let current = self.fx.as_ref().map(|fx| fx.actor).or(active);
-            let fx_target = self.fx.as_ref().and_then(|fx| match &fx.kind {
-                FxKind::Act { hit, .. } => Some(hit.target),
+            let fx_hit = self.fx.as_ref().and_then(|fx| match &fx.kind {
+                FxKind::Act { hit, .. } => Some((hit.target, hit.kind.is_hostile())),
                 _ => None,
             });
+            // What a click on this target does, by its action's kind rather than by side: a mark
+            // lets a unit act on its own side (beta 1.2.1's Control, 0x47a6813).
+            let hostile = targets.contains(&i) && active.is_some_and(|a| b.options(a, i).first().is_some_and(|k| k.is_hostile()));
             let lit = if Some(i) == current {
                 Some(chrome::Lit::Current)
             } else if targets.contains(&i) {
-                Some(match (Some(f.team) == acting, hovered) {
-                    (true, _) => chrome::Lit::CanAct,
-                    (false, true) => chrome::Lit::Aimed,
-                    (false, false) => chrome::Lit::Enemy,
+                Some(match (hostile, hovered) {
+                    (false, _) => chrome::Lit::CanAct,
+                    (true, true) => chrome::Lit::Aimed,
+                    (true, false) => chrome::Lit::Enemy,
                 })
-            } else if fx_target == Some(i) {
-                let side = current.map(|c| self.fighter(c).team);
-                Some(if Some(f.team) == side { chrome::Lit::OwnTarget } else { chrome::Lit::Aimed })
+            } else if let Some((_, hostile_kind)) = fx_hit.filter(|&(t, _)| t == i) {
+                Some(if hostile_kind { chrome::Lit::Aimed } else { chrome::Lit::OwnTarget })
             } else {
                 None
             };
             let order = queue.iter().position(|&q| q == i);
-            let aimed_friend = hovered && targets.contains(&i) && Some(f.team) == acting;
+            let aimed_friend = hovered && targets.contains(&i) && !hostile;
             self.draw_card(l, assets, i, p, lit, aimed_friend, order, now, pulse_ms);
         }
         // The units sitting out this fight (`Battle::sitting`, «Не участвует в этом бою»): their portrait under
@@ -1831,11 +1847,12 @@ impl BattleView {
         }
     }
 
-    /// The unit the player moves now: the active unit, of a side the player plays, while no action
-    /// animates (the same test `draw` makes for the targets and the strip's text).
+    /// The unit the player moves now: the active unit the player plays (its own side, or the
+    /// side its mark gives it: beta 1.2.1's Control, 0x47a6813), while no action animates (the
+    /// same test `draw` makes for the targets and the strip's text).
     fn player_turn_unit(&self) -> Option<usize> {
         let a = self.battle.active()?;
-        (self.human(self.battle.fighters[a].team) && self.fx.is_none()).then_some(a)
+        (self.human_plays(a) && self.fx.is_none()).then_some(a)
     }
 
     /// The strip's text: the last action, or what the player can do.
@@ -2289,10 +2306,12 @@ impl BattleView {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use razdor::rules::content::{Content, HeroClass};
+    use razdor::rules::content::{Bonus, Build, Content, GlobalOptions, HeroClass, Nature, StatMods, UnitDef, UnitId};
     use razdor::rules::game::{Foe, Game};
+    use razdor::rules::units::Unit;
 
     use super::*;
 
@@ -2838,6 +2857,196 @@ mod tests {
         // Player against player: each side's units are the player's.
         let view = BattleView::custom(bandit_camp().battle, [Control::Player, Control::Player]);
         assert!(view.human(Team::Player) && view.human(Team::Enemy) && !view.watching());
+    }
+
+    /// The testkit's `unit` (the lib's test module is invisible to the bin crate): every field
+    /// the rules read, as content.rs's testkit builds it.
+    fn unit(id: u32, name: &str) -> UnitDef {
+        UnitDef {
+            id,
+            name: name.to_string(),
+            description: String::new(),
+            icon_index: 0,
+            cost: 50,
+            cost_multiplier: 100,
+            cost_gold_div: 1,
+            start_experience: 60,
+            level_multiplier: 140,
+            hits: 50,
+            attack_blow: 0,
+            attack_shot: 0,
+            magic_power: 0,
+            defence_blow: 0,
+            defence_shot: 0,
+            protect_life: 0,
+            protect_death: 0,
+            protect_elemental: 0,
+            initiative: 10,
+            manevres: 1,
+            regen: 0,
+            vampirism: 0,
+            magic: None,
+            magic_direction: None,
+            nature: Nature::Normal,
+            bonus: None,
+            surrender: 0,
+            upgrades: Vec::new(),
+            level_up: StatMods::new(),
+            evasion: None,
+            min_magic_power: None,
+            mana_drain: None,
+            always_first: false,
+            force_row: 0,
+            eternal_maneuvers: false,
+            tent_no_buff: false,
+            magic_moves: 0,
+            ghost_limit: 0,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    fn warrior(id: u32, atk: i32, def: i32) -> UnitDef {
+        UnitDef { attack_blow: atk, defence_blow: def, defence_shot: def, ..unit(id, &format!("warrior{id}")) }
+    }
+
+    fn bonus(id: u32, b: Bonus, base: UnitDef) -> UnitDef {
+        UnitDef { id, bonus: Some(b), ..base }
+    }
+
+    /// Beta 1.2.1 content of `units`: the build's rules, the mark rounds at 0 (a mark lasts
+    /// to the battle's end).
+    fn beta(units: Vec<UnitDef>) -> Arc<Content> {
+        let mut opts = GlobalOptions::default();
+        opts.build = Build::CommunityBeta121;
+        opts.drain_rule = opts.build.drain_rule();
+        Arc::new(Content::new(units, vec![], vec![], opts, Formation::WIDE))
+    }
+
+    /// The battle of the player's `(id, slot)` list against the enemies': the player's units
+    /// first in squad order, then the enemies (the fighter indices), begun.
+    fn beta_battle(c: &Arc<Content>, player: &[(u32, Slot)], enemies: &[(u32, Slot)]) -> Battle {
+        let squad: Vec<Unit> = player.iter().map(|&(id, s)| Unit::new(c, UnitId(id), s)).collect();
+        let p: Vec<_> = squad.iter().enumerate().collect();
+        let e: Vec<Unit> = enemies.iter().map(|&(id, s)| Unit::new(c, UnitId(id), s)).collect();
+        let mut bt = Battle::new(c.clone(), &p, &e, Team::Player);
+        bt.begin();
+        bt
+    }
+
+    /// Makes `id` the active fighter by skipping others (fails after a while).
+    fn turn_of(bt: &mut Battle, id: usize) {
+        for _ in 0..200 {
+            if bt.active() == Some(id) {
+                return;
+            }
+            bt.skip();
+        }
+        panic!("fighter {id} never gets a turn");
+    }
+
+    /// The player's Control warrior takes an enemy over (beta: 0x47a6813): the marked enemy
+    /// unit is the player's to play — it strikes its own side within the melee's reach
+    /// (0x47a610c), steps on its own side's grid and passes like any player's unit.
+    #[test]
+    fn the_players_control_takes_an_enemy_over() {
+        // The Control warrior (30/5) beside the enemy punching bag (200 hits, 3 actions);
+        // the second enemy stands within the melee's reach of both.
+        let c = beta(vec![bonus(10, Bonus::Control, warrior(10, 30, 5)), UnitDef { hits: 200, manevres: 3, ..warrior(18, 10, 0) }, warrior(19, 1, 0)]);
+        let mut view = BattleView::new(beta_battle(&c, &[(10, Slot::new(Row::Front, 2))], &[(18, Slot::new(Row::Front, 1)), (19, Slot::new(Row::Front, 2))]));
+        // The warrior's initiative (11, the player's +1) takes turn 1; its blow marks the enemy.
+        assert_eq!(view.battle.active(), Some(0));
+        view.battle.act(1).unwrap();
+        turn_of(&mut view.battle, 1);
+        assert_eq!(view.battle.commander(1), Some(Team::Player), "the mark gives the side");
+        assert!(view.human_plays(1), "the player plays the marked enemy unit");
+        // The click on the second enemy's card acts: its own side within the melee's reach.
+        assert_eq!(view.battle.options(1, 2), vec![ActionKind::Melee]);
+        view.battle.act_with(2, ActionKind::Melee).unwrap();
+        assert!(view.battle.fighters[2].hp < 50, "the blow on its own side lands");
+        // The click on an empty cell of its own side moves it (the enemy grid keeps the
+        // wide row's blocks); the click on its own card, with no option, passes.
+        assert!(view.battle.moves(1).contains(&Slot::new(Row::Front, 0)));
+        view.battle.move_active(Slot::new(Row::Front, 0)).unwrap();
+        assert!(view.battle.options(1, 1).is_empty(), "its own card offers nothing");
+        view.battle.pass();
+        assert_eq!(view.battle.fighters[1].actions, 0, "its last action ends the turn");
+        assert_eq!(view.battle.active(), Some(2), "the second enemy takes the turn");
+    }
+
+    /// «Максимум» plays a marked unit whoever its side is: the look-ahead and the move ask the
+    /// same thinker, so the move comes (also where no side is the computer's).
+    #[test]
+    fn max_plays_an_amok_unit_where_the_player_plays_both_sides() {
+        let c = beta(vec![warrior(90, 1, 0), bonus(91, Bonus::Amok, warrior(91, 30, 5))]);
+        for control in [[Control::Player, Control::Ai], [Control::Player, Control::Player]] {
+            let mut bt = beta_battle(&c, &[(90, Slot::new(Row::Front, 2))], &[(91, Slot::new(Row::Front, 1))]);
+            bt.set_max_ai(true);
+            let mut view = BattleView::custom(bt, control);
+            turn_of(&mut view.battle, 1);
+            view.battle.act(0).unwrap();
+            turn_of(&mut view.battle, 0);
+            assert!(view.max_plays());
+            assert_eq!(view.max_side(), Some(Team::Player), "the side the unit stands on");
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                view.max_think_ahead();
+                if view.max_move().is_some() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < end, "the move never comes");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+
+    /// An Amok mark belongs to no side (beta: 0x47a6813): the computer plays the marked unit,
+    /// even where the player plays both sides.
+    #[test]
+    fn an_amok_mark_belongs_to_no_side() {
+        // The Amok warrior (30/5) marks the weak bystander with its blow (0x47a6531).
+        let c = beta(vec![warrior(90, 1, 0), bonus(91, Bonus::Amok, warrior(91, 30, 5))]);
+        let marked = |control: [Control; 2]| {
+            let mut view = BattleView::custom(beta_battle(&c, &[(90, Slot::new(Row::Front, 2))], &[(91, Slot::new(Row::Front, 1))]), control);
+            turn_of(&mut view.battle, 1);
+            view.battle.act(0).unwrap();
+            assert_eq!(view.battle.commander(0), None, "an Amok unit has no side");
+            view
+        };
+        let view = marked([Control::Player, Control::Ai]);
+        assert!(view.human(Team::Player), "the player plays his side");
+        assert!(!view.human_plays(0), "the computer plays the marked unit");
+        let view = marked([Control::Player, Control::Player]);
+        assert!(view.human(Team::Player) && view.human(Team::Enemy));
+        assert!(!view.human_plays(0), "not even where the player plays both sides");
+    }
+
+    /// A Control mark gives the side of the unit that marked it (beta: 0x47a6813): the
+    /// player's unit under the enemy's Control is the enemy's to play.
+    #[test]
+    fn the_enemys_control_takes_the_players_unit_over() {
+        let c = beta(vec![warrior(90, 1, 0), bonus(91, Bonus::Control, warrior(91, 30, 5))]);
+        let mut view = BattleView::new(beta_battle(&c, &[(90, Slot::new(Row::Front, 2))], &[(91, Slot::new(Row::Front, 1))]));
+        assert!(view.human_plays(0), "unmarked, the player plays his own unit");
+        turn_of(&mut view.battle, 1);
+        view.battle.act(0).unwrap();
+        assert_eq!(view.battle.commander(0), Some(Team::Enemy), "the mark gives the marker's side");
+        assert!(!view.human_plays(0), "the enemy's AI plays it now");
+    }
+
+    /// Without a mark every unit is played by its own side (beta: 0x47a6813): the screen
+    /// behaves as before the beta's marks.
+    #[test]
+    fn without_a_mark_every_unit_is_played_by_its_own_side() {
+        let c = beta(vec![warrior(10, 30, 5), warrior(11, 20, 0), warrior(18, 10, 0), warrior(19, 10, 0)]);
+        let armies = || beta_battle(&c, &[(10, Slot::new(Row::Front, 2)), (11, Slot::new(Row::Back, 2))], &[(18, Slot::new(Row::Front, 1)), (19, Slot::new(Row::Front, 2))]);
+        let view = BattleView::new(armies());
+        for (id, f) in view.battle.fighters.iter().enumerate() {
+            assert_eq!(view.human_plays(id), view.human(f.team), "fighter {id}");
+        }
+        let view = BattleView::custom(armies(), [Control::Player, Control::Player]);
+        for (id, _) in view.battle.fighters.iter().enumerate() {
+            assert!(view.human_plays(id), "both sides are the player's in a custom battle");
+        }
     }
 
     /// РК1's ruins (`rk1-day1.jsonl` to step 29): the militia's blow on the swordsman at

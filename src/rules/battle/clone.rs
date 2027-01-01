@@ -35,10 +35,13 @@ impl Clone for Fighter {
             cur_initiative: 0,
             regen: 0,
             bleed: 0,
+            debt: 0,
+            owed: 0,
             reserve_move: false,
             suicided: false,
             surrender: 0,
             surrendered: false,
+            mark: None,
             tactical: 0,
             role: self.role,
             useful: 0,
@@ -79,10 +82,13 @@ impl Clone for Fighter {
             cur_initiative,
             regen,
             bleed,
+            debt,
+            owed,
             reserve_move,
             suicided,
             surrender,
             surrendered,
+            mark,
             tactical,
             role,
             useful,
@@ -117,10 +123,13 @@ impl Clone for Fighter {
         self.cur_initiative = *cur_initiative;
         self.regen = *regen;
         self.bleed = *bleed;
+        self.debt = *debt;
+        self.owed = *owed;
         self.reserve_move = *reserve_move;
         self.suicided = *suicided;
         self.surrender = *surrender;
         self.surrendered = *surrendered;
+        self.mark = *mark;
         self.tactical = *tactical;
         self.role = *role;
         self.useful = *useful;

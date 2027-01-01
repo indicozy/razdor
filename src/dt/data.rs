@@ -180,7 +180,8 @@ impl Nature {
 
 /// A unit's special ability. The 21 vanilla bonuses in UI order (`BonusN` index 1..=21), then
 /// the 31 Community Update bonuses (index 22..=52, in the order the executable lists their
-/// tokens), then any other token.
+/// tokens), then the 16 Community Update beta 1.2.1's own (index 53..=68, in the beta exe's
+/// order), then any other token.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Bonus {
     SpearDefense,
@@ -269,6 +270,29 @@ pub enum Bonus {
     EternalGift,
     /// Once per battle survives a lethal blow, healed and stronger.
     FateGift,
+    // Community Update beta 1.2.1: the patch's own tokens, in the beta exe's order. Only the
+    // ones a battle rule knows have an effect; the rest read as no effect, as HoldLine does.
+    /// +25% attack and defence to each own-side neighbour beside it (beta: 0x47901f0).
+    Vanguard,
+    LifeDebt,
+    Redirect,
+    Herbalist,
+    /// Its blows add a share of the attack past the target's life protection (beta: 0x4790e64).
+    HolyBlades,
+    /// Its blows add a share of the attack past the target's death protection (beta: 0x4790e64).
+    DarkBlades,
+    /// Its blows add a share of the attack past the target's elemental protection (beta: 0x4790e64).
+    ElementalBlades,
+    /// No poison ever takes hold on it (beta: 0x4790590).
+    Immunity,
+    LifeEnchant,
+    DeathEnchant,
+    ElementalEnchant,
+    WarEconomy,
+    MasterMerchant,
+    Amok,
+    Taunt,
+    Control,
     /// Any other token, kept verbatim.
     Other(String),
 }
@@ -334,9 +358,30 @@ impl Bonus {
         Bonus::FateGift,
     ];
 
+    /// The Community Update beta 1.2.1's own bonuses; `BETA[i]` has index `i + 53` (the beta's
+    /// token table continues the Community 1.2's, 0x48efd0).
+    pub const BETA: [Bonus; 16] = [
+        Bonus::Vanguard,
+        Bonus::LifeDebt,
+        Bonus::Redirect,
+        Bonus::Herbalist,
+        Bonus::HolyBlades,
+        Bonus::DarkBlades,
+        Bonus::ElementalBlades,
+        Bonus::Immunity,
+        Bonus::LifeEnchant,
+        Bonus::DeathEnchant,
+        Bonus::ElementalEnchant,
+        Bonus::WarEconomy,
+        Bonus::MasterMerchant,
+        Bonus::Amok,
+        Bonus::Taunt,
+        Bonus::Control,
+    ];
+
     /// Every known bonus, by index.
     pub fn known() -> impl Iterator<Item = &'static Bonus> {
-        Bonus::VANILLA.iter().chain(Bonus::COMMUNITY.iter())
+        Bonus::VANILLA.iter().chain(Bonus::COMMUNITY.iter()).chain(Bonus::BETA.iter())
     }
 
     /// Parse an ini token, exactly; unknown tokens become [`Bonus::Other`].
@@ -344,7 +389,7 @@ impl Bonus {
         Bonus::known_token(s).unwrap_or_else(|| Bonus::Other(s.to_string()))
     }
 
-    /// One of the 52 names the loader knows, compared exactly (0x48efd0); anything else is 0,
+    /// One of the 68 names the loader knows, compared exactly (0x48efd0); anything else is 0,
     /// no bonus.
     pub fn known_token(s: &str) -> Option<Bonus> {
         Bonus::known().find(|b| b.token() == s).cloned()
@@ -405,6 +450,22 @@ impl Bonus {
             Bonus::Assault => "Assault",
             Bonus::EternalGift => "EternalGift",
             Bonus::FateGift => "FateGift",
+            Bonus::Vanguard => "Vanguard",
+            Bonus::LifeDebt => "LifeDebt",
+            Bonus::Redirect => "Redirect",
+            Bonus::Herbalist => "Herbalist",
+            Bonus::HolyBlades => "HolyBlades",
+            Bonus::DarkBlades => "DarkBlades",
+            Bonus::ElementalBlades => "ElementalBlades",
+            Bonus::Immunity => "Immunity",
+            Bonus::LifeEnchant => "LifeEnchant",
+            Bonus::DeathEnchant => "DeathEnchant",
+            Bonus::ElementalEnchant => "ElementalEnchant",
+            Bonus::WarEconomy => "WarEconomy",
+            Bonus::MasterMerchant => "MasterMerchant",
+            Bonus::Amok => "Amok",
+            Bonus::Taunt => "Taunt",
+            Bonus::Control => "Control",
             Bonus::Other(s) => s,
         }
     }
@@ -414,7 +475,8 @@ impl Bonus {
         Bonus::VANILLA.iter().position(|b| b == self).map(|i| i as u8 + 1)
     }
 
-    /// Index 1..=52 of a known bonus (vanilla 1..=21, Community 22..=52), `None` for others.
+    /// Index 1..=68 of a known bonus (vanilla 1..=21, Community 22..=52, beta 1.2.1 53..=68),
+    /// `None` for others.
     pub fn index(&self) -> Option<u8> {
         Bonus::known().position(|b| b == self).map(|i| i as u8 + 1)
     }
@@ -426,11 +488,14 @@ impl Bonus {
 }
 
 /// The per-build load rules of the unit and artefact data: an older build's exe does not know
-/// the bonus tokens it lacks (they read as no bonus, as an unknown token does), and does not
-/// read the per-type `Evasion`, `ManaDrain` and `MinMagicPower` (evolution-mod.md §1, 0x48f5ce,
-/// 0x48f580). Community 1.2 keeps all of them.
+/// the bonus tokens it lacks (they read as no bonus, as an unknown token does; the beta 1.2.1's
+/// own tokens are known to the beta only), and does not read the per-type `Evasion`,
+/// `ManaDrain`, `MinMagicPower` or the beta's own `AlwaysFirst`, `ForceRow`, `EternalManeuvers`,
+/// `TentNoBuff`, `MagicMoves` and `GhostLimit` (evolution-mod.md §1, 0x48f5ce, 0x48f580).
+/// Community 1.2 keeps the first three; the beta 1.2.1 keeps all of them.
 pub fn apply_build(units: &mut [UnitDef], artefacts: &mut [ArtefactDef], build: Build) {
-    if build.has_12_features() {
+    // The beta's exe knows every token and key: nothing is dropped.
+    if build.has_beta_features() {
         return;
     }
     let lacks = |b: &mut Option<Bonus>| {
@@ -440,9 +505,19 @@ pub fn apply_build(units: &mut [UnitDef], artefacts: &mut [ArtefactDef], build: 
     };
     for u in units.iter_mut() {
         lacks(&mut u.bonus);
-        u.evasion = None;
-        u.min_magic_power = None;
-        u.mana_drain = None;
+        // `AlwaysFirst` is the beta's own key: every other build reads it as no.
+        u.always_first = false;
+        // The beta 1.2.1's own unit keys: every other build reads them as 0 / no.
+        u.force_row = 0;
+        u.eternal_maneuvers = false;
+        u.tent_no_buff = false;
+        u.magic_moves = 0;
+        u.ghost_limit = 0;
+        if !build.has_12_features() {
+            u.evasion = None;
+            u.min_magic_power = None;
+            u.mana_drain = None;
+        }
     }
     for a in artefacts.iter_mut() {
         lacks(&mut a.bonus);
@@ -738,6 +813,23 @@ pub struct UnitDef {
     pub min_magic_power: Option<i32>,
     /// Community: magic power lost per battle turn.
     pub mana_drain: Option<i32>,
+    /// Community Update beta 1.2.1: the type acts first whatever its initiative; the ini key
+    /// `AlwaysFirst`, any non-zero value is true.
+    pub always_first: bool,
+    /// Community Update beta 1.2.1: the row the type is placed in; the ini key `ForceRow`, a
+    /// value above 3 counts as 0. Read by the beta's exe only.
+    pub force_row: i32,
+    /// Community Update beta 1.2.1: an EternalGift Elemental bless/curse changes the target's
+    /// base Manevres for good; the ini key `EternalManeuvers`, any non-zero value is true.
+    pub eternal_maneuvers: bool,
+    /// Community Update beta 1.2.1: the ini key `TentNoBuff`, any non-zero value is true.
+    pub tent_no_buff: bool,
+    /// Community Update beta 1.2.1: the cap on the actions Elemental magic gives or takes; the
+    /// ini key `MagicMoves`, a key of 0 counts as 3.
+    pub magic_moves: i32,
+    /// Community Update beta 1.2.1: the cap on a Ghost's killing curse; the ini key
+    /// `GhostLimit`, a key of 0 is no cap.
+    pub ghost_limit: i32,
     /// Keys not listed above.
     pub extra: BTreeMap<String, String>,
 }
@@ -786,6 +878,12 @@ impl UnitDef {
             evasion: f.opt_int("Evasion"),
             min_magic_power: f.opt_int("MinMagicPower"),
             mana_drain: f.opt_int("ManaDrain"),
+            always_first: f.int("AlwaysFirst") != 0,
+            force_row: Some(f.int("ForceRow")).filter(|r| (0..=3).contains(r)).unwrap_or(0),
+            eternal_maneuvers: f.int("EternalManeuvers") != 0,
+            tent_no_buff: f.int("TentNoBuff") != 0,
+            magic_moves: f.int("MagicMoves").clamp(0, 255),
+            ghost_limit: f.int("GhostLimit").clamp(0, 255),
             extra: BTreeMap::new(),
         };
         f.warnings_into(warnings);
@@ -1171,8 +1269,12 @@ impl Build {
         }
     }
 
-    /// Whether the build's exe has this bonus token (its token table, c27df8).
+    /// Whether the build's exe has this bonus token (its token table, c27df8). The beta 1.2.1's
+    /// own tokens are known to the beta only; the older builds read them as no bonus.
     pub fn has_bonus(self, b: &Bonus) -> bool {
+        if Bonus::BETA.contains(b) {
+            return self.has_beta_features();
+        }
         self.has_12_features() || !matches!(b, Bonus::Assault | Bonus::EternalGift | Bonus::FateGift | Bonus::Flying | Bonus::NoHeal | Bonus::PreventiveStrike)
     }
 }
@@ -1201,6 +1303,10 @@ pub struct GlobalOptions {
     pub row2_def: i32,
     /// Battle turn limit.
     pub battle_end_turn: i32,
+    /// Community beta 1.2.1: rounds a mark lasts, 0 ends it with the battle (0x47a67ef).
+    pub amok_rounds: i32,
+    pub taunt_rounds: i32,
+    pub control_rounds: i32,
     pub zero_density: i32,
     /// Heal cost in percent of unit cost.
     pub healing_const: i32,
@@ -1319,6 +1425,9 @@ impl Default for GlobalOptions {
             crazy_ai: 0,
             row2_def: 5,
             battle_end_turn: 25,
+            amok_rounds: 0,
+            taunt_rounds: 0,
+            control_rounds: 0,
             zero_density: 5,
             healing_const: 50,
             healing_time: 60,
@@ -1405,6 +1514,9 @@ impl GlobalOptions {
         set(&mut o.crazy_ai, "CrazyAI");
         set(&mut o.row2_def, "Row2Def");
         set(&mut o.battle_end_turn, "BattleEndTurn");
+        set(&mut o.amok_rounds, "AmokRounds");
+        set(&mut o.taunt_rounds, "TauntRounds");
+        set(&mut o.control_rounds, "ControlRounds");
         set(&mut o.zero_density, "ZeroDensity");
         set(&mut o.healing_const, "HealingConst");
         set(&mut o.healing_time, "HealingTime");
@@ -1664,6 +1776,78 @@ Evasion=15\r\n";
         assert_eq!(Bonus::parse("Telepathy"), Bonus::Other("Telepathy".into()));
         assert_eq!(Bonus::parse("Telepathy").index(), None);
         assert_eq!(Nature::People.index(), 6);
+    }
+
+    #[test]
+    fn the_beta_tokens_and_the_always_first_key() {
+        // The beta 1.2.1's own 16 tokens continue the Community 1.2's table (0x48efd0).
+        assert_eq!(Bonus::BETA.len(), 16);
+        assert_eq!(Bonus::known().count(), 68);
+        assert_eq!(Bonus::Vanguard.index(), Some(53));
+        assert_eq!(Bonus::Control.index(), Some(68));
+        for b in Bonus::BETA {
+            assert_eq!(&Bonus::parse(b.token()), &b);
+            assert!(!b.is_community(), "{b:?} is the beta's own");
+        }
+        // Known to the beta's exe only; every other build reads them as no bonus.
+        for b in [Bonus::Vanguard, Bonus::Immunity, Bonus::Control] {
+            assert!(Build::CommunityBeta121.has_bonus(&b), "{b:?}");
+            assert!(!Build::Community12.has_bonus(&b), "{b:?}");
+            assert!(!Build::OlderCommunity.has_bonus(&b), "{b:?}");
+        }
+        // `AlwaysFirst`: any non-zero value is true, an absent key reads as no (0x47274c).
+        let unit = |keys: &str| {
+            let ini = Ini::parse(&format!(
+                "[1 Unit]\r\nGlobalIndex=1\r\nName=One\r\nStartExpirience=1\r\nCost=10\r\nHits=10\r\nAttackBlow=5\r\nBonus=Vanguard\r\n{keys}"
+            ));
+            parse_units(&ini).value
+        };
+        let on = unit("AlwaysFirst=1\r\n");
+        assert_eq!((on[0].bonus.clone(), on[0].always_first), (Some(Bonus::Vanguard), true));
+        assert!(!unit("AlwaysFirst=0\r\n")[0].always_first);
+        assert!(!unit("")[0].always_first);
+        // The beta keeps the token and the key; every other build drops them.
+        let mut units = unit("AlwaysFirst=1\r\n");
+        let mut none = Vec::new();
+        apply_build(&mut units, &mut none, Build::CommunityBeta121);
+        assert_eq!((units[0].bonus.clone(), units[0].always_first), (Some(Bonus::Vanguard), true));
+        apply_build(&mut units, &mut none, Build::Community12);
+        assert_eq!((units[0].bonus.clone(), units[0].always_first), (None, false));
+        apply_build(&mut units, &mut none, Build::OlderCommunity);
+        assert_eq!((units[0].bonus.clone(), units[0].always_first), (None, false));
+    }
+
+    #[test]
+    fn beta_the_five_new_unit_keys() {
+        // The beta 1.2.1's own unit keys: `ForceRow`, `EternalManeuvers`, `TentNoBuff`,
+        // `MagicMoves` and `GhostLimit`, read loosely like every other number.
+        let unit = |keys: &str| {
+            let ini = Ini::parse(&format!(
+                "[1 Unit]\r\nGlobalIndex=1\r\nName=One\r\nStartExpirience=1\r\nCost=10\r\nHits=10\r\nAttackBlow=5\r\n{keys}"
+            ));
+            parse_units(&ini).value
+        };
+        let five = |u: &UnitDef| (u.force_row, u.eternal_maneuvers, u.tent_no_buff, u.magic_moves, u.ghost_limit);
+        let u = &unit("ForceRow=2\r\nEternalManeuvers=1\r\nTentNoBuff=2\r\nMagicMoves=5\r\nGhostLimit=90\r\n")[0];
+        assert_eq!(five(u), (2, true, true, 5, 90));
+        // The two flags: any non-zero value is true, an absent key reads as no.
+        assert!(unit("EternalManeuvers=7\r\n")[0].eternal_maneuvers);
+        assert!(!unit("EternalManeuvers=0\r\n")[0].eternal_maneuvers);
+        assert!(!unit("")[0].eternal_maneuvers);
+        assert!(unit("TentNoBuff=-1\r\n")[0].tent_no_buff, "any non-zero value is true");
+        // The exe keeps each as 0..=255 (0x47274c) and a ForceRow above 3 as 0. MagicMoves'
+        // 0-is-3 and GhostLimit's 0-is-no-cap live where they are read.
+        let raw = &unit("ForceRow=9\r\nMagicMoves=-2\r\nGhostLimit=0\r\n")[0];
+        assert_eq!((raw.force_row, raw.magic_moves, raw.ghost_limit), (0, 0, 0));
+        // The beta keeps the five keys; every other build reads them as 0 / no.
+        let mut units = unit("ForceRow=2\r\nEternalManeuvers=1\r\nTentNoBuff=1\r\nMagicMoves=5\r\nGhostLimit=90\r\n");
+        let mut none = Vec::new();
+        apply_build(&mut units, &mut none, Build::CommunityBeta121);
+        assert_eq!(five(&units[0]), (2, true, true, 5, 90));
+        for build in [Build::Community12, Build::OlderCommunity] {
+            apply_build(&mut units, &mut none, build);
+            assert_eq!(five(&units[0]), (0, false, false, 0, 0), "{build:?}");
+        }
     }
 
     #[test]

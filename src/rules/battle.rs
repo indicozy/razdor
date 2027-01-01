@@ -84,6 +84,24 @@ const STUN_PERCENT: i32 = 30;
 /// shot path returns at 0x48b2cf).
 const OLD_STUN_BLOW_PERCENT: i32 = 25;
 const OLD_STUN_MAGIC_PERCENT: i32 = 21;
+/// Beta 1.2.1's `Vanguard` (beta: 0x47901f0): the attack and defence percent of a living
+/// own-side neighbour beside the unit: +25 with the neighbour's `Vanguard`, +33 with its
+/// `Bastion`.
+const BETA_VANGUARD_PERCENT: i32 = 25;
+const BETA_VANGUARD_BASTION_PERCENT: i32 = 33;
+/// Beta 1.2.1's `HoldLine` (beta: 0x47902a6): the attack and defence percent per living
+/// `HoldLine` unit of the unit's own front or back row, itself included: +25 each.
+const BETA_HOLD_LINE_PERCENT: i32 = 25;
+/// Beta 1.2.1's `ArmorBreaker` per blow (beta: 0x479009f): this much of the defence goes.
+const BETA_ARMOR_BREAKER_BLOW_PERCENT: i32 = 40;
+/// Beta 1.2.1's blades (beta: 0x4790e64): a blow adds this many per ten thousand of the
+/// attack past the target's protection; `HolyBlades` uses 66 against an Undead target (the
+/// nature byte == 1 test, 0x47a3f90).
+const BETA_BLADES_PER_TEN_THOUSAND: i32 = 33;
+const BETA_BLADES_UNDEAD_PER_TEN_THOUSAND: i32 = 66;
+/// Beta 1.2.1's `CtrPoison` (beta: 0x47905e1): the striker's poison stops at −15 instead of
+/// stacking −20 a hit.
+const BETA_CTR_POISON_REGEN: i32 = -15;
 
 /// Which hit a Stun follows: a blow (melee or long strike), a shot or a spell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +307,23 @@ enum AiRole {
     Mage,
 }
 
+/// Community beta 1.2.1: the three marks a marked unit's hit can put on its target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum MarkKind {
+    Amok,
+    Taunt,
+    Control,
+}
+
+/// A mark on a unit (beta: 0x47a6083): `by` is the record index of the fighter that put it,
+/// `until` the last round it lasts, 0 for the end of the battle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Mark {
+    kind: MarkKind,
+    until: u32,
+    by: usize,
+}
+
 #[derive(Debug)]
 pub struct Fighter {
     pub unit: UnitId,
@@ -343,6 +378,13 @@ pub struct Fighter {
     pub regen: i32,
     /// Community `Bleed`: % of AB + AS + MP lost at each action start (0 = not bleeding).
     pub bleed: i32,
+    /// Community `LifeDebt` (beta: 0x4791461): the damage of a hit goes to the debt instead of
+    /// the HP, and the regeneration drops by the rise of the owed percent.
+    debt: i32,
+    /// The owed percent of the debt: min(999, (100 × debt + max/2) / max). At the unit's own
+    /// regeneration (beta: 0x4791504) it returns to the regeneration, the debt comes due and
+    /// both go back to 0.
+    owed: i32,
     /// May still move into or out of the reserve this turn.
     reserve_move: bool,
     /// Community `Suicide`: struck its blow and waits for its removal. Its HP is 0 (unless its
@@ -353,6 +395,8 @@ pub struct Fighter {
     pub surrender: i32,
     /// Left the field by surrendering.
     pub surrendered: bool,
+    /// The Community beta 1.2.1 mark this unit carries (Amok, Taunt, Control; 0x47a6083).
+    mark: Option<Mark>,
     /// Tactical cost at the start (experience.md §1), for the sides' strength.
     pub tactical: i32,
     /// Role in the side's strength sum, set at the start.
@@ -403,11 +447,14 @@ impl Fighter {
             actions: 0,
             cur_initiative: 0,
             bleed: 0,
+            debt: 0,
+            owed: 0,
             reserve_move: true,
             suicided: false,
             // A byte: the side test is "not 0" and the mana adds the bytes (48b6ba, 48bfb4).
             surrender: content.unit(unit.def).surrender as u8 as i32,
             surrendered: false,
+            mark: None,
             tactical: 1,
             role: Role::Melee,
             useful: 0,
@@ -773,26 +820,41 @@ const PIERCE_MELEE: [Bonus; 4] = [Bonus::ArmorIgnore, Bonus::VampirsGist, Bonus:
 const PIERCE_SHOT: [Bonus; 3] = [Bonus::ArmorIgnore, Bonus::Artillery, Bonus::PoisonArmorIgnore];
 
 /// A blessing of power `p` in `school` on a unit that has an attack (before the target's
-/// nature and attack are taken into account).
-pub fn bless_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32) -> Buff {
+/// nature and attack are taken into account). `magic_moves` is the caster type's `MagicMoves`
+/// key, the cap on the Elemental actions (a key of 0 counts as 3).
+pub fn bless_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32, magic_moves: i32) -> Buff {
     let (bm, bn, w) = (o.bless_main_spell.max(1), o.bless_next_spell.max(1), o.wizard_main_spell.max(1));
     match school {
         MagicSchool::Life => Buff { defence: 3 * p / (2 * bm) + 1, attack: 3 * p / (2 * bn), ..Buff::default() },
-        MagicSchool::Elemental => Buff { actions: actions_for(o.build, p), initiative: p / w + 1, ..Buff::default() },
+        MagicSchool::Elemental => Buff { actions: actions_for(o.build, p, magic_moves), initiative: p / w + 1, ..Buff::default() },
         MagicSchool::Death => Buff { attack: p / bm + 1, defence: p / bn, ..Buff::default() },
     }
 }
 
 /// A curse of hostile power `p` (already reduced by the target's protection) in `school`,
-/// on a unit that has an attack.
-pub fn curse_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32) -> Buff {
+/// on a unit that has an attack. `magic_moves` caps the Elemental actions (a key of 0 counts 3).
+pub fn curse_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32, magic_moves: i32) -> Buff {
     let (cm, cn, w) = (o.curse_main_spell.max(1), o.curse_next_spell.max(1), o.wizard_main_spell.max(1));
     // Life divides by the integer ⅔ of CurseMainSpell (4ed3a8) and a fixed 10 (4ed3b0).
     let life = (2 * cm / 3).max(1);
     match school {
         MagicSchool::Life => Buff { defence: -(p / life + 1), attack: -(p / 10), ..Buff::default() },
-        MagicSchool::Elemental => Buff { actions: -actions_for(o.build, p), initiative: -(1 + p / w), ..Buff::default() },
+        MagicSchool::Elemental => Buff { actions: -actions_for(o.build, p, magic_moves), initiative: -(1 + p / w), ..Buff::default() },
         MagicSchool::Death => Buff { attack: -(1 + p / cm), defence: -(p / cn), ..Buff::default() },
+    }
+}
+
+/// The beta 1.2.1's enchant (beta: 0x4790fe6): a curse-like effect of hostile power `p` (after
+/// the target's protection) in `school` that a physical hit carries. No actions; the curse's
+/// divisors.
+fn enchant_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32) -> Buff {
+    let (cm, cn, w) = (o.curse_main_spell.max(1), o.curse_next_spell.max(1), o.wizard_main_spell.max(1));
+    // Life divides by the integer ⅔ of CurseMainSpell (4ed3a8) and a fixed 10 (4ed3b0).
+    let life = (2 * cm / 3).max(1);
+    match school {
+        MagicSchool::Life => Buff { defence: -(p / life + 1), attack: -(p / 10), ..Buff::default() },
+        MagicSchool::Death => Buff { attack: -(1 + p / cm), defence: -(p / cn), ..Buff::default() },
+        MagicSchool::Elemental => Buff { initiative: -(1 + p / w), ..Buff::default() },
     }
 }
 
@@ -806,9 +868,27 @@ fn actions_of_power(p: i32) -> i32 {
     }
 }
 
+/// The beta 1.2.1's steps (0x48b716b): Community 1.2's 3 carried on to 4, 5 and 6.
+fn beta_actions_of_power(p: i32) -> i32 {
+    match p {
+        ..=19 => 0,
+        20..=44 => 1,
+        45..=99 => 2,
+        100..=224 => 3,
+        225..=499 => 4,
+        500..=999 => 5,
+        _ => 6,
+    }
+}
+
 /// [`actions_of_power`] for `build`. The older build's steps (483680): 20–44 → 1, 45–99 → 2,
-/// 100–255 → 3, anything else → 0.
-fn actions_for(build: Build, p: i32) -> i32 {
+/// 100–255 → 3, anything else → 0. The beta 1.2.1 runs its own steps (0x48b716b), never above
+/// the caster type's `MagicMoves` (a key of 0 counts as 3).
+fn actions_for(build: Build, p: i32, magic_moves: i32) -> i32 {
+    if build.has_beta_features() {
+        let cap = if magic_moves == 0 { 3 } else { magic_moves };
+        return beta_actions_of_power(p).min(cap);
+    }
     if build.has_12_features() {
         return actions_of_power(p);
     }
@@ -831,6 +911,17 @@ fn round_even(n: i64, d: i64) -> i64 {
         std::cmp::Ordering::Less => q,
         std::cmp::Ordering::Greater => q + 1,
         std::cmp::Ordering::Equal => q + (q & 1),
+    }
+}
+
+/// `n / d` rounded half away from zero, as the Community `LifeDebt` settlement rounds
+/// (beta: 0x4791504), not Delphi's `Round`.
+fn round_away(n: i64, d: i64) -> i64 {
+    let (q, r) = (n / d, n % d);
+    if 2 * r.unsigned_abs() >= d.unsigned_abs() {
+        q + n.signum()
+    } else {
+        q
     }
 }
 
@@ -1047,7 +1138,18 @@ impl Battle {
             })
             .collect();
         let plain = self.plain_roles[team.index()];
-        let roles: Vec<AiRole> = built.iter().map(|s| ai_power_role(s, plain).1).collect();
+        let mut roles: Vec<AiRole> = built.iter().map(|s| ai_power_role(s, plain).1).collect();
+        // beta ForceRow (beta: 0x479188a, 0x479189b, 0x47918b3): 1 makes the role a Warrior,
+        // 2 turns a Warrior role into a Shooter.
+        if self.content.options.build.has_beta_features() {
+            for (k, &i) in ids.iter().enumerate() {
+                match self.content.unit(self.fighters[i].unit).force_row {
+                    1 => roles[k] = AiRole::Warrior,
+                    2 if roles[k] == AiRole::Warrior => roles[k] = AiRole::Shooter,
+                    _ => {}
+                }
+            }
+        }
         let strength: Vec<i64> = ids.iter().map(|&i| experience::tactical(&self.content, self.fighters[i].unit, &self.fighters[i].base, building) as i64).collect();
         let mut cell: Vec<Option<Slot>> = vec![None; ids.len()];
         let order = formation.col_order();
@@ -1099,6 +1201,19 @@ impl Battle {
             let rows = if roles[k] == AiRole::Warrior { [Row::Front, Row::Reserve, Row::Back] } else { [Row::Back, Row::Reserve, Row::Front] };
             if !rows.iter().any(|&row| place(&mut cell, k, row, &open)) {
                 break;
+            }
+        }
+        // beta ForceRow 3 (beta: 0x479193b): after everything is placed, a unit with it moves
+        // to the first free cell of the reserve row, left to right; no free cell, it stays.
+        if self.content.options.build.has_beta_features() {
+            for (k, &i) in ids.iter().enumerate() {
+                if self.content.unit(self.fighters[i].unit).force_row != 3 || cell[k].is_some_and(|s| s.row == Row::Reserve) {
+                    continue;
+                }
+                let free = (0..formation.cols).map(|c| Slot::new(Row::Reserve, c)).find(|&s| open(s) && !cell.contains(&Some(s)));
+                if let Some(s) = free {
+                    cell[k] = Some(s);
+                }
             }
         }
         for (k, &i) in ids.iter().enumerate() {
@@ -1283,6 +1398,15 @@ impl Battle {
                     f.base[st] *= 2;
                 }
             }
+            // The beta 1.2.1's Bastion (beta: 0x479038a): in its own building of defence
+            // ≥ 10, AB, DB, DS and the magic power double once here, at the start — not AS,
+            // and not every turn (the per-turn doubling of the other builds stays below).
+            if self.content.options.build.has_beta_features() && f.has(Bonus::Bastion) && building >= 10 {
+                for st in [Stat::AttackBlow, Stat::DefenceBlow, Stat::DefenceShot] {
+                    f.base[st] = f.base[st].saturating_mul(2);
+                }
+                f.power = f.power.saturating_mul(2);
+            }
             // Side 1, the player, gets +1 initiative whoever attacks (48b917).
             if f.team == Team::Player {
                 f.base[Stat::Initiative] += 1;
@@ -1341,6 +1465,61 @@ impl Battle {
 
     fn living_ids(&self, team: Team) -> Vec<usize> {
         (0..self.fighters.len()).filter(|&i| self.fighters[i].listed() && self.fighters[i].team == team).collect()
+    }
+
+    /// The mark `id` carries while it lasts (beta: 0x47a6083): its round has not passed and
+    /// the fighter that put it is still alive.
+    fn mark_of(&self, id: usize) -> Option<Mark> {
+        let m = self.fighters[id].mark?;
+        ((m.until == 0 || m.until >= self.round) && self.fighters[m.by].hp > 0).then_some(m)
+    }
+
+    /// The mark bonus `id` carries, Amok first, then Taunt, then Control (beta: 0x47a6531).
+    fn mark_bonus(&self, id: usize) -> Option<MarkKind> {
+        let f = &self.fighters[id];
+        if f.has(Bonus::Amok) {
+            Some(MarkKind::Amok)
+        } else if f.has(Bonus::Taunt) {
+            Some(MarkKind::Taunt)
+        } else if f.has(Bonus::Control) {
+            Some(MarkKind::Control)
+        } else {
+            None
+        }
+    }
+
+    /// Puts `kind`'s mark on `target`, put by `by`, replacing any older mark (beta:
+    /// 0x47a65e6): it lasts the option's rounds past the current one, `until` 0 for the end
+    /// of the battle. A second Control frees the first one the same fighter put (0x47a665e).
+    fn set_mark(&mut self, target: usize, kind: MarkKind, by: usize) {
+        if kind == MarkKind::Control {
+            for f in self.fighters.iter_mut() {
+                if f.mark.is_some_and(|m| m.kind == MarkKind::Control && m.by == by) {
+                    f.mark = None;
+                }
+            }
+        }
+        let rounds = match kind {
+            MarkKind::Amok => self.opt().amok_rounds,
+            MarkKind::Taunt => self.opt().taunt_rounds,
+            MarkKind::Control => self.opt().control_rounds,
+        };
+        // The last round is a byte there (0x47a66ab): past 255 the mark has no end.
+        let last = self.round as i64 + rounds as i64 - 1;
+        let until = if rounds > 0 && last <= 255 { last as u32 } else { 0 };
+        self.fighters[target].mark = Some(Mark { kind, until, by });
+    }
+
+    /// Community beta 1.2.1 (beta: 0x47a6813): the side whose AI plays `id` — an Amok unit
+    /// has none (the AI plays it for itself), a Control unit follows the side of the unit
+    /// that marked it, the rest their own.
+    pub fn commander(&self, id: usize) -> Option<Team> {
+        let f = &self.fighters[id];
+        match self.mark_of(id) {
+            Some(m) if m.kind == MarkKind::Amok => None,
+            Some(m) if m.kind == MarkKind::Control => Some(self.fighters[m.by].team),
+            _ => Some(f.team),
+        }
     }
 
     /// The record index (0-based) of fighter `i` in its side's list.
@@ -1584,7 +1763,19 @@ impl Battle {
     fn regenerate(&mut self, i: usize) {
         let f = &mut self.fighters[i];
         let max = f.base.max_hp();
-        let delta = round_even(max as i64 * f.regen as i64, 100) as i32;
+        let delta;
+        // A Community `LifeDebt` unit settles its debt at its own regeneration (beta:
+        // 0x4791504): the owed percent goes back to the regeneration, the debt comes due
+        // and clears. The settlement rounds half away from zero; without a debt the usual
+        // routine runs, half to even.
+        if self.content.options.build.has_beta_features() && f.debt > 0 {
+            f.regen += f.owed;
+            delta = round_away(max as i64 * f.regen as i64, 100) as i32 - f.debt;
+            f.debt = 0;
+            f.owed = 0;
+        } else {
+            delta = round_even(max as i64 * f.regen as i64, 100) as i32;
+        }
         let spared = self.god && f.team == Team::Player && delta < 0;
         if delta == 0 || (delta > 0 && f.hp >= max) || spared {
             return;
@@ -1653,8 +1844,10 @@ impl Battle {
         }
         // Bastion doubles its attacks and defences every turn, with no building check.
         // Razdor fixes the original's bug: its 32-bit values wrapped (negative) after enough
-        // turns; here they stop at the largest value.
-        if f.has(Bonus::Bastion) {
+        // turns; here they stop at the largest value. The beta 1.2.1 no longer doubles every
+        // turn (beta: 0xc26ed6): it doubles once at the start, in the building block of
+        // [`Battle::begin`] (beta: 0x479038a).
+        if f.has(Bonus::Bastion) && !self.content.options.build.has_beta_features() {
             for st in [Stat::AttackBlow, Stat::AttackShot, Stat::DefenceBlow, Stat::DefenceShot] {
                 f.base[st] = f.base[st].saturating_mul(2);
             }
@@ -1695,6 +1888,30 @@ impl Battle {
                 if self.fighters[i].actions <= 0 || ini <= 0 {
                     continue;
                 }
+                let better = match best {
+                    None => true,
+                    Some((b, bs, bp, _)) => ini > b || (ini == b && (side, pos) < (bs, bp)),
+                };
+                if better {
+                    best = Some((ini, side, pos, i));
+                }
+            }
+        }
+        best.map(|(_, _, _, i)| i)
+    }
+
+    /// Beta 1.2.1's `AlwaysFirst` (beta: 0x47a4348): among the living fighters of both sides
+    /// with actions left whose unit type has `AlwaysFirst`, the highest initiative acts next.
+    /// A tie goes to the player's side, then to the earlier place in its living list (the same
+    /// tie order as [`Battle::strict_next`]). None when nobody qualifies.
+    fn always_first_next(&self, lists: &[Vec<usize>; 2]) -> Option<usize> {
+        let mut best: Option<(i32, usize, usize, usize)> = None;
+        for (side, list) in lists.iter().enumerate() {
+            for (pos, &i) in list.iter().enumerate() {
+                if self.fighters[i].actions <= 0 || !self.content.unit(self.fighters[i].unit).always_first {
+                    continue;
+                }
+                let ini = self.initiative(i);
                 let better = match best {
                     None => true,
                     Some((b, bs, bp, _)) => ini > b || (ini == b && (side, pos) < (bs, bp)),
@@ -1748,6 +1965,16 @@ impl Battle {
                 }
                 lists = [self.living_ids(Team::Player), self.living_ids(Team::Enemy)];
                 continue;
+            }
+            // The beta 1.2.1's AlwaysFirst (beta: 0x47a4348): before the normal choice, the
+            // living fighter of both sides with actions left whose type has AlwaysFirst and the
+            // highest initiative acts next; a tie keeps the player's side, then the list order.
+            // The threshold bookkeeping is untouched.
+            if self.content.options.build.has_beta_features() {
+                if let Some(i) = self.always_first_next(&lists) {
+                    self.current = Some(i);
+                    return;
+                }
             }
             let (side, pos) = self.cursor;
             let list = &lists[side];
@@ -1949,6 +2176,47 @@ impl Battle {
             .filter(move |&s| self.is_open(team, s))
     }
 
+    /// The attack a marked unit makes on its own side (beta: 0x47a60b9): a shot when it has
+    /// an AttackShot, a melee when an AttackBlow, a strike or a curse when a mage that hits
+    /// enemies has power; `None` when it has no attack at all.
+    fn own_attack(&self, id: usize, target: usize) -> Option<ActionKind> {
+        let f = &self.fighters[id];
+        let s = &f.stats;
+        if f.base[Stat::AttackShot] > 0 {
+            Some(ActionKind::Shot)
+        } else if f.base[Stat::AttackBlow] > 0 {
+            Some(ActionKind::Melee)
+        } else if s.is_mage() && s.magic_direction().hits_enemies() && f.power > 0 {
+            Some(if self.fighters[target].weakened() { ActionKind::Strike } else { ActionKind::Curse })
+        } else {
+            None
+        }
+    }
+
+    /// The mark's distance between two cells (beta: 0x47a60eb): the greater of the row-number
+    /// and the column differences.
+    fn mark_distance(&self, from: Slot, to: Slot) -> i32 {
+        from.row.number().abs_diff(to.row.number()).max(u32::from(from.col.abs_diff(to.col))) as i32
+    }
+
+    /// Whether `t` is within the reach of `id`'s own-side attack (beta: 0x47a610c): another
+    /// living unit of its side in the front or back row, and the attack reaches it — a shot
+    /// at any distance, a melee within one cell, magic from two.
+    fn own_side(&self, id: usize, t: usize) -> bool {
+        let f = &self.fighters[id];
+        let tf = &self.fighters[t];
+        if t == id || tf.team != f.team || !tf.alive() || !tf.slot.row.is_active() {
+            return false;
+        }
+        let Some(kind) = self.own_attack(id, t) else { return false };
+        let d = self.mark_distance(f.slot, tf.slot);
+        match kind {
+            ActionKind::Shot => true,
+            ActionKind::Melee => d <= 1,
+            _ => d >= 2,
+        }
+    }
+
     /// What `id`, standing on `from`, would do to `target`: one action per cell, as in the
     /// original's cell map. Where several fit, later ones win as there: melee, then a shot,
     /// then hostile magic, then Flying's melee (c29150), then a Ghost's cast (48555b).
@@ -1959,6 +2227,53 @@ impl Battle {
         // original's grid cell still holds it, community-patches.md, Unknowns).
         if !f.standing() || !t.standing() {
             return None;
+        }
+        // Community beta 1.2.1 (0x47a618e): a marked unit's cell map changes with its mark.
+        if self.content.options.build.has_beta_features() {
+            if let Some(m) = self.mark_of(id) {
+                match m.kind {
+                    // Amok off the reserve: the enemies as today; its own side only the units
+                    // its own-side attack reaches, nothing on itself.
+                    MarkKind::Amok if from.row != Row::Reserve => {
+                        if t.team == f.team {
+                            return if target != id && self.own_side(id, target) { self.own_attack(id, target) } else { None };
+                        }
+                    }
+                    // Amok in the reserve: no enemy targets; its own side only the reserve
+                    // units of another column, and only when it has nowhere to move.
+                    MarkKind::Amok => {
+                        if t.team != f.team || !self.moves(id).is_empty() {
+                            return None;
+                        }
+                        return if target != id && t.slot.row == Row::Reserve && t.slot.col != from.col {
+                            self.own_attack(id, target)
+                        } else {
+                            None
+                        };
+                    }
+                    // Taunt: of the enemies only the unit that marked it, and only when it was
+                    // a target anyway (the rules below decide); friendly actions only on
+                    // itself.
+                    MarkKind::Taunt => {
+                        if t.team != f.team {
+                            if target != m.by {
+                                return None;
+                            }
+                        } else if target != id {
+                            return None;
+                        }
+                    }
+                    // Control off the reserve: its own side's units within the reach of its
+                    // own-side attack get that attack instead of a friendly action; the
+                    // reserve and everything else stay as today.
+                    MarkKind::Control if from.row != Row::Reserve => {
+                        if t.team == f.team && self.own_side(id, target) {
+                            return self.own_attack(id, target);
+                        }
+                    }
+                    MarkKind::Control => {}
+                }
+            }
         }
         let s = &f.stats;
         if t.team != f.team {
@@ -2028,6 +2343,12 @@ impl Battle {
                 if t.slot.row != Row::Reserve || blessed_again {
                     return None;
                 }
+                // beta TentNoBuff (0x48b720e): a reserve unit whose type has the key offers a
+                // heal of a wounded living unit of its side and nothing else from there — no
+                // blessing, no curse, no other spell.
+                if self.content.options.build.has_beta_features() && self.content.unit(f.unit).tent_no_buff {
+                    return if heals { Some(Heal) } else { None };
+                }
             } else {
                 // NoHeal's mark is tested only here: a reserve caster still tends a marked
                 // reserve unit (c2967a).
@@ -2091,6 +2412,22 @@ impl Battle {
             return Vec::new();
         }
         let from = f.slot;
+        // Community beta 1.2.1 (0x47a618e): a marked Amok moves only within the front and
+        // back rows, and not at all while it stands on the field.
+        if self.content.options.build.has_beta_features() {
+            if let Some(m) = self.mark_of(id) {
+                if m.kind == MarkKind::Amok {
+                    if from.row != Row::Reserve {
+                        return Vec::new();
+                    }
+                    return self
+                        .grid(f.team)
+                        .filter(|&s| s != from && self.at(f.team, s).is_none() && self.shows_move(f.team, s))
+                        .filter(|&s| f.reserve_move && s.row.is_active())
+                        .collect();
+                }
+            }
+        }
         self.grid(f.team)
             .filter(|&s| s != from && self.at(f.team, s).is_none() && self.shows_move(f.team, s))
             .filter(|s| match (from.row, s.row) {
@@ -2131,6 +2468,48 @@ impl Battle {
         list.iter().any(|b| s.has(b) && (has12 || *b != Bonus::PoisonArmorIgnore))
     }
 
+    /// `v` raised by `percent` percent toward zero, only above 0 (beta: 0x47901cc):
+    /// `v + v × percent / 100`.
+    fn raise_percent(v: i32, percent: i32) -> i32 {
+        if v > 0 {
+            v + v * percent / 100
+        } else {
+            v
+        }
+    }
+
+    /// Beta 1.2.1 (beta: 0x47901f0): the attack and defence percent the living own-side
+    /// neighbours beside `i` give it — the left and right cell of its row, on any row: +25
+    /// per neighbour with `Vanguard`, +33 per neighbour with `Bastion`.
+    fn neighbour_percent(&self, i: usize) -> i32 {
+        let f = &self.fighters[i];
+        let mut percent = 0;
+        for col in f.slot.col.checked_sub(1).into_iter().chain(f.slot.col.checked_add(1)) {
+            if let Some(n) = self.at(f.team, Slot::new(f.slot.row, col)).filter(|&n| self.fighters[n].alive()) {
+                percent += if self.fighters[n].has(Bonus::Bastion) {
+                    BETA_VANGUARD_BASTION_PERCENT
+                } else if self.fighters[n].has(Bonus::Vanguard) {
+                    BETA_VANGUARD_PERCENT
+                } else {
+                    0
+                };
+            }
+        }
+        percent
+    }
+
+    /// Beta 1.2.1 (beta: 0x47902a6): the attack and defence percent of the living `HoldLine`
+    /// units of `i`'s row, itself included when it has the bonus: +25 each. The reserve row
+    /// gives nothing.
+    fn hold_line_percent(&self, i: usize) -> i32 {
+        let f = &self.fighters[i];
+        if !f.slot.row.is_active() {
+            return 0;
+        }
+        let n = self.fighters.iter().filter(|o| o.team == f.team && o.alive() && o.slot.row == f.slot.row && o.has(Bonus::HoldLine)).count();
+        BETA_HOLD_LINE_PERCENT * n as i32
+    }
+
     /// Physical damage of `a` on `t` (before capping at the target's HP), 485908: the same
     /// routine for blows, shots, counter blows, preventive strikes and the AI's estimates.
     pub fn physical_damage(&self, a: usize, t: usize, kind: ActionKind) -> i32 {
@@ -2138,13 +2517,32 @@ impl Battle {
         let (s, ts) = (&af.stats, &tf.stats);
         let shot = kind == ActionKind::Shot;
         let building = self.building_defence[tf.team.index()];
+        let beta = self.content.options.build.has_beta_features();
+        let def_stat = if shot { Stat::DefenceShot } else { Stat::DefenceBlow };
+        let base_atk = if shot { af.base[Stat::AttackShot] } else { af.base[Stat::AttackBlow] };
+        // The beta 1.2.1 raises the attack and the defence by the percent of the living
+        // neighbours beside the fighter and of the HoldLine units of its row (beta:
+        // 0x47901f0, 0x47902a6, 0x47901cc). The raise goes on the base, before this turn's
+        // modifier: refresh() adds the modifier to the base, so the stats carry the modifier
+        // over the base and the difference below is it.
+        let raised_atk = if beta { Battle::raise_percent(base_atk, self.neighbour_percent(a) + self.hold_line_percent(a)) } else { base_atk };
         // The attack modifier is added even to an attack of 0 (a counter blow of a unit
         // without one, a flying shooter's blow).
-        let mut atk = (if shot { af.base[Stat::AttackShot] } else { af.base[Stat::AttackBlow] }).saturating_add(af.mods.attack);
+        let mut atk = raised_atk.saturating_add(af.mods.attack);
         if let Some(factor) = self.attack_factor(a, kind) {
             atk = splash_scale(atk, factor);
         }
-        let mut def = if shot { ts[Stat::DefenceShot] } else { ts[Stat::DefenceBlow] };
+        let mut def = if beta {
+            let mut raised = Battle::raise_percent(tf.base[def_stat], self.neighbour_percent(t) + self.hold_line_percent(t));
+            // The beta's ArmorBreaker takes 40% of the defence per blow (beta: 0x479009f),
+            // on the raised base, before this turn's modifier.
+            if s.has(&Bonus::ArmorBreaker) {
+                raised -= raised * BETA_ARMOR_BREAKER_BLOW_PERCENT / 100;
+            }
+            raised + (ts[def_stat] - tf.base[def_stat])
+        } else {
+            ts[def_stat]
+        };
         if shot {
             if self.pierces(s, &PIERCE_SHOT) {
                 def = 0;
@@ -2180,6 +2578,11 @@ impl Battle {
         if ts.has(&Bonus::Garrison) && building >= 10 {
             dmg = dmg.saturating_mul(2) / 3;
         }
+        // The beta 1.2.1's Bastion takes two thirds in a building of defence ≥ 10, the
+        // Garrison's test and place (beta: 0x4790367).
+        if beta && ts.has(&Bonus::Bastion) && building >= 10 {
+            dmg = dmg.saturating_mul(2) / 3;
+        }
         if shot && ts.has_any(&[Bonus::Dead, Bonus::FastDead]) {
             dmg = dmg.saturating_mul(3) / 10;
         }
@@ -2206,6 +2609,28 @@ impl Battle {
                 dmg = 1;
             }
         }
+        // The beta 1.2.1's blades (beta: 0x4790e64), after the whole calculation: a blow adds
+        // a share of the attack past the target's protection of the matching school. A is the
+        // raised base attack of this hit's kind (the choice: the 0x47901cc raise, before the
+        // modifier and the Splash). Blows, long strikes and shots only, never magic: magic
+        // damage goes through [`Battle::strike_damage`], never through here. `HolyBlades`
+        // takes 66 from an Undead target (the nature byte == 1 test, 0x47a3f90).
+        if beta {
+            let blades = if af.has(Bonus::HolyBlades) {
+                Some((Stat::ProtectLife, tf.stats.nature == Nature::Undead))
+            } else if af.has(Bonus::DarkBlades) {
+                Some((Stat::ProtectDeath, false))
+            } else if af.has(Bonus::ElementalBlades) {
+                Some((Stat::ProtectElemental, false))
+            } else {
+                None
+            };
+            if let Some((prot, undead)) = blades.filter(|_| raised_atk > 0) {
+                let per = if undead { BETA_BLADES_UNDEAD_PER_TEN_THOUSAND } else { BETA_BLADES_PER_TEN_THOUSAND };
+                let prot = ts[prot].clamp(0, 100);
+                dmg = dmg.saturating_add((raised_atk as i64 * (100 - prot) as i64 * per as i64 / 10_000) as i32);
+            }
+        }
         dmg
     }
 
@@ -2223,6 +2648,11 @@ impl Battle {
             return p;
         }
         let Some(school) = self.school(a) else { return p };
+        self.power_after_protection(t, p, school)
+    }
+
+    /// Power `p` against `t`'s `school` protection.
+    fn power_after_protection(&self, t: usize, p: i32, school: MagicSchool) -> i32 {
         let prot = self.fighters[t].stats.protection(school).clamp(0, 100);
         // `Round(P × (1 − prot/100))` on the FPU: Delphi's Round, half to even (485b84). The
         // FPU precision is unknown (engine.md), so the product is taken as exact.
@@ -2230,9 +2660,16 @@ impl Battle {
     }
 
     /// The power `a` casts with (485b3c, c27374), for every kind of spell: ×40% for any caster
-    /// while a splash is under way, else ×80% for a `Splash` caster.
+    /// while a splash is under way, else ×80% for a `Splash` caster. The beta 1.2.1 raises the
+    /// power by the living own-side neighbours beside the caster before the splash (beta:
+    /// 0x479010e), the neighbour part of the attack raise only, no HoldLine.
     fn cast_power(&self, a: usize) -> i32 {
         let p = self.fighters[a].power;
+        let p = if self.content.options.build.has_beta_features() {
+            Battle::raise_percent(p, self.neighbour_percent(a))
+        } else {
+            p
+        };
         let (main, side) = splash_factors(self.content.options.build);
         if self.splash.state != 0 {
             splash_scale(p, side)
@@ -2316,14 +2753,20 @@ impl Battle {
         let target = &self.fighters[t];
         match self.school(a) {
             Some(MagicSchool::Life) if matches!(target.stats.nature, Nature::Undead | Nature::Elemental) => Buff::default(),
-            Some(school) => bless_effect(self.opt(), school, p),
+            Some(school) => bless_effect(self.opt(), school, p, self.magic_moves_of(a)),
             None => Buff::default(),
         }
     }
 
     /// Curse of hostile power `p` by school.
     fn curse_of(&self, a: usize, p: i32) -> Buff {
-        self.school(a).map_or(Buff::default(), |school| curse_effect(self.opt(), school, p))
+        self.school(a).map_or(Buff::default(), |school| curse_effect(self.opt(), school, p, self.magic_moves_of(a)))
+    }
+
+    /// The caster `a`'s type `MagicMoves` key: the cap on the actions Elemental magic gives or
+    /// takes (beta: 0x48b716b). The other builds read it as 0, which the cap ignores.
+    fn magic_moves_of(&self, a: usize) -> i32 {
+        self.content.unit(self.fighters[a].unit).magic_moves
     }
 
     /// The blessing `a` would give `t` now, as the hover shows it: no attack gain for a
@@ -2494,8 +2937,28 @@ impl Battle {
         let mut hit = Hit::new(target, kind);
         if self.start_action(id) {
             self.fighters[id].useful += 1;
+            // Community beta 1.2.1 (0x47a6531): a hostile hit of an Amok, Taunt or Control
+            // unit on the other side can mark its target; the target's HP before the hit is
+            // remembered.
+            let mark_kind = if self.content.options.build.has_beta_features() {
+                self.mark_bonus(id).filter(|_| self.fighters[target].team != self.fighters[id].team && kind.is_hostile())
+            } else {
+                None
+            };
+            let mark_hp = mark_kind.map(|_| self.fighters[target].hp);
             let s = self.run_case(id, target, kind, &mut hit.counter);
             (hit.kind, hit.amount, hit.buff, hit.killed) = (s.kind, s.amount, s.buff, s.killed);
+            // beta 0x47a65e6: the mark goes on while both units live, when the hit lowered the
+            // target's HP or a Strike or Curse of any bonus but Taunt marks it anyway.
+            if let (Some(bonus), Some(hp)) = (mark_kind, mark_hp) {
+                if self.fighters[id].alive() && self.fighters[target].alive() {
+                    let lowered = self.fighters[target].hp < hp;
+                    let spell = matches!(kind, ActionKind::Strike | ActionKind::Curse) && bonus != MarkKind::Taunt;
+                    if lowered || spell {
+                        self.set_mark(target, bonus, id);
+                    }
+                }
+            }
             self.splash_follow_ups(id, kind, &mut hit);
         }
         hit.actor_died = !self.fighters[id].alive();
@@ -2612,6 +3075,25 @@ impl Battle {
         true
     }
 
+    /// The Community `Redirect` (beta: 0x479124e): the unit that loses the HP of a hit on `i`,
+    /// the first living one with the key in `i`'s row, by column. `None` when `i` keeps its
+    /// loss: it has the key, sits in the reserve, or its row has no such unit.
+    fn redirected(&self, i: usize) -> Option<usize> {
+        if !self.content.options.build.has_beta_features() {
+            return None;
+        }
+        let f = &self.fighters[i];
+        if f.has(Bonus::Redirect) || f.slot.row == Row::Reserve {
+            return None;
+        }
+        self.fighters
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.team == f.team && g.standing() && g.slot.row == f.slot.row && g.has(Bonus::Redirect))
+            .min_by_key(|(_, g)| g.slot.col)
+            .map(|(n, _)| n)
+    }
+
     /// The melee case (cell codes 4 and 5, 48b2f6): the target's preventive strike, the blow
     /// and vanilla Poison, Berserk of the target, CtrPoison, Suicide and PoisonS, the Splash
     /// recording, Stun, the on-hit block, vampirism, Hunger, the counter blow and the kill
@@ -2622,19 +3104,25 @@ impl Battle {
             return out;
         }
         let raw = self.physical_damage(id, target, kind);
-        out.amount = raw.min(self.fighters[target].hp);
-        self.wound(target, out.amount);
-        if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) {
+        out.amount = self.wound(target, raw);
+        self.apply_enchant(id, target, false);
+        // The beta's Immunity blocks every poison that would take hold (beta: 0x4790590).
+        if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = POISON_REGEN;
         }
         self.berserk_target(target);
-        // CtrPoison: each blow on it costs the striker 20 regeneration (stacks).
-        if self.fighters[target].has(Bonus::CtrPoison) && self.poisonable(id) {
-            self.fighters[id].regen -= CTR_POISON_STEP;
+        // CtrPoison: each blow on it costs the striker 20 regeneration (stacks). The beta's
+        // stops the poison at −15 instead of stacking (beta: 0x47905e1).
+        if self.fighters[target].has(Bonus::CtrPoison) && self.poisonable(id) && !self.poison_proof(id) {
+            if self.content.options.build.has_beta_features() {
+                self.fighters[id].regen = self.fighters[id].regen.min(BETA_CTR_POISON_REGEN);
+            } else {
+                self.fighters[id].regen -= CTR_POISON_STEP;
+            }
             self.refresh(id);
         }
         self.suicide(id);
-        if raw > 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) {
+        if raw > 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = STRONG_POISON_REGEN;
         }
         self.splash.actor_col = self.fighters[id].slot.col as i32;
@@ -2704,14 +3192,15 @@ impl Battle {
             return out;
         }
         let raw = self.physical_damage(id, target, ActionKind::Shot);
-        out.amount = raw.min(self.fighters[target].hp);
-        self.wound(target, out.amount);
-        if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) {
+        out.amount = self.wound(target, raw);
+        self.apply_enchant(id, target, true);
+        // The beta's Immunity blocks every poison that would take hold (beta: 0x4790590).
+        if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = POISON_REGEN;
         }
         self.berserk_target(target);
         self.suicide(id);
-        if raw != 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) {
+        if raw != 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = STRONG_POISON_REGEN;
         }
         self.splash_record(id, target, SPLASH_SHOT);
@@ -2744,8 +3233,7 @@ impl Battle {
             out.kind = ActionKind::Strike;
             let raw = self.strike_damage(id, target, p);
             d = raw;
-            out.amount = raw.min(self.fighters[target].hp);
-            self.wound(target, out.amount);
+            out.amount = self.wound(target, raw);
             if self.log_on {
                 self.log.push(crate::trf!("{name} hits {tname} with magic for {dealt}", name, tname, dealt = out.amount));
             }
@@ -2760,6 +3248,26 @@ impl Battle {
             out.buff = self.curse_of(id, p);
             self.apply_buff(id, target, out.buff);
             self.fighters[target].cursed = true;
+            // The beta's EternalGift floor: a cursed unit's base attack and defence and
+            // initiative never fall below 0 (beta: 0x4791e9b).
+            if self.opt().build.has_beta_features() && self.fighters[id].has(Bonus::EternalGift) {
+                let t = &mut self.fighters[target];
+                for s in [Stat::AttackBlow, Stat::AttackShot, Stat::DefenceBlow, Stat::DefenceShot, Stat::Initiative] {
+                    t.base[s] = t.base[s].max(0);
+                }
+            }
+            // The beta's EternalManeuvers with EternalGift: an Elemental curse takes away the
+            // actions the blessing added to the target's base Manevres, never below 1
+            // (beta: 0x4791826, 0x4791845).
+            if self.opt().build.has_beta_features()
+                && self.fighters[id].has(Bonus::EternalGift)
+                && self.content.unit(self.fighters[id].unit).eternal_maneuvers
+                && school == Some(MagicSchool::Elemental)
+            {
+                let gain = actions_for(self.opt().build, p, self.magic_moves_of(id));
+                let t = &mut self.fighters[target];
+                t.base[Stat::Manevres] = (t.base[Stat::Manevres] - gain).max(1);
+            }
             if self.log_on {
                 self.log.push(crate::trf!("{name} curses {tname}: {what}", name, tname, what = out.buff.describe()));
             }
@@ -2768,9 +3276,7 @@ impl Battle {
                 // The target's loss is capped at its HP, but the caster gains the whole
                 // amount (48afce, 48b100).
                 let drain = p / self.opt().curse_main_spell.max(1) / 2 + 1;
-                let loss = drain.min(self.fighters[target].hp);
-                self.wound(target, loss);
-                out.amount += loss;
+                out.amount += self.wound(target, drain);
                 let f = &mut self.fighters[id];
                 f.hp = (f.hp + drain).min(f.max_hp());
             }
@@ -2782,7 +3288,8 @@ impl Battle {
             self.fighters[target].hp -= dry;
             out.amount += dry;
         }
-        let poisoned = self.poison_power(id, target) > MAGE_POISON_POWER && self.poisonable(target);
+        // The beta's Immunity blocks the mage's poison too (beta: 0x4790590).
+        let poisoned = self.poison_power(id, target) > MAGE_POISON_POWER && self.poisonable(target) && !self.poison_proof(target);
         if poisoned && self.fighters[id].has(Bonus::Poison) {
             self.fighters[target].regen = POISON_REGEN;
         }
@@ -2831,6 +3338,12 @@ impl Battle {
             // the case again on it, 48a93c blesses it again) or a Splash heal scaled down to 0
             // gets here; it does nothing. Off, it blesses again: the original's bug, kept.
             out.kind = ActionKind::Bless;
+        } else if self.content.options.build.has_beta_features()
+            && self.fighters[id].slot.row == Row::Reserve
+            && self.content.unit(self.fighters[id].unit).tent_no_buff
+        {
+            // beta TentNoBuff (0x48b720e): a reserve unit whose type has the key blesses nothing
+            // from the reserve; this heal lands nowhere.
         } else {
             out.kind = ActionKind::Bless;
             out.buff = self.bless_of(id, target, p);
@@ -2844,6 +3357,16 @@ impl Battle {
             let applied = if again { Buff { actions: 0, ..out.buff } } else { out.buff };
             self.apply_buff(id, target, applied);
             self.fighters[target].blessed = true;
+            // The beta's EternalManeuvers with EternalGift: an Elemental blessing adds its
+            // actions to the target's base Manevres for good (beta: 0x4791826, 0x4791845).
+            if self.opt().build.has_beta_features()
+                && self.fighters[id].has(Bonus::EternalGift)
+                && self.content.unit(self.fighters[id].unit).eternal_maneuvers
+                && self.school(id) == Some(MagicSchool::Elemental)
+            {
+                let gain = actions_for(self.opt().build, p, self.magic_moves_of(id));
+                self.fighters[target].base[Stat::Manevres] += gain;
+            }
             if self.log_on {
                 self.log.push(crate::trf!("{name} blesses {tname}: {what}", name, tname, what = out.buff.describe()));
             }
@@ -2933,11 +3456,13 @@ impl Battle {
         let finish = self.log_on.then(|| crate::trf!("{name} finishes {tname}", name = self.fighters[id].name, tname = self.fighters[target].name));
         let god = self.god;
         let poisonable = self.poisonable(target);
+        let immune = self.poison_proof(target);
         let has12 = self.content.options.build.has_12_features();
         let has_beta = self.content.options.build.has_beta_features();
         let t = &mut self.fighters[target];
         if d > 1 {
-            if a.has(&Bonus::PoisonArmorIgnore) && poisonable {
+            // The beta's Immunity blocks this poison too (beta: 0x4790590).
+            if a.has(&Bonus::PoisonArmorIgnore) && poisonable && !immune {
                 t.regen = t.regen.min(PIERCING_POISON_REGEN);
             }
             if has12 && a.has(&Bonus::Bleed) && (!shot || t.alive()) {
@@ -2991,6 +3516,46 @@ impl Battle {
         self.refresh(target);
     }
 
+    /// The beta 1.2.1's enchant (beta: 0x4790fe6): after a physical hit by a `LifeEnchant`,
+    /// `DeathEnchant` or `ElementalEnchant` unit, the curse-like effect on the target: power half
+    /// of its base attack, through the target's protection of the enchant's school, onto this
+    /// turn's modifiers — never the eternal form.
+    fn apply_enchant(&mut self, id: usize, target: usize, shot: bool) {
+        if !self.opt().build.has_beta_features() {
+            return;
+        }
+        let school = if self.fighters[id].has(Bonus::LifeEnchant) {
+            MagicSchool::Life
+        } else if self.fighters[id].has(Bonus::DeathEnchant) {
+            MagicSchool::Death
+        } else if self.fighters[id].has(Bonus::ElementalEnchant) {
+            MagicSchool::Elemental
+        } else {
+            return;
+        };
+        let power = self.fighters[id].base[if shot { Stat::AttackShot } else { Stat::AttackBlow }] / 2;
+        if power <= 0 {
+            return;
+        }
+        // The exe puts the power and the school into the striker's record, runs the usual
+        // hostile spell formula (485b3c: neighbours, Splash, protection) and restores them.
+        let f = &mut self.fighters[id];
+        let kept = (f.power, f.stats.magic);
+        (f.power, f.stats.magic) = (power, Some(school));
+        let p = self.hostile_power_of(id, target, self.cast_power(id));
+        let f = &mut self.fighters[id];
+        (f.power, f.stats.magic) = kept;
+        if p <= 0 {
+            return;
+        }
+        let b = enchant_effect(self.opt(), school, p);
+        let t = &mut self.fighters[target];
+        t.mods.attack += b.attack;
+        t.mods.defence += b.defence;
+        t.mods.initiative += b.initiative;
+        self.refresh(target);
+    }
+
     /// What `i` really loses of `amount`: nothing for the player's units under the cheat
     /// console's `god`.
     fn spare(&self, i: usize, amount: i32) -> i32 {
@@ -3011,14 +3576,34 @@ impl Battle {
         }
     }
 
-    /// `i` loses `amount` hit points (already capped at its HP) through the damage routine
-    /// (48a354): they count in its side's damage taken.
-    fn wound(&mut self, i: usize, amount: i32) {
-        let amount = self.spare(i, amount);
+    /// A hit of `amount` on `aimed` through the damage routine (48a354): the loss is capped at
+    /// the HP of the unit that takes it and counts in its side's damage taken. Returns the
+    /// capped loss. The beta's `Redirect` sits inside this routine: the damage was worked out
+    /// against the aimed unit and every other effect of the hit stays on it, only the HP loss
+    /// moves; if the unit that took it dies, the aimed one falls to 0 HP too (beta: 0x47912f5).
+    fn wound(&mut self, aimed: usize, amount: i32) -> i32 {
+        let i = self.redirected(aimed).unwrap_or(aimed);
+        let capped = amount.min(self.fighters[i].hp);
+        let amount = self.spare(i, capped);
         let f = &mut self.fighters[i];
-        f.hp -= amount;
+        // A Community `LifeDebt` unit sends the hit to the debt instead of the HP (beta:
+        // 0x4791461): the owed percent rises with the debt, the regeneration drops by the
+        // rise. The damage counters stay as for a normal hit.
+        if amount > 0 && self.content.options.build.has_beta_features() && f.has(Bonus::LifeDebt) {
+            let max = f.base.max_hp().max(1);
+            let before = f.owed;
+            f.debt += amount;
+            f.owed = ((100 * f.debt as i64 + (max / 2) as i64) / max as i64).min(999) as i32;
+            f.regen -= f.owed - before;
+        } else {
+            f.hp -= amount;
+        }
         f.lost += amount;
         self.turn_lost[f.team.index()] += amount as i64;
+        if i != aimed && self.fighters[i].hp <= 0 {
+            self.fighters[aimed].hp = 0;
+        }
+        capped
     }
 
     /// HP `team` lost through the damage routine so far (side +0xC).
@@ -3041,12 +3626,25 @@ impl Battle {
     }
 
     /// Whether the death of `dead` takes `killer` with it (48a3f0): a `DeathCurse` unit always,
-    /// a `Ghost` when its killer's Death protection is below 30 × the ghost's actions. The
-    /// killer must be able to die (`spare`: the player's side in god mode cannot).
+    /// a `Ghost` when its killer's Death protection is below [`Battle::ghost_curse_threshold`].
+    /// The killer must be able to die (`spare`: the player's side in god mode cannot).
     fn curse_takes(&self, dead: usize, killer: usize) -> bool {
         let d = &self.fighters[dead];
-        let curse = d.has(Bonus::DeathCurse) || (d.has(Bonus::Ghost) && self.fighters[killer].stats[Stat::ProtectDeath] < 30 * d.base[Stat::Manevres]);
+        let curse = d.has(Bonus::DeathCurse) || (d.has(Bonus::Ghost) && self.fighters[killer].stats[Stat::ProtectDeath] < self.ghost_curse_threshold(dead));
         curse && self.spare(killer, 1) > 0
+    }
+
+    /// The Death protection a `Ghost`'s killer must reach to live (48b71e9): 30 × the ghost's
+    /// actions. On beta the ghost type's `GhostLimit` key caps the product when it is above 0.
+    pub(crate) fn ghost_curse_threshold(&self, ghost: usize) -> i32 {
+        let product = 30 * self.fighters[ghost].base[Stat::Manevres];
+        if self.content.options.build.has_beta_features() {
+            let limit = self.content.unit(self.fighters[ghost].unit).ghost_limit;
+            if limit > 0 {
+                return product.min(limit);
+            }
+        }
+        product
     }
 
     /// The killer of a curse dies first: its remaining HP counts in its side's damage taken, and
@@ -3183,6 +3781,11 @@ impl Battle {
         !self.content.experimental.undead_poison_immune || self.fighters[t].stats.nature != Nature::Undead
     }
 
+    /// Beta 1.2.1's `Immunity` (beta: 0x4790590): no poison ever takes hold on a unit with it.
+    fn poison_proof(&self, i: usize) -> bool {
+        self.content.options.build.has_beta_features() && self.fighters[i].has(Bonus::Immunity)
+    }
+
     /// Hits `u` needs to kill the enemy in the front row of `col` (4863e8): a blow if it has
     /// no AttackShot, else a shot, whether it could reach that cell or not;
     /// `⌊HP / dmg⌋ + 1`, one too many when the HP is a multiple of the damage. 0 with nobody
@@ -3203,9 +3806,31 @@ impl Battle {
     fn plan(&self, hero: bool) -> Option<Plan> {
         let id = self.active()?;
         let hero = hero && self.fighters[id].team == Team::Player;
+        // Community beta 1.2.1 (0x47a62ef): a marked unit's plan comes from its mark, before
+        // the reserve and the ForceRow rules.
+        if self.content.options.build.has_beta_features() {
+            if let Some(m) = self.mark_of(id) {
+                return Some(self.marked_plan(id, m, hero));
+            }
+        }
+        self.plan_today(id, hero)
+    }
+
+    /// The plan of a unit without a mark; the Taunt's fallback reads it too, on the same cell
+    /// map, which the mark has already changed (0x489d80 builds it before the AI, 0x489d9e).
+    fn plan_today(&self, id: usize, hero: bool) -> Option<Plan> {
         let opts = self.all_options(id);
         // A reserve unit goes straight to the moves (4864e0), a Ghost's cast included.
         if self.fighters[id].slot.row == Row::Reserve {
+            // The beta's ForceRow 3: it stays there and does nothing while a living unit of its
+            // side stands in the front or back row (beta: 0x479193b).
+            let team = self.fighters[id].team;
+            if self.content.options.build.has_beta_features()
+                && self.content.unit(self.fighters[id].unit).force_row == 3
+                && (self.row_occupied(team, Row::Front) || self.row_occupied(team, Row::Back))
+            {
+                return Some(Plan::Pass);
+            }
             return Some(self.ai_move(id, &opts));
         }
         // The hero's units hold the line: no stepping back out of the front row.
@@ -3291,6 +3916,81 @@ impl Battle {
             return Some(self.own_cell_plan(id));
         }
         Some(self.ai_move(id, &opts))
+    }
+
+    /// The AI's plan for a marked unit (beta: 0x47a62ef). Amok in the reserve with moves
+    /// steps to the first cell (front before back, left to right); otherwise it hits the best
+    /// of both sides, the enemy's first on a tie (0x47a6420), passing when it has no target. Control
+    /// answers the best of its own side only. Taunt answers the unit that marked it when it is
+    /// still a target, else keeps the usual plan when that is a
+    /// move or an action on its own side, and passes otherwise.
+    fn marked_plan(&self, id: usize, m: Mark, hero: bool) -> Plan {
+        let f = &self.fighters[id];
+        match m.kind {
+            MarkKind::Amok => {
+                if let Some(cell) = self.moves(id).into_iter().min_by_key(|s| (s.row.number(), s.col)) {
+                    return Plan::Move(cell);
+                }
+                // One comparison over both sides, the enemy's looked at first (0x47a638f).
+                match self.mark_best(id, &[f.team.other(), f.team]) {
+                    Some((t, k)) => Plan::Act(t, k),
+                    None => Plan::Pass,
+                }
+            }
+            MarkKind::Control => match self.mark_best(id, &[f.team]) {
+                Some((t, k)) => Plan::Act(t, k),
+                None => Plan::Pass,
+            },
+            MarkKind::Taunt => {
+                // The unit that marked it, when it is still a target (0x47a62ef).
+                if let Some((t, k)) = self.all_options(id).into_iter().find(|&(t, _)| t == m.by) {
+                    return Plan::Act(t, k);
+                }
+                // Otherwise the usual plan stays when it moves or acts on its own side.
+                match self.plan_today(id, hero) {
+                    Some(plan @ Plan::Move(_)) => plan,
+                    Some(Plan::Act(t, k)) if self.fighters[t].team == f.team => Plan::Act(t, k),
+                    _ => Plan::Pass,
+                }
+            }
+        }
+    }
+
+    /// The marked unit's AI's best target on `sides` (beta: 0x47a6420): over the hostile
+    /// options whose target stands on one of them, side by side in that order, scanned rows 1-3 then columns left to right,
+    /// the lowest (penalty, score) wins and the first wins a tie. The penalty is 0 when the
+    /// actor has no AttackShot, else 1 for an own-side target farther than one cell and for
+    /// an enemy target that is not both in the front row within one column. The score is the
+    /// target's tactical × HP over its max HP, truncated.
+    fn mark_best(&self, id: usize, sides: &[Team]) -> Option<(usize, ActionKind)> {
+        let f = &self.fighters[id];
+        let shooter = f.base[Stat::AttackShot] > 0;
+        let mut best_key = None;
+        let mut best: Option<(usize, ActionKind)> = None;
+        for (t, k) in self.all_options(id) {
+            let tf = &self.fighters[t];
+            let Some(side) = sides.iter().position(|&s| s == tf.team).filter(|_| k.is_hostile()) else { continue };
+            let penalty = if !shooter {
+                0
+            } else if tf.team == f.team {
+                i32::from(self.mark_distance(f.slot, tf.slot) > 1)
+            } else {
+                let near = tf.slot.row == Row::Front && f.slot.row == Row::Front && f.slot.col.abs_diff(tf.slot.col) <= 1;
+                i32::from(!near)
+            };
+            let max_hp = tf.max_hp();
+            let score = if max_hp <= 0 {
+                tf.hp as i64
+            } else {
+                tf.tactical as i64 * tf.hp as i64 / max_hp as i64
+            };
+            let key = (penalty, score, side, tf.slot.row.number(), tf.slot.col);
+            if best_key.is_none_or(|b| key < b) {
+                best_key = Some(key);
+                best = Some((t, k));
+            }
+        }
+        best
     }
 
     /// A front-row unit that is not a warrior, with more than one action and an AttackBlow
@@ -3505,7 +4205,7 @@ impl Battle {
         let f = &self.fighters[id];
         let team = f.team;
         let mp = f.power as i64;
-        let tier = actions_for(self.content.options.build, f.power) as i64;
+        let tier = actions_for(self.content.options.build, f.power, self.magic_moves_of(id)) as i64;
         let by_cell = |v: &[usize]| {
             let mut v = v.to_vec();
             v.sort_by_key(|&t| (self.fighters[t].slot.row, self.fighters[t].slot.col));
@@ -3563,7 +4263,7 @@ impl Battle {
         }
         for &t in &by_cell(hostile) {
             let tf = &self.fighters[t];
-            let s = actions_for(self.content.options.build, self.hostile_power_of(id, t, f.power)) as i64 * tf.ai_power as i64;
+            let s = actions_for(self.content.options.build, self.hostile_power_of(id, t, f.power), self.magic_moves_of(id)) as i64 * tf.ai_power as i64;
             let ten = if all_ghost && tf.cursed { 10 } else { 1 };
             if s < 1 || tf.mods.initiative < 0 || tf.actions < 1 {
                 better(&mut alt[1], self.strike_power(id, t) * ten, t);

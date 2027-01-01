@@ -7,7 +7,7 @@ use crate::frame_probe::{self, Stage};
 use super::ai::{self, AiNews, AiStats, Beaten};
 use super::battle::{patch_globals, set_patch_globals, Battle, Outcome, Team};
 use super::clock::{Clock, Tick};
-use super::content::{Content, HeroClass, ItemId, Source, Stat, UnitId, WageKind};
+use super::content::{Bonus, Content, HeroClass, ItemId, Source, Stat, UnitId, WageKind};
 use super::economy::VillageOffer;
 use super::events::{ArmyId, EventEngine, EventOutcome};
 use super::fog::{self, Fog};
@@ -437,6 +437,12 @@ pub struct Game {
     /// g == 0 with m == -1 removes all rules (x == 0) or the rules of that x.
     #[serde(default)]
     pub(crate) reward_rules: Vec<(i16, i16, i16)>,
+    /// Beta function 32 (0x48b5d84): opcode 32 saves the building's trade rules as a list of
+    /// (building id, kind g, value m): g 8 or 9 with m == 0 removes all rules of that kind
+    /// for the building, else the rule (building, g, m) joins the list and several add up;
+    /// at a restock only m 1..=10 (the item kinds of tags.rs, in their order) has effect.
+    #[serde(default)]
+    pub(crate) building_rules: Vec<(u16, i16, i16)>,
     /// Beta function 27 (0x48b5a56): opcode 27 with x == 0 and g == 0 holds the hero — no walk
     /// step of any way (a click, the route that goes on) starts until any other g frees him;
     /// the waits, the windows and the events go on, and function 20 still moves him. `false`
@@ -922,6 +928,7 @@ impl Game {
             defeat_off: false,
             free_pay: false,
             reward_rules: Vec::new(),
+            building_rules: Vec::new(),
             hero_held: false,
             battle_music: Vec::new(),
             battle_tracks: Vec::new(),
@@ -2880,9 +2887,18 @@ impl Game {
         (self.clock.total_minutes() >= noon).then_some(day)
     }
 
-    /// Price to hire unit type `kind`: its `Cost` (in mana for elementals).
+    /// Price to hire unit type `kind`: its `Cost` (in mana for elementals). On the Community
+    /// Update beta 1.2.1 a living WarEconomy in the army takes ×67% of it
+    /// (`(cost × 67 + 50) div 100`, economy.rs `beta_bill_cut`'s hiring sibling).
     pub fn hire_price(&self, kind: UnitId) -> Price {
-        Price::for_unit(&self.content, kind, self.content.unit(kind).cost.max(0))
+        let cost = self.content.unit(kind).cost.max(0);
+        let cost = if self.content.options.build.has_beta_features() && self.squad_living_has(&Bonus::WarEconomy) {
+            // The product in i64.
+            (((cost as i64) * 67 + 50) / 100) as i32
+        } else {
+            cost
+        };
+        Price::for_unit(&self.content, kind, cost)
     }
 
     /// Hire a unit type offered here, at its `Cost`, into the first free cell. The

@@ -292,6 +292,24 @@ Lasting gift = Долгий дар
 Gift of fate = Дар судьбы
 Concentration = Сосредоточение
 
+# Community Update beta 1.2.1 unit bonuses, short
+Vanguard = Авангард
+Life debt = Долг жизни
+Damage redirection = Перенаправление урона
+Herbalist = Травник
+Holy blades = Святые клинки
+Dark blades = Темные клинки
+Elemental blades = Стихийные клинки
+Immunity = Иммунитет
+Life enchantment = Зачарование жизни
+Death enchantment = Зачарование смерти
+Elemental enchantment = Зачарование стихии
+War economy = Военная экономика
+Master merchant = Мастер-торговец
+Frenzy = Бешенство
+Provoker = Провокатор
+Control = Контроль
+
 To leave the battle, press ESC = Чтобы выйти из битвы, нажмите ESC
 Ways out of the battle = Выход из битвы
 ways out of the battle = выход из битвы

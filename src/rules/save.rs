@@ -58,8 +58,9 @@ use super::world::World;
 /// 11: duplicate-item restriction, potion limit/counters and each unit's noncombatant mark.
 /// 12: six item cells per unit (the multiple rings or amulets rule); older saves hold four,
 /// read with two empty cells. 13: the state of the beta's map functions; older saves load
-/// with defeat on, no free pay and no reward rules.
-pub const FORMAT_VERSION: u32 = 13;
+/// with defeat on, no free pay and no reward rules. 14: the trade rules of the beta's
+/// function 32; older saves load with none.
+pub const FORMAT_VERSION: u32 = 14;
 /// The oldest format still read.
 pub const OLDEST_VERSION: u32 = 1;
 pub const EXTENSION: &str = "rzsave";
@@ -1714,6 +1715,43 @@ pub(crate) mod tests {
         assert_eq!(l.name, "Held Castle", "the changed name is put back over the scenario's");
         assert_eq!(l.description, "as written");
         assert_eq!(l.name_set.as_deref(), Some("Held Castle"), "the override is saved too");
+    }
+
+    /// The beta's function 32 state — the event's goods, the building's trade rules, the
+    /// shop's prices and the hiring slots — survives a save and its load (format 14).
+    #[test]
+    fn the_beta_function_32_state_survives_a_save() {
+        use super::super::world::{Good, Recruit, Shop};
+        let c = demo();
+        let mut g = Game::new(c.clone(), HeroClass::Knight);
+        g.building_rules = vec![(1, 8, 7), (1, 8, 8), (2, 9, 3)];
+        let item = c.items[0].id;
+        let unit = c.units.iter().find(|u| u.id == 4).map(|u| u.id).unwrap_or(c.units[0].id);
+        let mut shop = Shop::from_map(vec![None; 12], 3, (50, 400), 1000);
+        shop.places[0] = Some(Good { item: ItemId(item), fixed: true });
+        g.world.locations[0].shop = Some(shop);
+        g.world.locations[0].recruits = vec![Recruit::new(UnitId(unit), 5, 10)];
+        let loaded = roundtrip(&g, c, None);
+        assert_eq!(loaded.building_rules, vec![(1, 8, 7), (1, 8, 8), (2, 9, 3)]);
+        let shop = loaded.world.locations[0].shop.as_ref().unwrap();
+        assert_eq!(shop.places[0], Some(Good { item: ItemId(item), fixed: true }));
+        assert_eq!(shop.price, (50, 400));
+        assert_eq!(shop.random, 3);
+        let r = &loaded.world.locations[0].recruits[0];
+        assert_eq!((r.unit.0, r.stock, r.max), (unit, Some(5), 10));
+    }
+
+    /// A save from before format 14 (no function 32 state) loads with no building trade rules.
+    #[test]
+    fn a_save_without_the_function_32_fields_loads_with_the_defaults() {
+        let c = demo();
+        let mut g = Game::new(c.clone(), HeroClass::Knight);
+        // A rule, as function 32 would leave it.
+        g.building_rules = vec![(1, 8, 7)];
+        let mut old = serde_json::to_value(&g).unwrap();
+        old.as_object_mut().unwrap().remove("building_rules");
+        let loaded: Game = serde_json::from_value(old).unwrap();
+        assert!(loaded.building_rules.is_empty());
     }
 
     /// The run's mark is saved with the run (1532): a save and its load keep it, and a load keeps

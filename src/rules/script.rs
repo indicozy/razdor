@@ -17,7 +17,7 @@ use super::game::{arranged, troop_unit, unit_into_troop, Event, Foe, Game};
 use super::town::ServiceError;
 use super::units::Unit;
 use super::ai::troop_max_hp;
-use super::world::{Army, EventInfo, Troop};
+use super::world::{place_troops, Army, EventInfo, LocationKind, Owner, Troop};
 use crate::dt::data::Build;
 use crate::dt::dtm::EventKind;
 
@@ -535,6 +535,194 @@ impl Game {
         let next = entry(self, 5);
         self.battle_music.retain(|(k, _, _)| *k != 5);
         next.into_iter().chain(entry(self, 4)).collect()
+    }
+
+    /// The beta's function 32 (0x48b5d84): the building |x| changes its goods, spells, prices
+    /// and hiring by g and m; the event's give-item and learn-spell lists go with it, the ids
+    /// the install does not have dropped. No such building or a ruin: nothing; g below 0,
+    /// 11..=1000 or above 1999: nothing. The event gives nothing to the hero or an army.
+    ///
+    /// g 0..=7 edits the market (the [`MARKET_PLACES`] places of the [`Shop`], each good with
+    /// its "placed by an event" mark):
+    /// - 0 adds: each good to its first free place, over the last unmarked good when none is
+    ///   free, dropped when there is none; each spell when it is not already taught and fewer
+    ///   than six stand there;
+    /// - 1 removes the listed goods (marked or not, every copy) and spells;
+    /// - 2 clears all goods when the event has any and all spells when it has any, then adds
+    ///   as 0;
+    /// - 3 clears the goods unless m == 2 and the spells unless m == 1;
+    /// - 4 sets the random places to m clamped to 0..=12; m <= 0 also removes every unmarked
+    ///   good;
+    /// - 5 and 6 set the lowest and the highest price to max(m, 0);
+    /// - 7 restocks at once.
+    ///
+    /// After 0..=7 the highest price of a shop with random places becomes the install's own
+    /// default ([`Content::dearest_item`], what [`Shop::from_map`] takes when it is 0) when it
+    /// is 0; a shop with random places restocks at once on 4 and 7 and when the building had
+    /// no market yet; the shop stands exactly while a good or a random place stands (created
+    /// or removed).
+    ///
+    /// g 8 and 9 save the building's trade rules on the Game: m == 0 removes every rule of
+    /// that kind for the building, else the rule (building, g, m) joins the list and several
+    /// add up; only m 1..=10 (the item kinds of tags.rs, in their order) has effect at a
+    /// restock, where a rule 8 replaces the «only» tag's kinds and numbers and the rule 9
+    /// kinds join the forbidden ones.
+    ///
+    /// g 10 clears the hiring; 1001..=1999 edits one of the six slots (unit kind, count now,
+    /// refill to): the kind is g − 1000, no such unit: nothing; m == 0 removes the kind, else
+    /// the count is min(|m|, 99) and the refill min(m, 99) when m > 0 and 0 when m < 0 — an
+    /// existing slot of the kind is rewritten, else the first free one, none free: nothing. A
+    /// unit of no ordinary Nature sets the building's "all types of troops". Empty slots
+    /// close up, the order stays.
+    pub(crate) fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u8], spells: &[u8]) {
+        if x == 0 {
+            return;
+        }
+        let id = x.unsigned_abs();
+        let Some(l) = self.world.locations.iter().position(|b| b.id == id) else { return };
+        if self.world.locations[l].kind == super::world::LocationKind::Ruins {
+            return;
+        }
+        if g < 0 || (11..=1000).contains(&g) || g > 1999 {
+            return;
+        }
+        let c = self.content.clone();
+        // The ids the install does not have are dropped.
+        let items: Vec<ItemId> = items.iter().map(|&i| ItemId(i as u32)).filter(|&i| c.try_item(i).is_some()).collect();
+        let spells: Vec<u8> = spells.iter().copied().filter(|&s| c.spell(s as u32).is_some()).collect();
+        match g {
+            0..=7 => self.edit_market(l, g, m, &items, &spells),
+            8 | 9 => {
+                if m == 0 {
+                    self.building_rules.retain(|&(b, gg, _)| b != id || gg != g);
+                } else if !self.building_rules.contains(&(id, g, m)) {
+                    self.building_rules.push((id, g, m));
+                }
+            }
+            10 => {
+                self.world.locations[l].recruits.clear();
+                self.world.locations[l].recruits_edited = true;
+            }
+            1001..=1999 => self.edit_hiring(l, g, m, &c),
+            _ => {}
+        }
+    }
+
+    /// The market edit of the beta's function 32 (0x48b5d84), g 0..=7 (see
+    /// [`Game::edit_building`]).
+    fn edit_market(&mut self, l: usize, g: i16, m: i16, items: &[ItemId], spells: &[u8]) {
+        use super::world::{Good, MARKET_PLACES, Shop};
+        let had_shop = self.world.locations[l].shop.is_some();
+        let mut shop = self.world.locations[l].shop.take().unwrap_or_else(|| Shop { places: vec![None; MARKET_PLACES], random: 0, price: (0, 0), timer: 1 });
+        match g {
+            0 | 2 => {
+                // 2 clears first: all goods when the event has any, all spells when it has any.
+                if g == 2 {
+                    if !items.is_empty() {
+                        shop.places.iter_mut().for_each(|p| *p = None);
+                    }
+                    if !spells.is_empty() {
+                        self.world.locations[l].spells.clear();
+                    }
+                }
+                // Each good to its first free place, over the last unmarked good when none
+                // is free, dropped when there is none.
+                for &item in items {
+                    let place = shop.places.iter().position(|p| p.is_none()).or_else(|| shop.places.iter().rposition(|p| p.is_some_and(|g| !g.fixed)));
+                    if let Some(k) = place {
+                        shop.places[k] = Some(Good { item, fixed: true });
+                    }
+                }
+                // Each spell when it is not already taught and fewer than six stand there.
+                for &s in spells {
+                    let list = &mut self.world.locations[l].spells;
+                    if !list.contains(&s) && list.len() < 6 {
+                        list.push(s);
+                    }
+                }
+            }
+            1 => {
+                // The listed goods go, marked or not, every copy; the listed spells too.
+                for &item in items {
+                    shop.places.iter_mut().filter(|p| p.is_some_and(|g| g.item == item)).for_each(|p| *p = None);
+                }
+                self.world.locations[l].spells.retain(|s| !spells.contains(s));
+            }
+            3 => {
+                if m != 2 {
+                    shop.places.iter_mut().for_each(|p| *p = None);
+                }
+                if m != 1 {
+                    self.world.locations[l].spells.clear();
+                }
+            }
+            4 => {
+                shop.random = m.clamp(0, MARKET_PLACES as i16) as usize;
+                if m <= 0 {
+                    shop.places.iter_mut().filter(|p| p.is_some_and(|g| !g.fixed)).for_each(|p| *p = None);
+                }
+            }
+            5 => shop.price.0 = m.max(0) as i32,
+            6 => shop.price.1 = m.max(0) as i32,
+            7 => {}
+            _ => {}
+        }
+        // A shop with random places takes the install's own default for a highest price of 0.
+        if shop.random > 0 && shop.price.1 == 0 {
+            shop.price.1 = self.content.dearest_item();
+        }
+        // The restock at once: on 4 and 7 and when the building had no market yet.
+        let restock = shop.random > 0 && (g == 4 || g == 7 || !had_shop);
+        if restock {
+            shop.timer = 1;
+        }
+        self.world.locations[l].shop = Some(shop);
+        if restock {
+            self.restock_market(l);
+        }
+        // The market stands exactly while a good or a random place stands.
+        let open = self.world.locations[l].shop.as_ref().is_some_and(|s| s.places.iter().any(|p| p.is_some()) || s.random > 0);
+        if !open {
+            self.world.locations[l].shop = None;
+        }
+    }
+
+    /// One hiring slot edit of the beta's function 32 (0x48b5d84), g 1001..=1999 (see
+    /// [`Game::edit_building`]).
+    fn edit_hiring(&mut self, l: usize, g: i16, m: i16, c: &super::content::Content) {
+        use super::world::Recruit;
+        let kind = UnitId((g - 1000) as u32);
+        if c.try_unit(kind).is_none() {
+            return;
+        }
+        let loc = &mut self.world.locations[l];
+        if m == 0 {
+            loc.recruits.retain(|r| r.unit != kind);
+        } else {
+            let now = m.unsigned_abs().min(99) as i32;
+            let refill = if m > 0 { now } else { 0 };
+            match loc.recruits.iter_mut().find(|r| r.unit == kind) {
+                Some(r) => {
+                    r.stock = Some(now);
+                    r.max = refill;
+                }
+                None => {
+                    if loc.recruits.len() < 6 {
+                        loc.recruits.push(Recruit { unit: kind, stock: Some(now), max: refill, progress: 0, slot: 0 });
+                    }
+                }
+            }
+            // A unit of no ordinary Nature: the building takes "all types of troops".
+            use crate::dt::data::Nature;
+            if !c.try_unit(kind).is_some_and(|d| matches!(d.nature, Nature::Normal | Nature::People)) {
+                loc.recruit_all_types = true;
+            }
+        }
+        // Empty slots close up, the order stays.
+        loc.recruits_edited = true;
+        for (k, r) in loc.recruits.iter_mut().enumerate() {
+            r.slot = k as u8;
+        }
     }
 }
 
@@ -1130,23 +1318,63 @@ impl EventWorld for Game {
 
     /// Opcode 11: slot k of the unit (or of every unit) holds spell k "for good" — until
     /// [`Game::opcode_spell_end`], an absolute time (0xEEEEEE) — or is emptied for a 0.
-    /// Garrisons take them too. On the beta the instant spells are left out (instant spells:
-    /// later): a picked instant spell keeps the unit's old slot (0x48b5758).
+    /// Garrisons take them too. On the beta the four slots are emptied first and an instant
+    /// pick acts ([`instant_acts`]).
     fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u8]) {
         let c = self.content.clone();
         let now = self.clock.total_minutes() as u64;
         let end = self.opcode_spell_end();
-        let beta = self.build().has_beta_features();
-        // An instant spell has no work time (`SpellDef::time_work`); the beta leaves those out.
-        let instant = |s: u8| beta && c.spell(s as u32).is_some_and(|d| d.time_work.is_none());
         let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
+        if self.build().has_beta_features() {
+            // A garrison's unit or one of an army off the map keeps one hit point.
+            let keeps = match holder {
+                Holder::Building(_) => true,
+                Holder::Army(a) => self.army_index(a).is_none(),
+                Holder::Player => false,
+            };
+            let one = |u: &mut Unit, first: bool| -> bool {
+                let mut max = u.max_hp(&c);
+                u.spells = [None; SPELL_SLOTS];
+                let mut hit = false;
+                for k in 0..SPELL_SLOTS {
+                    let Some(s) = spells.get(k).copied().filter(|&s| s != 0) else { continue };
+                    if instant_spell(&c, s) {
+                        hit |= instant_acts(&c, u, s, &mut max, end, now, first, keeps);
+                    } else {
+                        u.spells[k] = Some(SpellSlot { spell: s as u32, until: end });
+                    }
+                }
+                u.follow_max(&c, max);
+                hit
+            };
+            let mut acted = false;
+            let mut first = true;
+            if holder == Holder::Player {
+                for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                    acted |= one(u, first);
+                    first = false;
+                }
+            } else {
+                let Some(troops) = self.troops_of(holder) else { return };
+                for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                    let mut u = troop_unit(&c, t);
+                    acted |= one(&mut u, first);
+                    first = false;
+                    unit_into_troop(&c, t, &u, now);
+                }
+            }
+            // Only when a spell acted the dead are settled (0x4c50ec).
+            if acted {
+                self.settle_dead(holder, now);
+            }
+            return;
+        }
         if holder == Holder::Player {
             for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
                 let before = u.max_hp(&c);
                 for (k, slot) in u.spells.iter_mut().enumerate() {
                     match spells.get(k).copied() {
                         None | Some(0) => *slot = None,
-                        Some(s) if instant(s) => {}
                         Some(s) => *slot = Some(SpellSlot { spell: s as u32, until: end }),
                     }
                 }
@@ -1161,7 +1389,6 @@ impl EventWorld for Game {
             for (k, slot) in u.spells.iter_mut().enumerate() {
                 match spells.get(k).copied() {
                     None | Some(0) => *slot = None,
-                    Some(s) if instant(s) => {}
                     Some(s) => *slot = Some(SpellSlot { spell: s as u32, until: end }),
                 }
             }
@@ -1394,31 +1621,58 @@ impl EventWorld for Game {
 
     /// The beta's opcode 11 modes (beta fix97: 0x48b5758): `unit` the slot (None: every slot
     /// of the first 12), mode 1 adds every pick for good, 2 removes every pick, and a
-    /// negative −N adds it until N hours of game time later ([`unit_spell_slots`]).
+    /// negative −N adds it until N hours of game time later ([`unit_spell_slots`]). An
+    /// instant pick acts at once instead (beta fix97: 0x48b2702): a lasting one first takes
+    /// a slot as mode 1 does, then the instant part runs (0x48b2786); mode 2 only removes.
     fn unit_spells(&mut self, holder: Holder, unit: Option<u8>, mode: i64, spells: &[u8]) {
         let c = self.content.clone();
-        // Instant spells act at once in the original (0x48b5758); they are not modelled yet
-        // (instant spells: later), and must not be added as lasting ones.
-        let lasting: Vec<u8> = spells.iter().copied().filter(|&s| mode == 2 || c.spell(s as u32).is_none_or(|d| d.time_work.is_some())).collect();
-        let spells = &lasting[..];
         let now = self.clock.total_minutes() as u64;
         let end = self.opcode_spell_end();
+        let until = mode_end(mode, now, end);
+        // A garrison's unit or one of an army off the map keeps one hit point.
+        let keeps = match holder {
+            Holder::Building(_) => true,
+            Holder::Army(a) => self.army_index(a).is_none(),
+            Holder::Player => false,
+        };
+        // The picks one after another (mode 2 only removes them, the instant ones too).
+        let one = |u: &mut Unit, first: bool| -> bool {
+            let mut max = u.max_hp(&c);
+            let mut hit = false;
+            if mode == 2 {
+                unit_spell_slots(&mut u.spells, mode, spells, now, end);
+            } else {
+                for &s in spells {
+                    if instant_spell(&c, s) {
+                        hit |= instant_acts(&c, u, s, &mut max, until, now, first, keeps);
+                    } else {
+                        unit_spell_slots(&mut u.spells, mode, &[s], now, end);
+                    }
+                }
+            }
+            u.follow_max(&c, max);
+            hit
+        };
         let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
+        let mut acted = false;
+        let mut first = true;
         if holder == Holder::Player {
             for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
-                let before = u.max_hp(&c);
-                unit_spell_slots(&mut u.spells, mode, spells, now, end);
-                u.follow_max(&c, before);
+                acted |= one(u, first);
+                first = false;
             }
-            return;
+        } else {
+            let Some(troops) = self.troops_of(holder) else { return };
+            for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                let mut u = troop_unit(&c, t);
+                acted |= one(&mut u, first);
+                unit_into_troop(&c, t, &u, now);
+                first = false;
+            }
         }
-        let Some(troops) = self.troops_of(holder) else { return };
-        for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
-            let mut u = troop_unit(&c, t);
-            let before = u.max_hp(&c);
-            unit_spell_slots(&mut u.spells, mode, spells, now, end);
-            u.follow_max(&c, before);
-            unit_into_troop(&c, t, &u, now);
+        // Only when a spell acted the dead are settled (0x4c50ec).
+        if acted {
+            self.settle_dead(holder, now);
         }
     }
 
@@ -1479,18 +1733,8 @@ impl EventWorld for Game {
                     u.died_at = None;
                 }
             }
-            // The dead are settled as after a battle (0x4c50ec): they lose their spells, and
-            // their death is recorded — the leader's is not (his fall is the game's end).
-            for u in self.squad.iter_mut().filter(|u| !u.alive()) {
-                u.spells = Default::default();
-            }
-            for u in self.squad.iter_mut().skip(1) {
-                if u.hp <= 0 && u.died_at.is_none() {
-                    u.hp = 0;
-                    u.died_at = Some(now);
-                    u.unpaid = false;
-                }
-            }
+            // The dead are settled as after a battle (0x4c50ec).
+            self.settle_dead(holder, now);
             return;
         }
         // A garrison's unit or one of an army off the map keeps one hit point.
@@ -1508,14 +1752,7 @@ impl EventWorld for Game {
             unit_into_troop(&c, t, &u, now);
         }
         // An army on the map with nobody left is removed as a beaten one.
-        if let Holder::Army(a) = holder {
-            if let Some(i) = self.army_index(a) {
-                let troops = &self.world.armies[i].troops;
-                if !troops.is_empty() && troops.iter().all(|t| !t.alive()) {
-                    self.army_beaten(i, super::ai::Beaten::ByPlayer);
-                }
-            }
-        }
+        self.settle_dead(holder, now);
     }
 
     /// The beta's function 22 (0x47a261c): the defeat switch — m == 0 of opcode 22 switches
@@ -1587,6 +1824,11 @@ impl EventWorld for Game {
         } else {
             self.reward_rules.retain(|(tx, _, _)| *tx != x);
         }
+    }
+
+    /// The beta's function 32 (0x48b5d84): see [`Game::edit_building`].
+    fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u8], spells: &[u8]) {
+        self.edit_building(x, g, m, items, spells);
     }
 
     /// The beta's function 27 (0x48b5a56): the hero's hold — `Game::hero_held`: a held hero
@@ -1756,6 +1998,142 @@ impl EventWorld for Game {
         }
     }
 
+    /// The beta's map function 30 (beta fix97: 0x48b6304; the kind change 0x48b2fb2): the
+    /// building |x|, none such nothing. m 101..=115 without 113 and 114 the new kind m − 100
+    /// and the picture kind with it; a bridge (13, 14) never changes its kind, nothing at all.
+    /// m 0..=15: no kind change (a bridge too), the picture kind m (0: the present one). Any other m: nothing.
+    /// g == 0 with a kind change only the kind; otherwise g must be 1..=256 and the picture
+    /// (picture kind, g − 1) in the table, else nothing at all and the kind stays too. g == 0
+    /// without a kind change: nothing. A kind change gives a town, castle, fort or ruin without
+    /// a garrison record yet the scenario's garrison and takes a ruin's owner away (goods,
+    /// hiring, spells, income, name and attitude stay). The picture's size follows the table,
+    /// clamped to the anchor; the footprint's changed cells free and take their tiles
+    /// ([`World::resize_footprint`]), the armies and the hero on them moving to the nearest
+    /// free tile as function 20 moves it (the rings 1..=13), and the AI armies within 25
+    /// columns and 25 rows of the anchor deciding anew.
+    fn change_building(&mut self, x: i16, g: i16, m: i16) {
+        let id = x.unsigned_abs();
+        let Some(l) = self.world.locations.iter().position(|b| b.id == id) else { return };
+        let (new_kind, pk) = match m {
+            // A bridge never changes its kind: nothing at all (0x48b633d). Its picture can change.
+            101..=115 if self.world.locations[l].kind.is_bridge() => return,
+            101..=115 if m != 113 && m != 114 => match crate::dt::dtm::BuildingType::from_code((m - 100) as u8) {
+                Some(t) => (Some(LocationKind::from_building(t)), (m - 100) as u8),
+                None => return,
+            },
+            0..=15 => (None, if m == 0 { self.world.locations[l].picture.0 } else { m as u8 }),
+            _ => return,
+        };
+        // The picture is validated before the kind change: one the table does not hold leaves
+        // the kind as it is too.
+        let picture = if g == 0 {
+            if new_kind.is_none() {
+                return;
+            }
+            None
+        } else {
+            if !(1..=256).contains(&g) {
+                return;
+            }
+            let variant = (g - 1) as u8;
+            match self.content.picture_sizes.get(&(pk, variant)) {
+                Some(&(w, h)) => Some((variant, w, h)),
+                None => return,
+            }
+        };
+        // The kind change (beta fix97: 0x48b2fb2); the same kind: nothing of it.
+        if let Some(kind) = new_kind.filter(|&k| k != self.world.locations[l].kind) {
+            let loc = &mut self.world.locations[l];
+            loc.kind = kind;
+            loc.changed = true;
+            self.world.buildings_rev += 1;
+            let loc = &mut self.world.locations[l];
+            if !loc.garrison_record && kind.garrisoned() {
+                // The garrison from the scenario's slots, as the map load makes it. Once made, the
+                // record stays, also when its units are dead (+0x156, 0x48b2fec).
+                loc.garrison_record = true;
+                let (mut garrison, dropped) = place_troops(&self.content, &[], &loc.garrison_slots);
+                self.world.dropped_units += dropped;
+                let paid = self.world.start.total_minutes() as u64;
+                garrison.iter_mut().for_each(|t| t.last_paid = paid);
+                loc.garrison = garrison;
+            }
+            if kind == LocationKind::Ruins {
+                // The owner goes as the function 28's gold −1 takes it.
+                loc.owner = Owner::Neutral;
+                loc.take_sides(3, [0; 4]);
+            }
+        }
+        // The picture and its size, clamped to the anchor (the bottom right stays).
+        let Some((variant, w, h)) = picture else { return };
+        let anchor = self.world.locations[l].anchor;
+        self.world.locations[l].picture = (pk, variant);
+        self.world.buildings_rev += 1;
+        let old_size = self.world.locations[l].size;
+        let new_size = (w.min(anchor.0 + 1).max(1), h.min(anchor.1 + 1).max(1));
+        if old_size == new_size {
+            return;
+        }
+        self.world.locations[l].changed = true;
+        let changed = self.world.resize_footprint(l, old_size, new_size);
+        // An army on a changed cell goes to the nearest free tile, the rings 1..=13 around it
+        // each taken row by row from the top left; none free leaves it.
+        let moved: Vec<usize> = (0..self.world.armies.len()).filter(|&i| changed.contains(&self.world.armies[i].tile(&self.world.map))).take(12).collect();
+        for i in moved {
+            let t = self.world.armies[i].tile(&self.world.map);
+            let grid = self.world.map.grid;
+            let Some(to) = (1..=13).find_map(|r| {
+                grid.disk(t, r)
+                    .into_iter()
+                    .filter(|&n| grid.distance(t, n) == r)
+                    .find(|&n| self.world.map.passable(n) && self.world.location_covering(n).is_none())
+            }) else {
+                continue;
+            };
+            let a = &mut self.world.armies[i];
+            a.pos = self.world.map.center(to);
+            a.post = to;
+            a.box_centre = None;
+            a.path.clear();
+        }
+        // The hero on a changed cell the same way, the armies' tiles not free; it is priced
+        // after their moves, as [`Game::teleport_player`] prices a step.
+        let pt = self.tile();
+        if changed.contains(&pt) {
+            let grid = self.world.map.grid;
+            let to = (1..=13).find_map(|r| {
+                grid.disk(pt, r)
+                    .into_iter()
+                    .filter(|&n| grid.distance(pt, n) == r)
+                    .find(|&n| {
+                        self.world.map.passable(n)
+                            && self.world.location_covering(n).is_none()
+                            && !self.world.armies.iter().any(|a| a.tile(&self.world.map) == n)
+                    })
+            });
+            if let Some(to) = to {
+                self.pos = self.world.map.center(to);
+                self.path.clear();
+                self.goal = None;
+                self.location = None;
+                self.bridge_stood_on = None;
+                let cost = if self.aboard() { self.world.mixed_cost(to) } else { self.world.map.cost(to).unwrap_or(0) };
+                self.step_base = Some(u32::from(cost) * self.hero_speed());
+                self.look_around();
+            }
+        }
+        // The AI armies near the anchor drop their routes and decide anew.
+        for a in &mut self.world.armies {
+            if super::ai::managed(a) {
+                let t = a.tile(&self.world.map);
+                if (t.0 - anchor.0).abs() <= 25 && (t.1 - anchor.1).abs() <= 25 {
+                    a.path.clear();
+                    a.mind.countdown = 0;
+                }
+            }
+        }
+    }
+
     /// The map's size in cells, for the clamping of opcode 20 (0xc28807).
     fn map_size(&self) -> Option<(i32, i32)> {
         Some((self.world.map.w, self.world.map.h))
@@ -1796,28 +2174,80 @@ fn unit_spell_slots(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], mode: i64, spe
         }
         return;
     }
-    let until = if mode < 0 { now + (-mode as u64) * super::clock::MINUTES_PER_HOUR } else { end };
+    let until = mode_end(mode, now, end);
+    for &s in spells.iter().filter(|&&s| s != 0) {
+        add_spell(slots, s, now, until);
+    }
+}
+
+/// When a spell opcode 11 adds ends: −N is N hours from now, else `end` ("for good").
+fn mode_end(mode: i64, now: u64, end: u64) -> u64 {
+    if mode < 0 {
+        now + (-mode as u64) * super::clock::MINUTES_PER_HOUR
+    } else {
+        end
+    }
+}
+
+/// Adds the spell to a unit's slots until `until` (the beta: 0x48b2695): the timed-out slots are
+/// freed, a spell already held keeps its later end, a new one takes the first free slot. False
+/// when there is none.
+fn add_spell(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], s: u8, now: u64, until: u64) -> bool {
     for slot in slots.iter_mut() {
         if slot.is_some_and(|s| s.until <= now) {
             *slot = None;
         }
     }
-    for &s in spells {
-        if s == 0 {
-            continue;
-        }
-        match slots.iter_mut().find(|slot| slot.is_some_and(|x| x.spell == s as u32)) {
-            Some(slot) => {
-                let held = slot.as_mut().unwrap();
-                held.until = held.until.max(until);
-            }
-            None => {
-                if let Some(slot) = slots.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some(SpellSlot { spell: s as u32, until });
-                }
-            }
+    if let Some(held) = slots.iter_mut().flatten().find(|x| x.spell == s as u32) {
+        held.until = held.until.max(until);
+        return true;
+    }
+    let Some(free) = slots.iter_mut().find(|slot| slot.is_none()) else { return false };
+    *free = Some(SpellSlot { spell: s as u32, until });
+    true
+}
+
+/// Whether an opcode 11 spell acts at once (beta fix97: 0x48b2702): a `DeltaFixedHits`, a
+/// `DeltaPercentHits` or a `p-LifeLose` that is present and not zero. An unknown spell is not
+/// instant (it is added as a lasting one, as before).
+fn instant_spell(c: &super::content::Content, s: u8) -> bool {
+    c.spell(s as u32).is_some_and(|d| {
+        d.delta_fixed_hits.is_some_and(|v| v != 0) || d.delta_percent_hits.is_some_and(|v| v != 0) || d.life_lose_percent.is_some_and(|v| v != 0)
+    })
+}
+
+/// Whether an opcode 11 spell lasts (beta fix97: 0x48b2746): a duration value in `add` or
+/// `percent` that is not zero, or a `Bonus` key — `SpellDef` keeps no bonus field, so the
+/// parser leaves it in `extra`.
+fn lasting_spell(c: &super::content::Content, s: u8) -> bool {
+    c.spell(s as u32).is_some_and(|d| d.add.values().any(|&v| v != 0) || d.percent.values().any(|&v| v != 0) || d.extra.contains_key("Bonus"))
+}
+
+/// An instant pick of opcode 11 acts on one unit (the beta: 0x48b58d7). A `p-LifeLose` spell
+/// acts on the `first` unit handled only. One that lasts too is first added until `until`
+/// (0x48b2695), and with no slot free nothing at all happens. Then the unit is rebuilt (0x4908a8,
+/// called by 0x48b2786), so the instant part counts from its present maximum; `max` is the
+/// maximum its HP was last brought to. A garrison's unit or one of an army off the map (`keeps`)
+/// keeps one hit point. Returns whether the spell acted.
+#[allow(clippy::too_many_arguments)]
+fn instant_acts(c: &super::content::Content, u: &mut Unit, s: u8, max: &mut i32, until: u64, now: u64, first: bool, keeps: bool) -> bool {
+    let Some(d) = c.spell(s as u32) else { return false };
+    if !first && d.life_lose_percent.is_some_and(|l| l != 0) {
+        return false;
+    }
+    if lasting_spell(c, s) && !add_spell(&mut u.spells, s, now, until) {
+        return false;
+    }
+    u.follow_max(c, *max);
+    *max = u.max_hp(c);
+    if u.hp > 0 {
+        super::magic::instant_part(d, u, *max, now);
+        if u.hp <= 0 && keeps {
+            u.hp = 1;
+            u.died_at = None;
         }
     }
+    true
 }
 
 /// The hit-point move of the beta's opcode 23 (0x47a2633): the mana percent of the maximum,
@@ -2135,6 +2565,35 @@ impl Game {
             Holder::Army(a) => self.army_mut(a).map(|a| &mut a.troops),
             Holder::Building(b) => self.world.locations.iter_mut().find(|l| l.id == b).map(|l| &mut l.garrison),
             Holder::Player => None,
+        }
+    }
+
+    /// Settles the dead as after a battle (0x4c50ec): the player's dead lose their spells and
+    /// their death is recorded — the leader's is not (his fall is the game's end); an army on
+    /// the map with nobody left is removed as a beaten one. A garrison's dead stay.
+    fn settle_dead(&mut self, holder: Holder, now: u64) {
+        match holder {
+            Holder::Player => {
+                for u in self.squad.iter_mut().filter(|u| !u.alive()) {
+                    u.spells = Default::default();
+                }
+                for u in self.squad.iter_mut().skip(1) {
+                    if u.hp <= 0 && u.died_at.is_none() {
+                        u.hp = 0;
+                        u.died_at = Some(now);
+                        u.unpaid = false;
+                    }
+                }
+            }
+            Holder::Army(a) => {
+                if let Some(i) = self.army_index(a) {
+                    let troops = &self.world.armies[i].troops;
+                    if !troops.is_empty() && troops.iter().all(|t| !t.alive()) {
+                        self.army_beaten(i, super::ai::Beaten::ByPlayer);
+                    }
+                }
+            }
+            Holder::Building(_) => {}
         }
     }
 }
@@ -4447,6 +4906,24 @@ mod tests {
         fire(build, &s, pre)
     }
 
+    /// A picture size table entry: the picture (kind, variant) and its footprint (w, h).
+    type PictureSize = ((u8, u8), (i32, i32));
+
+    /// [`fire`] with the content's picture size table extended by `sizes` — the table beta
+    /// function 30 (0x48b6304) sizes a changed building's footprint from.
+    fn fire_with(build: Build, s: &Scenario, sizes: &[PictureSize], pre: impl FnOnce(&mut Game)) -> Game {
+        let mut c = content();
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        c.picture_sizes.extend(sizes.iter().copied());
+        let mut g = Game::unstarted(Arc::new(c), s, HeroClass::Knight);
+        pre(&mut g);
+        g.start_script();
+        g.auto_promote_squad();
+        read(&mut g);
+        g
+    }
+
     /// The beta's opcode 20 moves a scenario army (beta fix97: 0x48b3203): mana 1..=255
     /// names it, the column the XP, the row the gold, clamped to the map. An active army
     /// goes to the nearest free tile with its route dropped, its patrol centre moved along
@@ -4732,7 +5209,7 @@ mod tests {
             ];
         });
         assert_eq!(g.squad[1].spells.iter().map(|s| s.as_ref().map(|s| s.spell)).collect::<Vec<_>>(), vec![Some(5), Some(6), Some(7), Some(8)]);
-        // An instant spell (no work time) is not added as a lasting one.
+        // An instant spell acts at once and is not added as a lasting one.
         let mut c = content();
         c.options.build = Build::CommunityBeta121;
         c.spells = vec![crate::rules::content::testkit::spell(1, 0)];
@@ -4776,6 +5253,195 @@ mod tests {
             g.squad[1].spells[1] = Some(SpellSlot { spell: 6, until: 2_000 });
         });
         assert_eq!(g.squad[1].spells, [Some(SpellSlot { spell: 3, until: end }), None, None, None], "the old slot is emptied");
+    }
+
+    /// The beta's opcode 11 instant spells (beta fix97: 0x48b2702): a `DeltaFixedHits`, a
+    /// `DeltaPercentHits` or a `p-LifeLose` that is present and not zero acts at once
+    /// (0x48b2786) in mode 1 and −N — a lasting one first takes a slot as the mode does,
+    /// and no slot free leaves the spell out entirely. The drain acts on the first unit
+    /// handled only; a garrison's or an off-map army's unit keeps one hit point; the dead
+    /// are settled as after a battle. Mode 2 removes the picks without acting. On 1.2 the
+    /// opcode sets the slots as they are and nothing acts.
+    #[test]
+    fn beta_opcode_11_instant_spells_act() {
+        use crate::rules::content::{testkit as ck, SpellDef, Stat, StatMods};
+        // Spell 1: +10 hits at once. Spell 2: +20 percent of the maximum at once. Spell 3:
+        // −100 hits. Spell 4: p-LifeLose −50. Spell 5: −10 hits at once and an Initiative
+        // bonus that lasts.
+        let spells = vec![
+            ck::spell(1, 0),
+            SpellDef { delta_fixed_hits: None, delta_percent_hits: Some(20), ..ck::spell(2, 0) },
+            SpellDef { delta_fixed_hits: Some(-100), ..ck::spell(3, 0) },
+            SpellDef { delta_fixed_hits: None, life_lose_percent: Some(-50), ..ck::spell(4, 0) },
+            SpellDef { delta_fixed_hits: Some(-10), add: StatMods::from([(Stat::Initiative, 1)]), ..ck::spell(5, 0) },
+        ];
+        let game = |build: Build, s: &Scenario| {
+            let mut c = content();
+            c.options.build = build;
+            c.options.drain_rule = build.drain_rule();
+            c.spells = spells.clone();
+            let mut g = Game::unstarted(Arc::new(c), s, HeroClass::Knight);
+            g.clock.set_total_minutes(1_000.0);
+            g
+        };
+        let beta = Build::CommunityBeta121;
+        // The "for good" end: the map start plus the opcode's absolute time.
+        let end = game(beta, &world(vec![])).opcode_spell_end();
+        assert_eq!(end, 624_510_889);
+        // Heal fixed and percent: the +10 and the 20 percent of the maximum; neither spell
+        // lasts, so no slot is taken.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[0].hp = 20;
+        g.squad[1].hp = 20;
+        g.unit_spells(Holder::Player, None, 1, &[1, 2]);
+        assert_eq!((g.squad[0].hp, g.squad[1].hp), (40, 40), "20 + 10 + 20 percent of 50");
+        assert!(g.squad.iter().all(|u| u.spells.iter().all(|s| s.is_none())), "the spells do not last");
+        // Damage that kills the warrior: the death is recorded as after a battle.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.unit_spells(Holder::Player, Some(1), 1, &[3]);
+        assert_eq!((g.squad[1].hp, g.squad[1].died_at), (0, Some(1_000)));
+        assert_eq!(g.squad[0].hp, 50, "the other unit is not looked at");
+        // A garrison's unit keeps one hit point.
+        let mut fort = building(BuildingType::Fort, 9, 2, (1, 1));
+        fort.garrison[0] = troop(4, 0, 1);
+        let mut s = world(vec![]);
+        s.buildings = vec![fort];
+        let mut g = game(beta, &s);
+        g.unit_spells(Holder::Building(1), None, 1, &[3]);
+        let l = g.world.locations.iter().find(|l| l.id == 1).unwrap();
+        assert_eq!((l.garrison[0].hurt, l.garrison[0].died_at), (49, None), "the garrison keeps one");
+        // An army off the map keeps one too.
+        let mut s = world(vec![]);
+        s.armies = vec![army(4, 8, 9, -2, &[troop(4, 0, 1)])];
+        s.armies[0].inactive = 1;
+        let mut g = game(beta, &s);
+        g.unit_spells(Holder::Army(4), None, 1, &[3]);
+        let t = &g.world.inactive[0].troops[0];
+        assert_eq!((t.hurt, t.died_at), (49, None));
+        // An army on the map with everybody dead is removed as a beaten one.
+        let mut s = world(vec![]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let mut g = game(beta, &s);
+        g.unit_spells(Holder::Army(3), None, 1, &[3]);
+        assert!(g.world.armies.iter().all(|a| a.id != 3), "the army with nobody left is removed");
+        assert!(g.beaten_armies.contains(&3));
+        // The drain acts on the first unit handled only: the hero is drained, the warrior
+        // is left alone. His drain 50 cuts his maximum to 25 and the wounded HP follows the
+        // maximum as [`Unit::follow_max`] does today: 25 × 25/50 = 12.
+        let mut g = game(beta, &world(vec![]));
+        g.unit_spells(Holder::Player, None, 1, &[4]);
+        assert_eq!((g.squad[0].hp, g.squad[1].hp), (12, 50), "p-LifeLose −50 on the first unit");
+        // A spell with both parts takes a slot and acts; with no slot free it does nothing
+        // at all.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.unit_spells(Holder::Player, Some(1), 1, &[5]);
+        assert_eq!(g.squad[1].spells[0], Some(SpellSlot { spell: 5, until: end }), "the lasting part takes a slot");
+        assert_eq!(g.squad[1].hp, 20, "the instant part hits");
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.squad[1].spells = [
+            Some(SpellSlot { spell: 6, until: 2_000 }),
+            Some(SpellSlot { spell: 7, until: 2_000 }),
+            Some(SpellSlot { spell: 8, until: 2_000 }),
+            Some(SpellSlot { spell: 9, until: 2_000 }),
+        ];
+        g.unit_spells(Holder::Player, Some(1), 1, &[5]);
+        assert_eq!(g.squad[1].hp, 30, "no slot free: the spell does nothing at all");
+        assert!(g.squad[1].spells.iter().all(|s| s.is_some_and(|s| s.until == 2_000)), "the slots stay");
+        // −2 adds the lasting part until two hours of game time later, and the instant part
+        // hits.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.unit_spells(Holder::Player, Some(1), -2, &[5]);
+        assert_eq!(g.squad[1].spells[0], Some(SpellSlot { spell: 5, until: 1_120 }));
+        assert_eq!(g.squad[1].hp, 20);
+        // The instant part counts from the maximum with the lasting part (0x4908a8 first): 25 of
+        // 50 hits follow the doubled maximum to 50, then 20 percent of 100 come on top.
+        let mut c = (*game(beta, &world(vec![])).content).clone();
+        c.spells.push(SpellDef { delta_fixed_hits: None, delta_percent_hits: Some(20), percent: StatMods::from([(Stat::Hits, 100)]), ..ck::spell(6, 0) });
+        let mut g = Game::unstarted(Arc::new(c), &world(vec![]), HeroClass::Knight);
+        g.squad[1].hp = 25;
+        g.unit_spells(Holder::Player, Some(1), 1, &[6]);
+        assert_eq!((g.squad[1].max_hp(&g.content), g.squad[1].hp), (100, 70));
+        // Mode 2 removes the picks without acting.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.squad[1].spells = [Some(SpellSlot { spell: 5, until: 2_000 }), None, None, None];
+        g.unit_spells(Holder::Player, Some(1), 2, &[5]);
+        assert!(g.squad[1].spells.iter().all(|s| s.is_none()), "the pick is removed");
+        assert_eq!(g.squad[1].hp, 30, "nothing acts");
+        // On 1.2 the opcode sets the slots as they are (mana 1 goes to `set_spells`): the
+        // instant spell takes its slot and nothing acts.
+        let mut g = game(Build::Community12, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[1, 0, 0, 0]);
+        assert_eq!(g.squad[1].spells[0], Some(SpellSlot { spell: 1, until: end }));
+        assert_eq!(g.squad[1].hp, 30, "nothing acts on 1.2");
+    }
+
+    /// The beta's opcode 11 with mana 0 (beta fix97: 0x48b2702): the four slots are emptied
+    /// first, then a lasting instant spell takes its own slot and acts, a pure instant one
+    /// only acts, and the dead are settled as after a battle. On 1.2 the slots are set as
+    /// they are and nothing acts.
+    #[test]
+    fn beta_opcode_11_mana_zero_empties_the_slots_and_acts() {
+        use crate::rules::content::{testkit as ck, SpellDef, Stat, StatMods};
+        // Spell 1: +10 hits at once. Spell 3: −100 hits. Spell 4: p-LifeLose −50. Spell 5:
+        // −10 hits at once and an Initiative bonus that lasts.
+        let spells = vec![
+            ck::spell(1, 0),
+            SpellDef { delta_fixed_hits: Some(-100), ..ck::spell(3, 0) },
+            SpellDef { delta_fixed_hits: None, life_lose_percent: Some(-50), ..ck::spell(4, 0) },
+            SpellDef { delta_fixed_hits: Some(-10), add: StatMods::from([(Stat::Initiative, 1)]), ..ck::spell(5, 0) },
+        ];
+        let game = |build: Build, s: &Scenario| {
+            let mut c = content();
+            c.options.build = build;
+            c.options.drain_rule = build.drain_rule();
+            c.spells = spells.clone();
+            let mut g = Game::unstarted(Arc::new(c), s, HeroClass::Knight);
+            g.clock.set_total_minutes(1_000.0);
+            g
+        };
+        let beta = Build::CommunityBeta121;
+        let end = game(beta, &world(vec![])).opcode_spell_end();
+        // Mana 0 empties the old slots first: the lasting instant spell takes its own slot
+        // and its instant part hits.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].spells = [Some(SpellSlot { spell: 6, until: 2_000 }), Some(SpellSlot { spell: 7, until: 2_000 }), None, None];
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[5, 0, 0, 0]);
+        assert_eq!(g.squad[1].spells, [Some(SpellSlot { spell: 5, until: end }), None, None, None]);
+        assert_eq!(g.squad[1].hp, 20, "the instant part hits");
+        // With the picks [0, 5] it takes the first free slot (0x48b2695), not its own.
+        let mut g = game(beta, &world(vec![]));
+        g.set_spells(Holder::Player, Some(1), &[0, 5, 0, 0]);
+        assert_eq!(g.squad[1].spells, [Some(SpellSlot { spell: 5, until: end }), None, None, None]);
+        // A pure instant spell acts without taking a slot: the +10 heals the warrior.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[1, 0, 0, 0]);
+        assert!(g.squad[1].spells.iter().all(|s| s.is_none()));
+        assert_eq!(g.squad[1].hp, 40);
+        // A kill through mana 0 is settled as after a battle.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[3, 0, 0, 0]);
+        assert_eq!((g.squad[1].hp, g.squad[1].died_at), (0, Some(1_000)));
+        // The drain acts on the first unit handled only: the hero's drain 50 cuts his
+        // maximum to 25 and his HP follows it, 12.
+        let mut g = game(beta, &world(vec![]));
+        g.set_spells(Holder::Player, None, &[4, 0, 0, 0]);
+        assert_eq!((g.squad[0].hp, g.squad[1].hp), (12, 50));
+        // On 1.2 the slots are set as they are: the instant spell takes its slot and
+        // nothing acts.
+        let mut g = game(Build::Community12, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[1, 0, 0, 0]);
+        assert_eq!(g.squad[1].spells[0], Some(SpellSlot { spell: 1, until: end }));
+        assert_eq!(g.squad[1].hp, 30, "nothing acts on 1.2");
     }
 
     /// Opcode 13's negative mana on the beta (0xc27f2d): the unit's experience just takes
@@ -5043,6 +5709,323 @@ mod tests {
         // has none and no general stands behind it.
         assert_eq!(g.reward_rule(5, 4), Some(60));
         assert_eq!(g.reward_rule(6, 4), None);
+    }
+
+    // --- Community Update beta 1.2.1, part 3: the map function 32, the building editor ------
+
+    /// The function 32's content (0x48b5d84): the testkit's units 1–5 and items 7 and 9, an
+    /// undead unit 6 and ordinary units 7 and 8, and the spells 1 to 8.
+    fn f32_content() -> crate::rules::content::Content {
+        use crate::rules::content::{testkit as ck, Content, Nature, UnitDef};
+        let base = content();
+        let mut units = base.units.clone();
+        units.push(UnitDef { nature: Nature::Undead, ..ck::warrior(6, 8, 3) });
+        units.push(ck::warrior(7, 6, 2));
+        units.push(ck::warrior(8, 7, 2));
+        let spells: Vec<_> = (1..=8).map(|id| ck::spell(id, 0)).collect();
+        Content::new(units, base.items, spells, base.options, base.formation)
+    }
+
+    /// The function 32's map: the market (id 1) at (5, 5), the town (id 2) at (8, 5) and the
+    /// ruins (id 3) at (11, 5), the knight at (2, 2).
+    fn f32_scenario() -> Scenario {
+        let mut s = world(vec![]);
+        s.buildings = vec![
+            building(BuildingType::Market, 5, 5, (1, 1)),
+            building(BuildingType::Town, 8, 5, (1, 1)),
+            building(BuildingType::Ruins, 11, 5, (1, 1)),
+        ];
+        s
+    }
+
+    /// A game on the function 32's content and `build`'s rules.
+    fn f32_game(build: Build, s: &Scenario) -> Game {
+        let mut c = f32_content();
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        Game::from_scenario(Arc::new(c), s, HeroClass::Knight)
+    }
+
+    /// As [`fire`], on the function 32's content: the opening events run and their effects
+    /// drain.
+    fn f32_fire(build: Build, s: &Scenario) -> Game {
+        let mut c = f32_content();
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        let mut g = Game::unstarted(Arc::new(c), s, HeroClass::Knight);
+        g.start_script();
+        g.auto_promote_squad();
+        read(&mut g);
+        g
+    }
+
+    /// The beta's function 32 (0x48b5d84): x == 0, no such building, a ruin, a g below 0, in
+    /// 11..=1000 or above 1999: nothing; a negative x reads the building |x|.
+    #[test]
+    fn beta_function_32_touches_nothing_outside_its_range() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        let quiet = |g: &Game| {
+            assert!(g.building_rules.is_empty());
+            for l in &g.world.locations {
+                assert!(l.shop.is_none() && l.spells.is_empty() && l.recruits.is_empty() && !l.recruit_all_types, "building {} changed", l.id);
+            }
+        };
+        quiet(&g);
+        let cases: [(i16, i16, i16); 6] = [(0, 0, 0), (0, 1004, 5), (99, 0, 5), (3, 0, 5), (3, 1004, 5), (3, 4, 7)];
+        for (x, mode, m) in cases {
+            g.edit_building(x, mode, m, &[7], &[1]);
+        }
+        quiet(&g);
+        for mode in [-1i16, 11, 500, 1000, 2000, 10000, i16::MIN, i16::MAX] {
+            g.edit_building(1, mode, 5, &[7], &[1]);
+        }
+        quiet(&g);
+        // A negative x reads the building |x|: the town (id 2) takes the kind 4.
+        g.edit_building(-2, 1004, 5, &[], &[]);
+        assert_eq!(g.world.locations[1].recruits, vec![crate::rules::world::Recruit { unit: UnitId(4), stock: Some(5), max: 5, progress: 0, slot: 0 }]);
+    }
+
+    /// The beta's function 32, g 0: each good to its first free place, marked as placed by the
+    /// event; the item the install does not have dropped; each spell when it is not already
+    /// taught and fewer than six stand there. The event gives nothing to the hero or the army.
+    #[test]
+    fn beta_function_32_places_goods_and_spells_on_a_building() {
+        use crate::rules::town::{tabs, Tab};
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.edit_building(1, 0, 0, &[7, 99, 9], &[1, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let l = &g.world.locations[0];
+        let shop = l.shop.as_ref().unwrap();
+        assert_eq!(shop.places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+        assert_eq!(shop.places[1], Some(crate::rules::world::Good { item: ItemId(9), fixed: true }));
+        assert!(shop.places[2..].iter().all(|p| p.is_none()), "the 99 is dropped, the goods take the first free places");
+        assert_eq!(l.spells, vec![1, 2, 3, 4, 5, 6], "the duplicate and the two past the six are dropped");
+        // The market and the sanctuary stand; nothing goes to the hero or the army.
+        let tabs = tabs(l, &g.content);
+        assert!(tabs.contains(&Tab::Market) && tabs.contains(&Tab::Sanctuary));
+        assert!(g.pack.is_empty() && g.squad.iter().all(|u| u.items.iter().all(|i| i.is_none())));
+    }
+
+    /// The beta's function 32, g 1: the listed goods go, marked or not, every copy, and the
+    /// listed spells too; the market closes with its last good.
+    #[test]
+    fn beta_function_32_removes_the_listed_goods_and_spells() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.edit_building(1, 0, 0, &[7, 7], &[1, 2]);
+        g.world.locations[0].shop.as_mut().unwrap().places[5] = Some(crate::rules::world::Good { item: ItemId(9), fixed: true });
+        g.edit_building(1, 1, 0, &[7, 9], &[2]);
+        let l = &g.world.locations[0];
+        assert!(l.shop.is_none(), "the last good gone and no random place: the market closes");
+        assert_eq!(l.spells, vec![1], "spell 2 goes, the 1 stays");
+    }
+
+    /// The beta's function 32, g 2 and g 3: g 2 clears all the goods when the event has any
+    /// and all the spells when it has any, then adds as g 0; g 3 clears the goods unless m == 2
+    /// and the spells unless m == 1, and adds nothing.
+    #[test]
+    fn beta_function_32_resets_the_goods_and_the_spells() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.edit_building(1, 0, 0, &[7, 9], &[1, 2]);
+        // g 2 with goods and spells in the event: both lists go, then the listed ones come.
+        g.edit_building(1, 2, 0, &[7], &[3]);
+        let l = &g.world.locations[0];
+        assert_eq!(l.shop.as_ref().unwrap().places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+        assert!(l.shop.as_ref().unwrap().places[1..].iter().all(|p| p.is_none()));
+        assert_eq!(l.spells, vec![3]);
+        // g 2 with only spells in the event: the goods stay.
+        g.edit_building(1, 2, 0, &[], &[4]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+        assert_eq!(g.world.locations[0].spells, vec![4]);
+        // g 3 with m == 0: both go, nothing is added — the market closes with the goods.
+        g.edit_building(1, 0, 0, &[9], &[5]);
+        g.edit_building(1, 3, 0, &[], &[]);
+        assert!(g.world.locations[0].shop.is_none());
+        assert!(g.world.locations[0].spells.is_empty());
+        // g 3 with m == 1: the goods go, the spells stay.
+        g.edit_building(1, 0, 0, &[7], &[1, 2]);
+        g.edit_building(1, 3, 1, &[], &[]);
+        assert!(g.world.locations[0].shop.is_none());
+        assert_eq!(g.world.locations[0].spells, vec![1, 2]);
+        // g 3 with m == 2: the spells go, the goods stay and the market stands.
+        g.edit_building(1, 0, 0, &[7], &[3]);
+        g.edit_building(1, 3, 2, &[], &[]);
+        let l = &g.world.locations[0];
+        assert!(l.spells.is_empty());
+        assert_eq!(l.shop.as_ref().unwrap().places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+    }
+
+    /// The beta's function 32, g 4..=7: the random places (m clamped to 0..=12, m <= 0 also
+    /// removing the unmarked goods), the price window (m below 0 reading 0), the install's own
+    /// default for a highest price of 0 with random places, and the restock at once on g 4 and
+    /// g 7 and when the building had no market yet.
+    #[test]
+    fn beta_function_32_sets_the_random_places_the_prices_and_restocks() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        let now = g.clock.total_minutes() as u64;
+        // g 4 on the market: 20 clamps to 12; the building had no market, so the restock runs
+        // at once and the timer stands 12 hours on. The 0 highest price takes the install's own
+        // default (the dearest item's Cost here, 100). The draws find a single candidate and
+        // give up: no good is stocked.
+        g.edit_building(1, 4, 20, &[], &[]);
+        let shop = g.world.locations[0].shop.as_ref().unwrap();
+        assert_eq!(shop.random, 12);
+        assert_eq!(shop.timer, now + 720);
+        assert_eq!(shop.price, (0, 100));
+        assert!(shop.places.iter().all(|p| p.is_none()));
+        // g 4 with m <= 0: no random places, the unmarked goods go, the marked stay.
+        g.edit_building(1, 0, 0, &[7], &[]);
+        g.edit_building(1, 4, -1, &[], &[]);
+        let shop = g.world.locations[0].shop.as_ref().unwrap();
+        assert_eq!(shop.random, 0);
+        assert_eq!(shop.places[0], Some(crate::rules::world::Good { item: ItemId(7), fixed: true }));
+        // g 5 and g 6: the price window, m below 0 reading 0; with no random place the 0
+        // highest price stays.
+        g.edit_building(1, 5, 90, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().price, (90, 100));
+        g.edit_building(1, 6, 500, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().price, (90, 500));
+        g.edit_building(1, 5, -3, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().price, (0, 500));
+        g.edit_building(1, 6, -1, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().price, (0, 0));
+        // g 7: the restock at once — the timer, pushed far out, comes back 12 hours on.
+        g.edit_building(1, 4, 2, &[], &[]);
+        g.world.locations[0].shop.as_mut().unwrap().timer = now + 5000;
+        g.edit_building(1, 7, 0, &[], &[]);
+        assert_eq!(g.world.locations[0].shop.as_ref().unwrap().timer, now + 720);
+    }
+
+    /// The beta's function 32, g 8 and g 9: the rule (building, kind, m) joins the list on
+    /// the Game, a rule already there is not joined twice, m == 0 removes every rule of that
+    /// kind for the building; any m is saved, only 1..=10 has effect at a restock.
+    #[test]
+    fn beta_function_32_saves_the_building_trade_rules() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.edit_building(1, 8, 7, &[], &[]);
+        g.edit_building(1, 8, 8, &[], &[]);
+        g.edit_building(1, 8, 7, &[], &[]);
+        g.edit_building(2, 9, 3, &[], &[]);
+        assert_eq!(g.building_rules, vec![(1, 8, 7), (1, 8, 8), (2, 9, 3)]);
+        // m == 0 removes every rule of that kind for the building.
+        g.edit_building(1, 8, 0, &[], &[]);
+        assert_eq!(g.building_rules, vec![(2, 9, 3)]);
+        // A ruin and a building that is not there: nothing.
+        g.edit_building(3, 8, 7, &[], &[]);
+        g.edit_building(99, 9, 8, &[], &[]);
+        assert_eq!(g.building_rules, vec![(2, 9, 3)]);
+        // Any m is saved; the restock reads only 1..=10 (the economy's rule_kind_bit).
+        g.edit_building(1, 8, 11, &[], &[]);
+        assert_eq!(g.building_rules, vec![(2, 9, 3), (1, 8, 11)]);
+    }
+
+    /// The beta's function 32, g 1001..=1999: the six hiring slots — the count min(|m|, 99),
+    /// the refill min(m, 99) when m > 0 and 0 when m < 0, m == 0 removing the kind, an
+    /// existing slot rewritten, a unit the install does not doing nothing; g 10 clears the
+    /// hiring; the empty slots close up, the order stays.
+    #[test]
+    fn beta_function_32_edits_the_hiring_slots() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        use crate::rules::world::Recruit;
+        let town = |g: &Game| g.world.locations[1].recruits.clone();
+        let slot = |unit: u32, stock: i32, max: i32, k: u8| Recruit { unit: UnitId(unit), stock: Some(stock), max, progress: 0, slot: k };
+        // m 5: the kind 4, five now, refilling to five; m −5: the same count, no refill;
+        // m 10 rewrites the slot of the kind; the counts clamp to 99.
+        g.edit_building(2, 1004, 5, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 5, 5, 0)]);
+        g.edit_building(2, 1004, -5, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 5, 0, 0)]);
+        g.edit_building(2, 1004, 10, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 10, 10, 0)]);
+        g.edit_building(2, 1004, 150, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 99, 99, 0)]);
+        g.edit_building(2, 1004, -150, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 99, 0, 0)]);
+        // m == 0 removes the kind; the empty slots close up, the order stays.
+        g.edit_building(2, 1001, 2, &[], &[]);
+        g.edit_building(2, 1002, 3, &[], &[]);
+        g.edit_building(2, 1003, 4, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 99, 0, 0), slot(1, 2, 2, 1), slot(2, 3, 3, 2), slot(3, 4, 4, 3)]);
+        g.edit_building(2, 1002, 0, &[], &[]);
+        assert_eq!(town(&g), vec![slot(4, 99, 0, 0), slot(1, 2, 2, 1), slot(3, 4, 4, 2)]);
+        // A unit the install does not have (kind 10): nothing.
+        g.edit_building(2, 1010, 5, &[], &[]);
+        assert_eq!(town(&g).len(), 3);
+        // g 10 clears the hiring.
+        g.edit_building(2, 10, 0, &[], &[]);
+        assert!(town(&g).is_empty());
+    }
+
+    /// The beta's function 32, the hiring's six slots and the natures: six ordinary kinds fill
+    /// the six slots in order and the "all types" flag stays off; the seventh kind finds no
+    /// slot free and adds nothing; a unit of no ordinary Nature sets the building's "all types
+    /// of troops", even with no slot free for it.
+    #[test]
+    fn beta_function_32_hiring_holds_six_slots_and_reads_the_natures() {
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        let adds: [(i16, i16); 6] = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (7, 6)];
+        for (kind, count) in adds {
+            g.edit_building(2, 1000 + kind, count, &[], &[]);
+        }
+        let town = &g.world.locations[1];
+        assert_eq!(town.recruits.iter().map(|r| (r.unit.0, r.stock, r.slot)).collect::<Vec<_>>(), vec![(1, Some(1), 0), (2, Some(2), 1), (3, Some(3), 2), (4, Some(4), 3), (5, Some(5), 4), (7, Some(6), 5)]);
+        assert!(!town.recruit_all_types, "six ordinary kinds leave the flag off");
+        // The seventh kind (8): no slot free, nothing is added.
+        g.edit_building(2, 1008, 7, &[], &[]);
+        assert_eq!(g.world.locations[1].recruits.len(), 6);
+        assert!(!g.world.locations[1].recruit_all_types);
+        // The undead kind 6: no slot free for it, yet the flag goes on.
+        g.edit_building(2, 1006, 5, &[], &[]);
+        assert_eq!(g.world.locations[1].recruits.len(), 6);
+        assert!(g.world.locations[1].recruit_all_types);
+    }
+
+    /// The beta's opcode 32 (0x48b5d84) wired to the world: the event's give-item and
+    /// learn-spell lists go with it (the zeros out), x, g and m as they are. Community 1.2
+    /// does none of it.
+    #[test]
+    fn beta_opcode_32_wires_the_event_lists_to_the_building() {
+        let mut e1 = op(32, 1, 0, 0);
+        e1.results.artifacts_add = [7, 9, 0, 0];
+        e1.results.spells_learned = [1, 2, 0, 0];
+        let e2 = op(32, 2, 1004, 5);
+        let mut s = f32_scenario();
+        s.events = vec![e1, e2];
+        let g = f32_fire(Build::CommunityBeta121, &s);
+        let market = &g.world.locations[0];
+        let shop = market.shop.as_ref().unwrap();
+        assert_eq!(shop.places[..2], [
+            Some(crate::rules::world::Good { item: ItemId(7), fixed: true }),
+            Some(crate::rules::world::Good { item: ItemId(9), fixed: true }),
+        ]);
+        assert_eq!(market.spells, vec![1, 2]);
+        assert_eq!(g.world.locations[1].recruits, vec![crate::rules::world::Recruit { unit: UnitId(4), stock: Some(5), max: 5, progress: 0, slot: 0 }]);
+        // On 1.2 the opcode does none of it.
+        let g = f32_fire(Build::Community12, &s);
+        for l in &g.world.locations {
+            assert!(l.shop.is_none() && l.spells.is_empty() && l.recruits.is_empty(), "building {} changed on 1.2", l.id);
+        }
+    }
+
+    /// The beta's function 32 goods in the open window: the market lists them and sells each
+    /// once; with the last good gone and no random place the market closes on the next edit.
+    #[test]
+    fn beta_function_32_goods_show_in_the_window_and_sell_once() {
+        use crate::rules::game::TradeError;
+        use crate::rules::town::Tab;
+        let mut g = f32_game(Build::CommunityBeta121, &f32_scenario());
+        g.location = Some(0);
+        g.gold = 10_000;
+        g.edit_building(1, 0, 0, &[7, 9], &[1]);
+        assert_eq!(g.market_here(), Some(vec![ItemId(7), ItemId(9)]));
+        let tabs = g.tabs_here();
+        assert!(tabs.contains(&Tab::Market) && tabs.contains(&Tab::Sanctuary));
+        // Each good is bought once: the place empties, the next buy takes the next good.
+        assert_eq!(g.buy(0), Ok(ItemId(7)));
+        assert_eq!(g.buy(1), Err(TradeError::NoSuchItem));
+        assert_eq!(g.buy(0), Ok(ItemId(9)));
+        // The market with its last good gone and no random place closes on the next edit.
+        g.edit_building(1, 7, 0, &[], &[]);
+        assert!(g.world.locations[0].shop.is_none());
+        assert_eq!(g.buy(0), Err(TradeError::NoMarket));
     }
 
     /// The beta's function 27 (0x48b5a56): opcode 27 with x == 0 — g == 0 holds the hero,
@@ -5531,6 +6514,303 @@ mod tests {
         let (g, events) = fire_shown(Build::Community12, &s, |_| {});
         assert!(shows(&events).is_empty() && sounds(&events).is_empty());
         assert!(g.battle_music.is_empty());
+    }
+
+    // --- Community Update beta 1.2.1, part 3: the map function 30 -----------------------------
+
+    /// The beta's map function 30 (beta fix97: 0x48b6304; the kind change 0x48b2fb2): the
+    /// building |x|, none such nothing; m 101..=115 without 113 and 114 the new kind m − 100
+    /// with the picture kind following it, g == 0 only the kind; a bridge (13, 14) never
+    /// changes its kind, nothing at all. Any other m: nothing. On 1.2 the opcode does none
+    /// of it.
+    #[test]
+    fn beta_function_30_changes_the_kind_by_m() {
+        let village = |events: Vec<DtEvent>| {
+            let mut s = world(events);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (1, 1))];
+            s
+        };
+        let kind_of = |m: i16| {
+            let s = village(vec![op(30, 1, 0, m)]);
+            fire_with(Build::CommunityBeta121, &s, &[], |_| {}).world.locations[0].kind
+        };
+        // m 101..=115 without 113 and 114: the kind m − 100.
+        assert_eq!(kind_of(101), LocationKind::Town);
+        assert_eq!(kind_of(103), LocationKind::Castle);
+        assert_eq!(kind_of(104), LocationKind::Fort);
+        assert_eq!(kind_of(112), LocationKind::Ruins);
+        assert_eq!(kind_of(115), LocationKind::Obelisk);
+        // The same kind changes nothing of it; 113 and 114 and every other m: nothing.
+        assert_eq!(kind_of(102), LocationKind::Village);
+        assert_eq!(kind_of(113), LocationKind::Village);
+        assert_eq!(kind_of(114), LocationKind::Village);
+        assert_eq!(kind_of(100), LocationKind::Village);
+        assert_eq!(kind_of(116), LocationKind::Village);
+        assert_eq!(kind_of(16), LocationKind::Village);
+        assert_eq!(kind_of(-1), LocationKind::Village);
+        // The building |x|: none such, nothing (x == 0 too — the scenario has no id 0).
+        let s = village(vec![op(30, 5, 0, 103), op(30, 0, 0, 103)]);
+        let g = fire_with(Build::CommunityBeta121, &s, &[], |_| {});
+        assert_eq!(g.world.locations[0].kind, LocationKind::Village, "no building |5| and none |0|");
+        // A bridge never changes its kind: nothing at all then. Its picture changes (0x48b6329).
+        let bridge = |kind: BuildingType, m: i16| {
+            let mut s = world(vec![op(30, 1, 1, m)]);
+            s.buildings = vec![building(kind, 8, 6, (1, 1))];
+            let g = fire_with(Build::CommunityBeta121, &s, &[((3, 0), (2, 2))], |_| {});
+            let l = &g.world.locations[0];
+            (l.kind, l.picture, l.size)
+        };
+        assert_eq!(bridge(BuildingType::StoneBridge, 103), (LocationKind::StoneBridge, (13, 0), (1, 1)));
+        assert_eq!(bridge(BuildingType::WoodenBridge, 2), (LocationKind::WoodenBridge, (14, 0), (1, 1)), "no such picture");
+        assert_eq!(bridge(BuildingType::WoodenBridge, 3), (LocationKind::WoodenBridge, (3, 0), (2, 2)));
+        // On 1.2 the opcode does none of it: the building stays as the map has it.
+        let s = village(vec![op(30, 1, 1, 103)]);
+        let g = fire_with(Build::Community12, &s, &[((3, 0), (2, 2))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!((l.kind, l.picture, l.size), (LocationKind::Village, (2, 0), (1, 1)), "1.2 does none of it");
+    }
+
+    /// The beta's map function 30: m 0..=15 changes no kind, the picture kind is m (0: the
+    /// present one); g must be 1..=256 with the picture (picture kind, g − 1) in the table,
+    /// else nothing at all — the kind stays too when the opcode would change it. g == 0 with
+    /// a kind change changes only the kind; g == 0 without one, nothing.
+    #[test]
+    fn beta_function_30_changes_the_picture_by_m_and_g() {
+        let village = |events: Vec<DtEvent>| {
+            let mut s = world(events);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (1, 1))];
+            s
+        };
+        let sizes = [((2, 0), (1, 1)), ((2, 1), (2, 2)), ((1, 0), (3, 1)), ((3, 0), (2, 3))];
+        let change = |g: i16, m: i16| {
+            let s = village(vec![op(30, 1, g, m)]);
+            let g = fire_with(Build::CommunityBeta121, &s, &sizes, |_| {});
+            let l = &g.world.locations[0];
+            (l.kind, l.picture, l.size)
+        };
+        // m 0..=15: no kind change, the picture kind m, the variant g − 1, the size the table.
+        assert_eq!(change(1, 2), (LocationKind::Village, (2, 0), (1, 1)), "m 2: picture kind 2, variant 0");
+        assert_eq!(change(2, 2), (LocationKind::Village, (2, 1), (2, 2)), "m 2: variant 1, the size from the table");
+        assert_eq!(change(1, 1), (LocationKind::Village, (1, 0), (3, 1)), "m 1: picture kind 1");
+        assert_eq!(change(1, 0), (LocationKind::Village, (2, 0), (1, 1)), "m 0: the present picture kind");
+        // g == 0 without a kind change: nothing.
+        assert_eq!(change(0, 2), (LocationKind::Village, (2, 0), (1, 1)));
+        // g outside 1..=256 or the picture the table does not hold: nothing at all — with a
+        // kind change the kind stays too.
+        assert_eq!(change(257, 2), (LocationKind::Village, (2, 0), (1, 1)));
+        assert_eq!(change(5, 2), (LocationKind::Village, (2, 0), (1, 1)), "the table does not hold (5, 0)");
+        assert_eq!(change(2, 103), (LocationKind::Village, (2, 0), (1, 1)), "the table does not hold (3, 1): the kind stays too");
+        // g == 0 with a kind change: only the kind.
+        assert_eq!(change(0, 103), (LocationKind::Castle, (2, 0), (1, 1)));
+    }
+
+    /// The beta's map function 30: the picture's size from the table, clamped to the anchor
+    /// (the bottom right stays); the footprint's changed cells free and take their tiles —
+    /// the freed road comes back at the bare costs on the foot and on the ship map, a taken
+    /// cell becomes the building's only when no other building covers it and no object
+    /// stands on it, a neighbour's cell is never taken.
+    #[test]
+    fn beta_function_30_resizes_the_footprint() {
+        // 4×4 → 7×7 near the edge: the anchor (6, 6) stays, every new cell taken, road and all.
+        let s = {
+            let mut s = world(vec![op(30, 1, 1, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 6, 6, (4, 4))];
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 0), (7, 7))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.size, (7, 7));
+        assert_eq!(l.anchor, (6, 6), "the anchor stays");
+        assert_eq!(l.tile, l.centre(), "the tile is the new footprint's centre");
+        for t in crate::rules::world::footprint_cells((6, 6), (7, 7)) {
+            assert_eq!(g.world.location_covering(t), Some(0), "{t:?} is not the building's");
+            assert_eq!(g.world.map.cost(t), Some(crate::rules::map::ROAD), "{t:?} is not road");
+        }
+        // Clamped to the anchor: the table's 7×7 at (2, 1) fits 3×2 (anchor.x + 1, anchor.y + 1).
+        let s = {
+            let mut s = world(vec![op(30, 1, 1, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 2, 1, (1, 1))];
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 0), (7, 7))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.size, (3, 2), "clamped to the anchor");
+        assert_eq!(l.anchor, (2, 1));
+        // The freed cells of a 2×2 shrinking to 1×1: the road comes off, the bare grass cost
+        // stands again on the foot map.
+        let s = {
+            let mut s = world(vec![op(30, 1, 2, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (2, 2))];
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 1), (1, 1))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.picture, (2, 1));
+        assert_eq!(l.size, (1, 1));
+        for t in [(7, 5), (8, 5), (7, 6)] {
+            assert_eq!(g.world.location_covering(t), None, "{t:?} is still indexed");
+            assert_eq!(g.world.map.cost(t), Some(5), "{t:?} is not at the bare grass cost");
+        }
+        // A freed cell of water: the bare water cost on the ship map and the sea flag back.
+        let s = {
+            let mut s = world(vec![op(30, 1, 2, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (2, 2))];
+            set(&mut s, 7, 6, crate::dt::dtm::Surface::ShallowsFords);
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 1), (1, 1))], |_| {});
+        assert_eq!(g.world.map.cost((7, 6)), None, "the water is walked after all");
+        assert_eq!(g.world.map.water_cost((7, 6)), Some(2), "the bare shallow cost is not back");
+        assert!(g.world.sea[(6 * 16 + 7) as usize], "the sea flag is not back");
+        // A neighbour's cell and an object's cell are never taken.
+        let s = {
+            let mut s = world(vec![op(30, 1, 1, 2)]);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (1, 1)), building(BuildingType::Village, 5, 6, (1, 1))];
+            object(&mut s, 6, 3, crate::rules::map::object_class::TREES, 5);
+            s
+        };
+        let g = fire_with(Build::CommunityBeta121, &s, &[((2, 0), (4, 4))], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.size, (4, 4));
+        assert_eq!(g.world.location_covering((5, 6)), Some(1), "the neighbour's cell is taken");
+        assert_eq!(g.world.location_covering((6, 3)), None, "the tree's cell is taken");
+        assert_eq!(g.world.map.cost((6, 3)), Some(9), "the tree's cell is paved after all");
+        for t in [(8, 6), (7, 6), (6, 6), (5, 5), (8, 3)] {
+            assert_eq!(g.world.location_covering(t), Some(0), "{t:?} is not the building's");
+            assert_eq!(g.world.map.cost(t), Some(crate::rules::map::ROAD), "{t:?} is not road");
+        }
+    }
+
+    /// The beta's map function 30: the armies and the hero on the footprint's changed cells
+    /// move to the nearest free tile — the rings 1..=13 around it each taken row by row from
+    /// the top left, the tile itself not counting, any building tile not free; none free
+    /// leaves it. The hero's free tile counts the armies' too, priced after their moves.
+    #[test]
+    fn beta_function_30_moves_the_armies_and_the_hero_off_changed_cells() {
+        let sizes = [((2, 0), (2, 2))];
+        // The village 1×1 at (8, 6) grows to 2×2: (7, 5), (8, 5) and (7, 6) are taken.
+        let grown = |events: Vec<DtEvent>| {
+            let mut s = world(events);
+            s.buildings = vec![building(BuildingType::Village, 8, 6, (1, 1))];
+            s
+        };
+        // An army on a taken cell goes to the nearest free tile; one inside the old shape
+        // that the new shape keeps is not on a changed cell and stays.
+        let mut s = grown(vec![op(30, 1, 1, 2)]);
+        s.armies = vec![army(1, 7, 6, 1, &[troop(4, 0, 1)]), army(2, 8, 6, 1, &[troop(4, 0, 1)])];
+        let g = fire_with(Build::CommunityBeta121, &s, &sizes, |_| {});
+        let a = &g.world.armies[0];
+        assert_eq!(a.tile(&g.world.map), (6, 5), "the army on the taken cell does not move");
+        assert_eq!(a.post, (6, 5));
+        assert!(a.path.is_empty(), "the route is dropped");
+        assert_eq!(g.world.armies[1].tile(&g.world.map), (8, 6), "the army inside the old shape stays");
+        // The hero on a changed cell the same way — the armies' tiles not free.
+        let mut s = grown(vec![op(30, 1, 1, 2)]);
+        s.header.heroes[0] = hero(7, 6, 100, &[troop(4, 0, 1)]);
+        s.armies = vec![army(1, 6, 5, 1, &[troop(4, 0, 1)])];
+        let g = fire_with(Build::CommunityBeta121, &s, &sizes, |_| {});
+        // The nearest free tile of (7, 6) row by row: (6, 5) the army holds, (7, 5) and
+        // (8, 5) the building takes, (6, 6) free.
+        assert_eq!(g.tile(), (6, 6), "the hero on the changed cell does not move");
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (6, 5), "the army off the changed cells stays");
+    }
+
+    /// The beta's map function 30: a kind change to a town, castle, fort or ruin without a
+    /// garrison record yet gives it the scenario's garrison; to ruins the owner goes away as
+    /// the function 28's gold −1 takes it. The income, the name and the rest stay.
+    #[test]
+    fn beta_function_30_regarrisons_and_unowns_the_new_kind() {
+        // The village with scenario garrison slots becomes a castle: the garrison from them.
+        let mut b = building(BuildingType::Village, 8, 6, (1, 1));
+        b.gold_per_day = 7;
+        b.name = "Old village".into();
+        b.garrison[0] = troop(4, 0, 2);
+        let mut s = world(vec![op(30, 1, 0, 103)]);
+        s.buildings = vec![b];
+        let g = fire_with(Build::CommunityBeta121, &s, &[], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.kind, LocationKind::Castle);
+        assert_eq!(l.garrison.len(), 2, "the garrison from the scenario's slots");
+        assert!(l.garrison.iter().all(|t| t.unit == UnitId(4) && t.level == 1));
+        assert_eq!(l.garrison[0].last_paid, g.world.start.total_minutes() as u64, "the garrison draws no wage");
+        assert_eq!((l.gold_income, l.name.as_str()), (7, "Old village"), "the income and the name stay");
+        // The castle of an army becomes ruins: the owner goes, the faction neutral.
+        let mut b = building(BuildingType::Castle, 8, 6, (1, 1));
+        b.owner_army = 1;
+        b.relations = [2, 1, 0, -1];
+        let mut s = world(vec![op(30, 1, 0, 112)]);
+        s.buildings = vec![b];
+        let g = fire_with(Build::CommunityBeta121, &s, &[], |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!(l.kind, LocationKind::Ruins);
+        assert_eq!(l.owner, Owner::Neutral);
+        // A castle whose garrison is dead keeps its empty record: no new one (0x48b2fec).
+        let mut b = building(BuildingType::Castle, 8, 6, (1, 1));
+        b.garrison[0] = troop(4, 0, 2);
+        let mut s = world(vec![op(30, 1, 0, 104)]);
+        s.buildings = vec![b];
+        let beaten = fire_with(Build::CommunityBeta121, &s, &[], |g| g.world.locations[0].garrison.clear());
+        assert_eq!(beaten.world.locations[0].kind, LocationKind::Fort);
+        assert!(beaten.world.locations[0].garrison.is_empty(), "no new garrison");
+        assert_eq!((l.faction, l.attitude, l.relations), (3, 0, [0, 0, 0, 0]), "as the function 28's gold −1");
+    }
+
+    /// The beta's function 32: the changed hire slots keep their places after a load, where the
+    /// map's own slots would otherwise come back.
+    #[test]
+    fn beta_function_32_hire_slots_survive_a_load() {
+        let s = f32_scenario();
+        let mut g = f32_game(Build::CommunityBeta121, &s);
+        for (kind, m) in [(1004, 5), (1001, 3), (1002, 4), (1001, 0)] {
+            g.edit_building(2, kind, m, &[], &[]);
+        }
+        let slots = |g: &Game| g.world.locations[1].recruits.iter().map(|r| (r.unit.0, r.slot)).collect::<Vec<_>>();
+        assert_eq!(slots(&g), vec![(4, 0), (2, 1)]);
+        let mut h: Game = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+        h.content = g.content.clone();
+        h.world.restore_statics(crate::rules::world::World::from_scenario(&s, &g.content)).unwrap();
+        assert_eq!(slots(&h), vec![(4, 0), (2, 1)]);
+    }
+
+    /// The beta's map function 30: the kind, picture, size and ownership survive a save, and
+    /// with them the map — the changed building's costs, the footprint index and its tile
+    /// after the load.
+    #[test]
+    fn beta_function_30_survives_a_save() {
+        let mut b = building(BuildingType::Village, 8, 6, (1, 1));
+        b.garrison[0] = troop(4, 0, 2);
+        let mut s = world(vec![op(30, 1, 1, 103)]);
+        s.buildings = vec![b];
+        let sizes = [((3, 0), (2, 3))];
+        let g = fire_with(Build::CommunityBeta121, &s, &sizes, |_| {});
+        // Village → Castle (m 103), picture (3, 0), size 2×3: the anchor (8, 6) stays.
+        let l = &g.world.locations[0];
+        assert_eq!((l.kind, l.picture, l.size), (LocationKind::Castle, (3, 0), (2, 3)));
+        assert_eq!(l.anchor, (8, 6));
+        assert_eq!(l.tile, (8, 5), "the footprint's centre");
+        assert!(g.world.buildings_rev > 0, "the drawn map is made again");
+        assert_eq!(l.garrison.len(), 2, "the garrison from the slots");
+        // The taken cells are the building's, road and all.
+        let taken = [(7, 4), (8, 4), (7, 5), (8, 5), (7, 6)];
+        for t in taken {
+            assert_eq!(g.world.location_covering(t), Some(0), "{t:?} is not the building's");
+            assert_eq!(g.world.map.cost(t), Some(crate::rules::map::ROAD), "{t:?} is not road");
+        }
+        // The save, the load and the map's statics back: the changed building keeps all of it.
+        let json = serde_json::to_string(&g).unwrap();
+        let mut h: Game = serde_json::from_str(&json).unwrap();
+        h.content = g.content.clone();
+        h.world.restore_statics(crate::rules::world::World::from_scenario(&s, &g.content)).unwrap();
+        let l = &h.world.locations[0];
+        assert_eq!((l.kind, l.picture, l.size), (LocationKind::Castle, (3, 0), (2, 3)));
+        assert_eq!(l.anchor, (8, 6));
+        assert_eq!(l.tile, (8, 5));
+        assert_eq!(l.owner, Owner::Neutral);
+        assert_eq!(l.garrison.len(), 2);
+        for t in taken {
+            assert_eq!(h.world.location_covering(t), Some(0), "{t:?} is not the building's after the load");
+            assert_eq!(h.world.map.cost(t), Some(crate::rules::map::ROAD), "{t:?} is not road after the load");
+        }
     }
 }
 

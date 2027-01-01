@@ -524,6 +524,11 @@ pub trait EventWorld {
     /// The beta's opcode 31 (0x48b2b4b): g == 0 with m == −1 removes the rules — x == 0
     /// removes all of them, else the rules of that x.
     fn clear_reward_rules(&mut self, _x: i16) {}
+    /// The beta's opcode 32 (0x48b5d84): the building |x| changes its goods, spells, prices
+    /// and hiring by `g` (0..=10 the market and the trade rules, 1001..=1999 the hiring) and
+    /// `m`; `items` and `spells` the event's give-item and learn-spell lists (an id the
+    /// install does not have is dropped by the world).
+    fn edit_building(&mut self, _x: i16, _g: i16, _m: i16, _items: &[u8], _spells: &[u8]) {}
     /// The beta's function 27 (0x48b5a56): x == 0 the hero — `hold` holds him (no walk step
     /// starts until any other g frees him); x == 1..=255 an army's patrol, see
     /// [`EventWorld::set_army_patrol`].
@@ -548,6 +553,13 @@ pub trait EventWorld {
     /// 1000 + n, −n) or the play mode (0..=3, any other 0), m the volume percent (below 1
     /// or above 100: 100).
     fn set_sounds(&mut self, _x: i16, _g: i16, _m: i16) {}
+    /// The beta's map function 30 (beta fix97: 0x48b6304, the kind change 0x48b2fb2): the
+    /// building |x| changes its picture or kind — m 101..=115 without 113 and 114 the new
+    /// kind m − 100 (a bridge never changes its kind), m 0..=15 no kind change and the
+    /// picture kind m (0: the present one); g == 0 with a kind change only the kind, any
+    /// other g the picture's variant g − 1, which the picture table must hold. x == 0 or no
+    /// such building: nothing.
+    fn change_building(&mut self, _x: i16, _g: i16, _m: i16) {}
     /// The map's size in cells, for the clamping of opcode 20 (0xc28807); None: unknown.
     fn map_size(&self) -> Option<(i32, i32)> {
         None
@@ -1669,8 +1681,10 @@ impl EventEngine {
             self.window = Some(id);
         }
         let r = &e.results;
-        // Opcode 6 gives the four artifacts to a unit instead (c278e8).
-        if opcode(&e) != Some(6) {
+        // Opcode 6 gives the four artifacts to a unit instead (c278e8); opcode 32 spends them
+        // on the building it edits (0x48b5d84, only on the beta). The hero gains none of them then.
+        let edits_building = opcode(&e) == Some(32) && w.build().has_beta_features();
+        if opcode(&e) != Some(6) && !edits_building {
             for a in nonzero(&r.artifacts_add) {
                 w.give_item(a);
             }
@@ -1723,8 +1737,9 @@ impl EventEngine {
             }
         }
         // The Community hook (0xc28604) skips the learning whenever the event's "no meeting"
-        // byte is 1, opcode or not.
-        if r.no_meeting != 1 {
+        // byte is 1, opcode or not; the beta's opcode 32 spends the four spells on the building
+        // it edits (0x48b5d84), so the hero learns none of them either.
+        if r.no_meeting != 1 && !edits_building {
             for s in nonzero(&r.spells_learned) {
                 w.learn_spell(s);
             }
@@ -1902,7 +1917,7 @@ impl EventEngine {
         let r = &e.results;
         let (x, g, m) = (r.experience, r.gold, r.mana);
         // The beta's functions run to 33; 23 is the beta's HP function, 24–33 fall to the
-        // match (the beta's 28, 29 and 31 act there, the rest do nothing).
+        // match (the beta's 28, 29, 31 and 32 act there, the rest do nothing).
         if !((6..=22).contains(&op) || w.build().has_beta_features() && (23..=33).contains(&op)) {
             // The pokes (c2669e, c26826): opcodes 1, 2 and the negative ones poke with the
             // first setting, every other opcode with the second when its action is 1, 2 or
@@ -2023,8 +2038,8 @@ impl EventEngine {
                     }
                 } else if !beta || m == 0 {
                     if let Some(h) = holder {
-                        // Mana 0 is as today (the beta leaves the instant spells out:
-                        // later): slot k takes entry k; a 0 empties its slot.
+                        // Mana 0: slot k takes entry k, a 0 empties its slot; on the beta
+                        // the instant picks act too (beta fix97: 0x48b2702).
                         w.set_spells(h, units(g), &r.spells_learned);
                     }
                 }
@@ -2115,6 +2130,15 @@ impl EventEngine {
                     }
                 }
             }
+            // The beta's building editor (0x48b5d84): the building |x| changes its goods,
+            // spells, prices and hiring by g and m; the event's give-item and learn-spell
+            // lists go with it (the zeros out, the world drops the ids it does not have).
+            32 => {
+                if beta {
+                    let items: Vec<u8> = nonzero(&r.artifacts_add).collect();
+                    w.edit_building(x, g, m, &items, &spells);
+                }
+            }
             // The beta's function 27 (0x48b5a56): x == 0 the hero — g == 0 holds him, any
             // other g frees him; x == 1..=255 an army — g < 0 its patrol off, g >= 0 on at
             // radius g (m == 1 around the scenario start place); any other x: nothing.
@@ -2161,8 +2185,15 @@ impl EventEngine {
                     w.set_sounds(x, g, m);
                 }
             }
+            // The beta's map function 30 (0x48b6304): the building |x| changes its picture
+            // or kind (the kind change 0x48b2fb2).
+            30 => {
+                if beta {
+                    w.change_building(x, g, m);
+                }
+            }
             // The beta's own functions: later.
-            26 | 30 | 32 => {}
+            26 => {}
             // 14 is a condition, 18 draws its digit at the finish, 21 is a condition.
             _ => {}
         }
@@ -2457,8 +2488,16 @@ impl EventEngine {
     /// from its name on are not all 0 (a dword test: the next names and a code too).
     fn op21_holds(&self, e: &Event, w: &dyn EventWorld) -> bool {
         let c = &e.conditions;
-        let bytes: Vec<u8> = c.units_named.iter().chain(c.units_owner.iter()).copied().collect();
         let units = w.player_units();
+        if w.build().has_beta_features() {
+            // The beta (0xc2a9c0): each named slot needs a living unit of that name and the
+            // slot's type, compared as stored; a missing one fails the check.
+            return (0..3).all(|j| {
+                c.units_named[j] == 0
+                    || units.iter().any(|u| u.hp > 0 && u.named == c.units_named[j] && u.unit == c.units[j] as u32)
+            });
+        }
+        let bytes: Vec<u8> = c.units_named.iter().chain(c.units_owner.iter()).copied().collect();
         (0..3).all(|j| {
             if bytes[j..j + 4].iter().all(|&b| b == 0) {
                 return true;
@@ -2551,6 +2590,7 @@ pub(crate) mod mock {
         FreePay(i16, bool),
         RewardRule(i16, i16, i16),
         ClearRewardRules(i16),
+        EditBuilding(i16, i16, i16, Vec<u8>, Vec<u8>),
         HeroHold(bool),
         ArmyPatrol(ArmyId, i32, bool),
         ObjectText(i16, i16, String),
@@ -2857,6 +2897,9 @@ pub(crate) mod mock {
         }
         fn clear_reward_rules(&mut self, x: i16) {
             self.log.push(Fx::ClearRewardRules(x));
+        }
+        fn edit_building(&mut self, x: i16, g: i16, m: i16, items: &[u8], spells: &[u8]) {
+            self.log.push(Fx::EditBuilding(x, g, m, items.to_vec(), spells.to_vec()));
         }
         fn set_hero_hold(&mut self, hold: bool) {
             self.log.push(Fx::HeroHold(hold));
@@ -4883,6 +4926,31 @@ mod tests {
         assert!(run(Build::Community12, 0, 0, -1).is_empty());
     }
 
+    /// The beta's function 32 (0x48b5d84): opcode 32 passes the building (x), the mode (g) and
+    /// the value (m) as they are, with the event's give-item and learn-spell lists (the zeros
+    /// out). Community 1.2 does none of it.
+    #[test]
+    fn beta_opcode_32_edits_the_building() {
+        let run = |build: Build, items: [u8; 4], spells: [u8; 4], x: i16, g: i16, m: i16| {
+            let mut e = op(32, x, g, m);
+            e.results.artifacts_add = items;
+            e.results.spells_learned = spells;
+            let mut g = engine(vec![e]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        assert_eq!(run(Build::CommunityBeta121, [7, 9, 0, 0], [2, 4, 0, 0], -3, 0, 0),
+            vec![Fx::EditBuilding(-3, 0, 0, vec![7, 9], vec![2, 4])]);
+        assert_eq!(run(Build::CommunityBeta121, [0, 0, 0, 0], [0, 0, 0, 0], 7, 4, 5),
+            vec![Fx::EditBuilding(7, 4, 5, vec![], vec![])]);
+        assert_eq!(run(Build::CommunityBeta121, [14, 0, 0, 0], [0, 0, 0, 0], 0, 1001, 5),
+            vec![Fx::EditBuilding(0, 1001, 5, vec![14], vec![])]);
+        let twelve = run(Build::Community12, [7, 0, 0, 0], [2, 0, 0, 0], -3, 0, 0);
+        assert!(!twelve.iter().any(|f| matches!(f, Fx::EditBuilding(..))));
+        assert_eq!(twelve.len(), 1, "1.2 knows no function 32: the hero takes the artifact as before: {twelve:?}");
+    }
+
     /// The beta's function 33 (0x48b5c92): opcode 33 passes the event's own text to the
     /// target — g 0 and 1 collapse the blank runs, trim the ends and cut at 80 characters, an
     /// empty text does nothing; g 2 passes the text as it is, empty included. The event opens
@@ -5079,6 +5147,42 @@ mod tests {
         assert!(tick_at(&mut g, &mut w, 10).is_empty(), "type 73 is 72 to the original");
         w.units[1].unit = 74;
         assert_eq!(tick_at(&mut g, &mut w, 20), vec![1]);
+    }
+
+    /// The beta (0xc2a9c0): each named slot needs a living unit of that name and of the
+    /// slot's type, compared as stored (no −1 shift); one missing fails the check, a
+    /// nameless slot is skipped. On 1.2 the old rule stays.
+    #[test]
+    fn beta_opcode_21_needs_a_living_unit_of_the_name_and_type() {
+        let run = |build: Build, named: [u8; 3], kinds: [u8; 3], units: Vec<UnitRecord>| {
+            let mut e = many(op(21, 0, 0, 0));
+            let c = &mut e.conditions;
+            (c.units, c.units_named) = (kinds, named);
+            let mut g = engine(vec![e]);
+            let mut w = MockWorld { build, units, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0)
+        };
+        let beta = Build::CommunityBeta121;
+        // Right kind and name.
+        assert_eq!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(73, 2)]), vec![1]);
+        // Wrong kind: the name is there, the type is one off — the beta compares as stored.
+        assert!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(74, 2)]).is_empty());
+        // Dead: the unit of the name lies at 0 HP.
+        let mut dead = unit(73, 2);
+        dead.hp = 0;
+        assert!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), dead]).is_empty());
+        // Missing: no unit of the name fails the check.
+        assert!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0)]).is_empty());
+        // Two of the three fields: the kind and the life are there but not the name.
+        assert!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(73, 3)]).is_empty());
+        // Two of the three slots named: the first has its unit, the second none.
+        assert!(run(beta, [2, 3, 0], [73, 74, 0], vec![unit(1, 0), unit(73, 2)]).is_empty());
+        // A nameless slot is skipped.
+        assert_eq!(run(beta, [0, 0, 0], [73, 0, 0], vec![unit(1, 0)]), vec![1]);
+        // 1.2 as before: a missing character passes, and the type compares one off.
+        assert_eq!(run(Build::Community12, [2, 0, 0], [73, 0, 0], vec![unit(1, 0)]), vec![1]);
+        assert!(run(Build::Community12, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(73, 2)]).is_empty());
+        assert_eq!(run(Build::Community12, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(74, 2)]), vec![1]);
     }
     #[test]
     fn older_build_opcode_14_reads_the_unit_byte_signed() {
