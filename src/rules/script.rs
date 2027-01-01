@@ -1298,23 +1298,63 @@ impl EventWorld for Game {
 
     /// Opcode 11: slot k of the unit (or of every unit) holds spell k "for good" — until
     /// [`Game::opcode_spell_end`], an absolute time (0xEEEEEE) — or is emptied for a 0.
-    /// Garrisons take them too. On the beta the instant spells are left out (instant spells:
-    /// later): a picked instant spell keeps the unit's old slot (0x48b5758).
+    /// Garrisons take them too. On the beta the four slots are emptied first and an instant
+    /// pick acts ([`instant_acts`]).
     fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u8]) {
         let c = self.content.clone();
         let now = self.clock.total_minutes() as u64;
         let end = self.opcode_spell_end();
-        let beta = self.build().has_beta_features();
-        // An instant spell has no work time (`SpellDef::time_work`); the beta leaves those out.
-        let instant = |s: u8| beta && c.spell(s as u32).is_some_and(|d| d.time_work.is_none());
         let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
+        if self.build().has_beta_features() {
+            // A garrison's unit or one of an army off the map keeps one hit point.
+            let keeps = match holder {
+                Holder::Building(_) => true,
+                Holder::Army(a) => self.army_index(a).is_none(),
+                Holder::Player => false,
+            };
+            let one = |u: &mut Unit, first: bool| -> bool {
+                let mut max = u.max_hp(&c);
+                u.spells = [None; SPELL_SLOTS];
+                let mut hit = false;
+                for k in 0..SPELL_SLOTS {
+                    let Some(s) = spells.get(k).copied().filter(|&s| s != 0) else { continue };
+                    if instant_spell(&c, s) {
+                        hit |= instant_acts(&c, u, s, &mut max, end, now, first, keeps);
+                    } else {
+                        u.spells[k] = Some(SpellSlot { spell: s as u32, until: end });
+                    }
+                }
+                u.follow_max(&c, max);
+                hit
+            };
+            let mut acted = false;
+            let mut first = true;
+            if holder == Holder::Player {
+                for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                    acted |= one(u, first);
+                    first = false;
+                }
+            } else {
+                let Some(troops) = self.troops_of(holder) else { return };
+                for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                    let mut u = troop_unit(&c, t);
+                    acted |= one(&mut u, first);
+                    first = false;
+                    unit_into_troop(&c, t, &u, now);
+                }
+            }
+            // Only when a spell acted the dead are settled (0x4c50ec).
+            if acted {
+                self.settle_dead(holder, now);
+            }
+            return;
+        }
         if holder == Holder::Player {
             for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
                 let before = u.max_hp(&c);
                 for (k, slot) in u.spells.iter_mut().enumerate() {
                     match spells.get(k).copied() {
                         None | Some(0) => *slot = None,
-                        Some(s) if instant(s) => {}
                         Some(s) => *slot = Some(SpellSlot { spell: s as u32, until: end }),
                     }
                 }
@@ -1329,7 +1369,6 @@ impl EventWorld for Game {
             for (k, slot) in u.spells.iter_mut().enumerate() {
                 match spells.get(k).copied() {
                     None | Some(0) => *slot = None,
-                    Some(s) if instant(s) => {}
                     Some(s) => *slot = Some(SpellSlot { spell: s as u32, until: end }),
                 }
             }
@@ -1562,31 +1601,58 @@ impl EventWorld for Game {
 
     /// The beta's opcode 11 modes (beta fix97: 0x48b5758): `unit` the slot (None: every slot
     /// of the first 12), mode 1 adds every pick for good, 2 removes every pick, and a
-    /// negative −N adds it until N hours of game time later ([`unit_spell_slots`]).
+    /// negative −N adds it until N hours of game time later ([`unit_spell_slots`]). An
+    /// instant pick acts at once instead (beta fix97: 0x48b2702): a lasting one first takes
+    /// a slot as mode 1 does, then the instant part runs (0x48b2786); mode 2 only removes.
     fn unit_spells(&mut self, holder: Holder, unit: Option<u8>, mode: i64, spells: &[u8]) {
         let c = self.content.clone();
-        // Instant spells act at once in the original (0x48b5758); they are not modelled yet
-        // (instant spells: later), and must not be added as lasting ones.
-        let lasting: Vec<u8> = spells.iter().copied().filter(|&s| mode == 2 || c.spell(s as u32).is_none_or(|d| d.time_work.is_some())).collect();
-        let spells = &lasting[..];
         let now = self.clock.total_minutes() as u64;
         let end = self.opcode_spell_end();
+        let until = mode_end(mode, now, end);
+        // A garrison's unit or one of an army off the map keeps one hit point.
+        let keeps = match holder {
+            Holder::Building(_) => true,
+            Holder::Army(a) => self.army_index(a).is_none(),
+            Holder::Player => false,
+        };
+        // The picks one after another (mode 2 only removes them, the instant ones too).
+        let one = |u: &mut Unit, first: bool| -> bool {
+            let mut max = u.max_hp(&c);
+            let mut hit = false;
+            if mode == 2 {
+                unit_spell_slots(&mut u.spells, mode, spells, now, end);
+            } else {
+                for &s in spells {
+                    if instant_spell(&c, s) {
+                        hit |= instant_acts(&c, u, s, &mut max, until, now, first, keeps);
+                    } else {
+                        unit_spell_slots(&mut u.spells, mode, &[s], now, end);
+                    }
+                }
+            }
+            u.follow_max(&c, max);
+            hit
+        };
         let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
+        let mut acted = false;
+        let mut first = true;
         if holder == Holder::Player {
             for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
-                let before = u.max_hp(&c);
-                unit_spell_slots(&mut u.spells, mode, spells, now, end);
-                u.follow_max(&c, before);
+                acted |= one(u, first);
+                first = false;
             }
-            return;
+        } else {
+            let Some(troops) = self.troops_of(holder) else { return };
+            for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                let mut u = troop_unit(&c, t);
+                acted |= one(&mut u, first);
+                unit_into_troop(&c, t, &u, now);
+                first = false;
+            }
         }
-        let Some(troops) = self.troops_of(holder) else { return };
-        for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
-            let mut u = troop_unit(&c, t);
-            let before = u.max_hp(&c);
-            unit_spell_slots(&mut u.spells, mode, spells, now, end);
-            u.follow_max(&c, before);
-            unit_into_troop(&c, t, &u, now);
+        // Only when a spell acted the dead are settled (0x4c50ec).
+        if acted {
+            self.settle_dead(holder, now);
         }
     }
 
@@ -1647,18 +1713,8 @@ impl EventWorld for Game {
                     u.died_at = None;
                 }
             }
-            // The dead are settled as after a battle (0x4c50ec): they lose their spells, and
-            // their death is recorded — the leader's is not (his fall is the game's end).
-            for u in self.squad.iter_mut().filter(|u| !u.alive()) {
-                u.spells = Default::default();
-            }
-            for u in self.squad.iter_mut().skip(1) {
-                if u.hp <= 0 && u.died_at.is_none() {
-                    u.hp = 0;
-                    u.died_at = Some(now);
-                    u.unpaid = false;
-                }
-            }
+            // The dead are settled as after a battle (0x4c50ec).
+            self.settle_dead(holder, now);
             return;
         }
         // A garrison's unit or one of an army off the map keeps one hit point.
@@ -1676,14 +1732,7 @@ impl EventWorld for Game {
             unit_into_troop(&c, t, &u, now);
         }
         // An army on the map with nobody left is removed as a beaten one.
-        if let Holder::Army(a) = holder {
-            if let Some(i) = self.army_index(a) {
-                let troops = &self.world.armies[i].troops;
-                if !troops.is_empty() && troops.iter().all(|t| !t.alive()) {
-                    self.army_beaten(i, super::ai::Beaten::ByPlayer);
-                }
-            }
-        }
+        self.settle_dead(holder, now);
     }
 
     /// The beta's function 22 (0x47a261c): the defeat switch — m == 0 of opcode 22 switches
@@ -2021,28 +2070,80 @@ fn unit_spell_slots(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], mode: i64, spe
         }
         return;
     }
-    let until = if mode < 0 { now + (-mode as u64) * super::clock::MINUTES_PER_HOUR } else { end };
+    let until = mode_end(mode, now, end);
+    for &s in spells.iter().filter(|&&s| s != 0) {
+        add_spell(slots, s, now, until);
+    }
+}
+
+/// When a spell opcode 11 adds ends: −N is N hours from now, else `end` ("for good").
+fn mode_end(mode: i64, now: u64, end: u64) -> u64 {
+    if mode < 0 {
+        now + (-mode as u64) * super::clock::MINUTES_PER_HOUR
+    } else {
+        end
+    }
+}
+
+/// Adds the spell to a unit's slots until `until` (the beta: 0x48b2695): the timed-out slots are
+/// freed, a spell already held keeps its later end, a new one takes the first free slot. False
+/// when there is none.
+fn add_spell(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], s: u8, now: u64, until: u64) -> bool {
     for slot in slots.iter_mut() {
         if slot.is_some_and(|s| s.until <= now) {
             *slot = None;
         }
     }
-    for &s in spells {
-        if s == 0 {
-            continue;
-        }
-        match slots.iter_mut().find(|slot| slot.is_some_and(|x| x.spell == s as u32)) {
-            Some(slot) => {
-                let held = slot.as_mut().unwrap();
-                held.until = held.until.max(until);
-            }
-            None => {
-                if let Some(slot) = slots.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some(SpellSlot { spell: s as u32, until });
-                }
-            }
+    if let Some(held) = slots.iter_mut().flatten().find(|x| x.spell == s as u32) {
+        held.until = held.until.max(until);
+        return true;
+    }
+    let Some(free) = slots.iter_mut().find(|slot| slot.is_none()) else { return false };
+    *free = Some(SpellSlot { spell: s as u32, until });
+    true
+}
+
+/// Whether an opcode 11 spell acts at once (beta fix97: 0x48b2702): a `DeltaFixedHits`, a
+/// `DeltaPercentHits` or a `p-LifeLose` that is present and not zero. An unknown spell is not
+/// instant (it is added as a lasting one, as before).
+fn instant_spell(c: &super::content::Content, s: u8) -> bool {
+    c.spell(s as u32).is_some_and(|d| {
+        d.delta_fixed_hits.is_some_and(|v| v != 0) || d.delta_percent_hits.is_some_and(|v| v != 0) || d.life_lose_percent.is_some_and(|v| v != 0)
+    })
+}
+
+/// Whether an opcode 11 spell lasts (beta fix97: 0x48b2746): a duration value in `add` or
+/// `percent` that is not zero, or a `Bonus` key — `SpellDef` keeps no bonus field, so the
+/// parser leaves it in `extra`.
+fn lasting_spell(c: &super::content::Content, s: u8) -> bool {
+    c.spell(s as u32).is_some_and(|d| d.add.values().any(|&v| v != 0) || d.percent.values().any(|&v| v != 0) || d.extra.contains_key("Bonus"))
+}
+
+/// An instant pick of opcode 11 acts on one unit (the beta: 0x48b58d7). A `p-LifeLose` spell
+/// acts on the `first` unit handled only. One that lasts too is first added until `until`
+/// (0x48b2695), and with no slot free nothing at all happens. Then the unit is rebuilt (0x4908a8,
+/// called by 0x48b2786), so the instant part counts from its present maximum; `max` is the
+/// maximum its HP was last brought to. A garrison's unit or one of an army off the map (`keeps`)
+/// keeps one hit point. Returns whether the spell acted.
+#[allow(clippy::too_many_arguments)]
+fn instant_acts(c: &super::content::Content, u: &mut Unit, s: u8, max: &mut i32, until: u64, now: u64, first: bool, keeps: bool) -> bool {
+    let Some(d) = c.spell(s as u32) else { return false };
+    if !first && d.life_lose_percent.is_some_and(|l| l != 0) {
+        return false;
+    }
+    if lasting_spell(c, s) && !add_spell(&mut u.spells, s, now, until) {
+        return false;
+    }
+    u.follow_max(c, *max);
+    *max = u.max_hp(c);
+    if u.hp > 0 {
+        super::magic::instant_part(d, u, *max, now);
+        if u.hp <= 0 && keeps {
+            u.hp = 1;
+            u.died_at = None;
         }
     }
+    true
 }
 
 /// The hit-point move of the beta's opcode 23 (0x47a2633): the mana percent of the maximum,
@@ -2360,6 +2461,35 @@ impl Game {
             Holder::Army(a) => self.army_mut(a).map(|a| &mut a.troops),
             Holder::Building(b) => self.world.locations.iter_mut().find(|l| l.id == b).map(|l| &mut l.garrison),
             Holder::Player => None,
+        }
+    }
+
+    /// Settles the dead as after a battle (0x4c50ec): the player's dead lose their spells and
+    /// their death is recorded — the leader's is not (his fall is the game's end); an army on
+    /// the map with nobody left is removed as a beaten one. A garrison's dead stay.
+    fn settle_dead(&mut self, holder: Holder, now: u64) {
+        match holder {
+            Holder::Player => {
+                for u in self.squad.iter_mut().filter(|u| !u.alive()) {
+                    u.spells = Default::default();
+                }
+                for u in self.squad.iter_mut().skip(1) {
+                    if u.hp <= 0 && u.died_at.is_none() {
+                        u.hp = 0;
+                        u.died_at = Some(now);
+                        u.unpaid = false;
+                    }
+                }
+            }
+            Holder::Army(a) => {
+                if let Some(i) = self.army_index(a) {
+                    let troops = &self.world.armies[i].troops;
+                    if !troops.is_empty() && troops.iter().all(|t| !t.alive()) {
+                        self.army_beaten(i, super::ai::Beaten::ByPlayer);
+                    }
+                }
+            }
+            Holder::Building(_) => {}
         }
     }
 }
@@ -4975,7 +5105,7 @@ mod tests {
             ];
         });
         assert_eq!(g.squad[1].spells.iter().map(|s| s.as_ref().map(|s| s.spell)).collect::<Vec<_>>(), vec![Some(5), Some(6), Some(7), Some(8)]);
-        // An instant spell (no work time) is not added as a lasting one.
+        // An instant spell acts at once and is not added as a lasting one.
         let mut c = content();
         c.options.build = Build::CommunityBeta121;
         c.spells = vec![crate::rules::content::testkit::spell(1, 0)];
@@ -5019,6 +5149,195 @@ mod tests {
             g.squad[1].spells[1] = Some(SpellSlot { spell: 6, until: 2_000 });
         });
         assert_eq!(g.squad[1].spells, [Some(SpellSlot { spell: 3, until: end }), None, None, None], "the old slot is emptied");
+    }
+
+    /// The beta's opcode 11 instant spells (beta fix97: 0x48b2702): a `DeltaFixedHits`, a
+    /// `DeltaPercentHits` or a `p-LifeLose` that is present and not zero acts at once
+    /// (0x48b2786) in mode 1 and −N — a lasting one first takes a slot as the mode does,
+    /// and no slot free leaves the spell out entirely. The drain acts on the first unit
+    /// handled only; a garrison's or an off-map army's unit keeps one hit point; the dead
+    /// are settled as after a battle. Mode 2 removes the picks without acting. On 1.2 the
+    /// opcode sets the slots as they are and nothing acts.
+    #[test]
+    fn beta_opcode_11_instant_spells_act() {
+        use crate::rules::content::{testkit as ck, SpellDef, Stat, StatMods};
+        // Spell 1: +10 hits at once. Spell 2: +20 percent of the maximum at once. Spell 3:
+        // −100 hits. Spell 4: p-LifeLose −50. Spell 5: −10 hits at once and an Initiative
+        // bonus that lasts.
+        let spells = vec![
+            ck::spell(1, 0),
+            SpellDef { delta_fixed_hits: None, delta_percent_hits: Some(20), ..ck::spell(2, 0) },
+            SpellDef { delta_fixed_hits: Some(-100), ..ck::spell(3, 0) },
+            SpellDef { delta_fixed_hits: None, life_lose_percent: Some(-50), ..ck::spell(4, 0) },
+            SpellDef { delta_fixed_hits: Some(-10), add: StatMods::from([(Stat::Initiative, 1)]), ..ck::spell(5, 0) },
+        ];
+        let game = |build: Build, s: &Scenario| {
+            let mut c = content();
+            c.options.build = build;
+            c.options.drain_rule = build.drain_rule();
+            c.spells = spells.clone();
+            let mut g = Game::unstarted(Arc::new(c), s, HeroClass::Knight);
+            g.clock.set_total_minutes(1_000.0);
+            g
+        };
+        let beta = Build::CommunityBeta121;
+        // The "for good" end: the map start plus the opcode's absolute time.
+        let end = game(beta, &world(vec![])).opcode_spell_end();
+        assert_eq!(end, 624_510_889);
+        // Heal fixed and percent: the +10 and the 20 percent of the maximum; neither spell
+        // lasts, so no slot is taken.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[0].hp = 20;
+        g.squad[1].hp = 20;
+        g.unit_spells(Holder::Player, None, 1, &[1, 2]);
+        assert_eq!((g.squad[0].hp, g.squad[1].hp), (40, 40), "20 + 10 + 20 percent of 50");
+        assert!(g.squad.iter().all(|u| u.spells.iter().all(|s| s.is_none())), "the spells do not last");
+        // Damage that kills the warrior: the death is recorded as after a battle.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.unit_spells(Holder::Player, Some(1), 1, &[3]);
+        assert_eq!((g.squad[1].hp, g.squad[1].died_at), (0, Some(1_000)));
+        assert_eq!(g.squad[0].hp, 50, "the other unit is not looked at");
+        // A garrison's unit keeps one hit point.
+        let mut fort = building(BuildingType::Fort, 9, 2, (1, 1));
+        fort.garrison[0] = troop(4, 0, 1);
+        let mut s = world(vec![]);
+        s.buildings = vec![fort];
+        let mut g = game(beta, &s);
+        g.unit_spells(Holder::Building(1), None, 1, &[3]);
+        let l = g.world.locations.iter().find(|l| l.id == 1).unwrap();
+        assert_eq!((l.garrison[0].hurt, l.garrison[0].died_at), (49, None), "the garrison keeps one");
+        // An army off the map keeps one too.
+        let mut s = world(vec![]);
+        s.armies = vec![army(4, 8, 9, -2, &[troop(4, 0, 1)])];
+        s.armies[0].inactive = 1;
+        let mut g = game(beta, &s);
+        g.unit_spells(Holder::Army(4), None, 1, &[3]);
+        let t = &g.world.inactive[0].troops[0];
+        assert_eq!((t.hurt, t.died_at), (49, None));
+        // An army on the map with everybody dead is removed as a beaten one.
+        let mut s = world(vec![]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let mut g = game(beta, &s);
+        g.unit_spells(Holder::Army(3), None, 1, &[3]);
+        assert!(g.world.armies.iter().all(|a| a.id != 3), "the army with nobody left is removed");
+        assert!(g.beaten_armies.contains(&3));
+        // The drain acts on the first unit handled only: the hero is drained, the warrior
+        // is left alone. His drain 50 cuts his maximum to 25 and the wounded HP follows the
+        // maximum as [`Unit::follow_max`] does today: 25 × 25/50 = 12.
+        let mut g = game(beta, &world(vec![]));
+        g.unit_spells(Holder::Player, None, 1, &[4]);
+        assert_eq!((g.squad[0].hp, g.squad[1].hp), (12, 50), "p-LifeLose −50 on the first unit");
+        // A spell with both parts takes a slot and acts; with no slot free it does nothing
+        // at all.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.unit_spells(Holder::Player, Some(1), 1, &[5]);
+        assert_eq!(g.squad[1].spells[0], Some(SpellSlot { spell: 5, until: end }), "the lasting part takes a slot");
+        assert_eq!(g.squad[1].hp, 20, "the instant part hits");
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.squad[1].spells = [
+            Some(SpellSlot { spell: 6, until: 2_000 }),
+            Some(SpellSlot { spell: 7, until: 2_000 }),
+            Some(SpellSlot { spell: 8, until: 2_000 }),
+            Some(SpellSlot { spell: 9, until: 2_000 }),
+        ];
+        g.unit_spells(Holder::Player, Some(1), 1, &[5]);
+        assert_eq!(g.squad[1].hp, 30, "no slot free: the spell does nothing at all");
+        assert!(g.squad[1].spells.iter().all(|s| s.is_some_and(|s| s.until == 2_000)), "the slots stay");
+        // −2 adds the lasting part until two hours of game time later, and the instant part
+        // hits.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.unit_spells(Holder::Player, Some(1), -2, &[5]);
+        assert_eq!(g.squad[1].spells[0], Some(SpellSlot { spell: 5, until: 1_120 }));
+        assert_eq!(g.squad[1].hp, 20);
+        // The instant part counts from the maximum with the lasting part (0x4908a8 first): 25 of
+        // 50 hits follow the doubled maximum to 50, then 20 percent of 100 come on top.
+        let mut c = (*game(beta, &world(vec![])).content).clone();
+        c.spells.push(SpellDef { delta_fixed_hits: None, delta_percent_hits: Some(20), percent: StatMods::from([(Stat::Hits, 100)]), ..ck::spell(6, 0) });
+        let mut g = Game::unstarted(Arc::new(c), &world(vec![]), HeroClass::Knight);
+        g.squad[1].hp = 25;
+        g.unit_spells(Holder::Player, Some(1), 1, &[6]);
+        assert_eq!((g.squad[1].max_hp(&g.content), g.squad[1].hp), (100, 70));
+        // Mode 2 removes the picks without acting.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.squad[1].spells = [Some(SpellSlot { spell: 5, until: 2_000 }), None, None, None];
+        g.unit_spells(Holder::Player, Some(1), 2, &[5]);
+        assert!(g.squad[1].spells.iter().all(|s| s.is_none()), "the pick is removed");
+        assert_eq!(g.squad[1].hp, 30, "nothing acts");
+        // On 1.2 the opcode sets the slots as they are (mana 1 goes to `set_spells`): the
+        // instant spell takes its slot and nothing acts.
+        let mut g = game(Build::Community12, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[1, 0, 0, 0]);
+        assert_eq!(g.squad[1].spells[0], Some(SpellSlot { spell: 1, until: end }));
+        assert_eq!(g.squad[1].hp, 30, "nothing acts on 1.2");
+    }
+
+    /// The beta's opcode 11 with mana 0 (beta fix97: 0x48b2702): the four slots are emptied
+    /// first, then a lasting instant spell takes its own slot and acts, a pure instant one
+    /// only acts, and the dead are settled as after a battle. On 1.2 the slots are set as
+    /// they are and nothing acts.
+    #[test]
+    fn beta_opcode_11_mana_zero_empties_the_slots_and_acts() {
+        use crate::rules::content::{testkit as ck, SpellDef, Stat, StatMods};
+        // Spell 1: +10 hits at once. Spell 3: −100 hits. Spell 4: p-LifeLose −50. Spell 5:
+        // −10 hits at once and an Initiative bonus that lasts.
+        let spells = vec![
+            ck::spell(1, 0),
+            SpellDef { delta_fixed_hits: Some(-100), ..ck::spell(3, 0) },
+            SpellDef { delta_fixed_hits: None, life_lose_percent: Some(-50), ..ck::spell(4, 0) },
+            SpellDef { delta_fixed_hits: Some(-10), add: StatMods::from([(Stat::Initiative, 1)]), ..ck::spell(5, 0) },
+        ];
+        let game = |build: Build, s: &Scenario| {
+            let mut c = content();
+            c.options.build = build;
+            c.options.drain_rule = build.drain_rule();
+            c.spells = spells.clone();
+            let mut g = Game::unstarted(Arc::new(c), s, HeroClass::Knight);
+            g.clock.set_total_minutes(1_000.0);
+            g
+        };
+        let beta = Build::CommunityBeta121;
+        let end = game(beta, &world(vec![])).opcode_spell_end();
+        // Mana 0 empties the old slots first: the lasting instant spell takes its own slot
+        // and its instant part hits.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].spells = [Some(SpellSlot { spell: 6, until: 2_000 }), Some(SpellSlot { spell: 7, until: 2_000 }), None, None];
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[5, 0, 0, 0]);
+        assert_eq!(g.squad[1].spells, [Some(SpellSlot { spell: 5, until: end }), None, None, None]);
+        assert_eq!(g.squad[1].hp, 20, "the instant part hits");
+        // With the picks [0, 5] it takes the first free slot (0x48b2695), not its own.
+        let mut g = game(beta, &world(vec![]));
+        g.set_spells(Holder::Player, Some(1), &[0, 5, 0, 0]);
+        assert_eq!(g.squad[1].spells, [Some(SpellSlot { spell: 5, until: end }), None, None, None]);
+        // A pure instant spell acts without taking a slot: the +10 heals the warrior.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[1, 0, 0, 0]);
+        assert!(g.squad[1].spells.iter().all(|s| s.is_none()));
+        assert_eq!(g.squad[1].hp, 40);
+        // A kill through mana 0 is settled as after a battle.
+        let mut g = game(beta, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[3, 0, 0, 0]);
+        assert_eq!((g.squad[1].hp, g.squad[1].died_at), (0, Some(1_000)));
+        // The drain acts on the first unit handled only: the hero's drain 50 cuts his
+        // maximum to 25 and his HP follows it, 12.
+        let mut g = game(beta, &world(vec![]));
+        g.set_spells(Holder::Player, None, &[4, 0, 0, 0]);
+        assert_eq!((g.squad[0].hp, g.squad[1].hp), (12, 50));
+        // On 1.2 the slots are set as they are: the instant spell takes its slot and
+        // nothing acts.
+        let mut g = game(Build::Community12, &world(vec![]));
+        g.squad[1].hp = 30;
+        g.set_spells(Holder::Player, Some(1), &[1, 0, 0, 0]);
+        assert_eq!(g.squad[1].spells[0], Some(SpellSlot { spell: 1, until: end }));
+        assert_eq!(g.squad[1].hp, 30, "nothing acts on 1.2");
     }
 
     /// Opcode 13's negative mana on the beta (0xc27f2d): the unit's experience just takes

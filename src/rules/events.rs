@@ -2023,8 +2023,8 @@ impl EventEngine {
                     }
                 } else if !beta || m == 0 {
                     if let Some(h) = holder {
-                        // Mana 0 is as today (the beta leaves the instant spells out:
-                        // later): slot k takes entry k; a 0 empties its slot.
+                        // Mana 0: slot k takes entry k, a 0 empties its slot; on the beta
+                        // the instant picks act too (beta fix97: 0x48b2702).
                         w.set_spells(h, units(g), &r.spells_learned);
                     }
                 }
@@ -2457,8 +2457,16 @@ impl EventEngine {
     /// from its name on are not all 0 (a dword test: the next names and a code too).
     fn op21_holds(&self, e: &Event, w: &dyn EventWorld) -> bool {
         let c = &e.conditions;
-        let bytes: Vec<u8> = c.units_named.iter().chain(c.units_owner.iter()).copied().collect();
         let units = w.player_units();
+        if w.build().has_beta_features() {
+            // The beta (0xc2a9c0): each named slot needs a living unit of that name and the
+            // slot's type, compared as stored; a missing one fails the check.
+            return (0..3).all(|j| {
+                c.units_named[j] == 0
+                    || units.iter().any(|u| u.hp > 0 && u.named == c.units_named[j] && u.unit == c.units[j] as u32)
+            });
+        }
+        let bytes: Vec<u8> = c.units_named.iter().chain(c.units_owner.iter()).copied().collect();
         (0..3).all(|j| {
             if bytes[j..j + 4].iter().all(|&b| b == 0) {
                 return true;
@@ -5054,6 +5062,42 @@ mod tests {
         assert!(tick_at(&mut g, &mut w, 10).is_empty(), "type 73 is 72 to the original");
         w.units[1].unit = 74;
         assert_eq!(tick_at(&mut g, &mut w, 20), vec![1]);
+    }
+
+    /// The beta (0xc2a9c0): each named slot needs a living unit of that name and of the
+    /// slot's type, compared as stored (no −1 shift); one missing fails the check, a
+    /// nameless slot is skipped. On 1.2 the old rule stays.
+    #[test]
+    fn beta_opcode_21_needs_a_living_unit_of_the_name_and_type() {
+        let run = |build: Build, named: [u8; 3], kinds: [u8; 3], units: Vec<UnitRecord>| {
+            let mut e = many(op(21, 0, 0, 0));
+            let c = &mut e.conditions;
+            (c.units, c.units_named) = (kinds, named);
+            let mut g = engine(vec![e]);
+            let mut w = MockWorld { build, units, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0)
+        };
+        let beta = Build::CommunityBeta121;
+        // Right kind and name.
+        assert_eq!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(73, 2)]), vec![1]);
+        // Wrong kind: the name is there, the type is one off — the beta compares as stored.
+        assert!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(74, 2)]).is_empty());
+        // Dead: the unit of the name lies at 0 HP.
+        let mut dead = unit(73, 2);
+        dead.hp = 0;
+        assert!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), dead]).is_empty());
+        // Missing: no unit of the name fails the check.
+        assert!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0)]).is_empty());
+        // Two of the three fields: the kind and the life are there but not the name.
+        assert!(run(beta, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(73, 3)]).is_empty());
+        // Two of the three slots named: the first has its unit, the second none.
+        assert!(run(beta, [2, 3, 0], [73, 74, 0], vec![unit(1, 0), unit(73, 2)]).is_empty());
+        // A nameless slot is skipped.
+        assert_eq!(run(beta, [0, 0, 0], [73, 0, 0], vec![unit(1, 0)]), vec![1]);
+        // 1.2 as before: a missing character passes, and the type compares one off.
+        assert_eq!(run(Build::Community12, [2, 0, 0], [73, 0, 0], vec![unit(1, 0)]), vec![1]);
+        assert!(run(Build::Community12, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(73, 2)]).is_empty());
+        assert_eq!(run(Build::Community12, [2, 0, 0], [73, 0, 0], vec![unit(1, 0), unit(74, 2)]), vec![1]);
     }
     #[test]
     fn older_build_opcode_14_reads_the_unit_byte_signed() {

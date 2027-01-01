@@ -236,7 +236,7 @@ fn raise_leader(units: &mut [Unit]) {
 /// takes `HP·|L|/100` now, a positive one lowers D (not below 0); then `DeltaFixedHits`,
 /// then `DeltaPercentHits` of the maximum (a gain) or of the HP (a loss). Below 0 is dead,
 /// at the maximum unhurt.
-fn instant_part(spell: &SpellDef, u: &mut Unit, max: i32, now: u64) {
+pub(super) fn instant_part(spell: &SpellDef, u: &mut Unit, max: i32, now: u64) {
     let was_alive = u.alive();
     let mut hp = u.hp.min(max);
     match spell.life_lose_percent.unwrap_or(0) {
