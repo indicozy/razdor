@@ -395,6 +395,8 @@ own (XP 0x53, gold 0x55, mana 0x59) and the second one (offsets 0x15, 0x13, 0x19
 Two extra blocks after the older content, found by their marks; the older reader ignores them. None
 of the community installs checked here carries a DTWX (grep). **code**
 
+- **Points past 255**: a point's number is its place in the file's list, counted from 1 (0x4b314c); the
+  record's own byte is not read. The guide gives 8192 points and 5000 events per building or point.
 - **DTWX** (c2aebd, called in the map loader): bytes "DTWX", a dword, then a dword count (up to
   0x200000), then count records of 6 bytes: kind u8, index u16, offset u16, value u8. Each puts one
   byte into a side table that goes with a record: the high byte or an extra field. Value = own byte
