@@ -1685,8 +1685,14 @@ fn sound_action(req: SoundRequest) -> SoundAction {
 
 /// The file of map sound `n` beside the map: `Maps_Rus/<map's name>/N.mp3`, else `N.wav`, else
 /// `N.raw` (the folder's name is compared ignoring case, like the install's own lookups). `None`
-/// when the folder or the file is missing: the function's sound is silence.
+/// when the folder or the file is missing: the function's sound is silence. The name can come
+/// from another player's save, so only a plain file name is looked up, never a path.
 fn map_sound_file(dir: &Path, stem: &str, n: u32) -> Option<PathBuf> {
+    let mut parts = Path::new(stem).components();
+    let plain = matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None));
+    if !plain || stem.contains(['/', '\\', ':']) {
+        return None;
+    }
     let folder = razdor::dt::install::find_path(dir, &format!("{}/{stem}", razdor::dt::install::MAPS_DIR)).ok()?;
     for ext in ["mp3", "wav", "raw"] {
         let path = folder.join(format!("{n}.{ext}"));
@@ -1696,6 +1702,11 @@ fn map_sound_file(dir: &Path, stem: &str, n: u32) -> Option<PathBuf> {
     }
     None
 }
+
+/// The longest map sound, in seconds, and the biggest file read: maps come from other players. A
+/// longer sound is cut there, a bigger file is an error.
+const MAP_SOUND_SECS: usize = PACKAGE_TRACK_SECS as usize;
+const MAP_SOUND_BYTES: u64 = 256 << 20;
 
 /// The rate of the headerless `.raw` map sounds.
 const MAP_RAW_RATE: u32 = 22050;
@@ -1727,6 +1738,9 @@ fn mp3_pcm(bytes: &[u8]) -> Result<Pcm, String> {
         let Ok(decoded) = decoder.decode(&packet) else { continue };
         // The buffer's shape and length are read before the copy moves it.
         let spec_here = *decoded.spec();
+        if spec.is_some_and(|s| s != spec_here) {
+            continue;
+        }
         let frames = decoded.frames();
         if frames == 0 {
             continue;
@@ -1737,6 +1751,9 @@ fn mp3_pcm(bytes: &[u8]) -> Result<Pcm, String> {
             data.extend_from_slice(&sample.to_le_bytes());
         }
         spec = Some(spec_here);
+        if data.len() >= MAP_SOUND_SECS * spec_here.rate as usize * spec_here.channels.count() * 2 {
+            break;
+        }
     }
     let Some(spec) = spec else { return Err("no audio".to_string()) };
     Ok(Pcm { rate: spec.rate, channels: spec.channels.count() as u16, bits: 16, data })
@@ -1749,17 +1766,31 @@ fn mp3_pcm(_bytes: &[u8]) -> Result<Pcm, String> {
     Err("no audio".to_string())
 }
 
+/// A map sound within its limits: an odd shape is an error, more than [`MAP_SOUND_SECS`] is cut.
+fn cut_map_sound(mut pcm: Pcm) -> Result<Pcm, String> {
+    if !(4000..=192_000).contains(&pcm.rate) || !(1..=2).contains(&pcm.channels) {
+        return Err(format!("{} Hz, {} channels: not a sound to play", pcm.rate, pcm.channels));
+    }
+    pcm.data.truncate(MAP_SOUND_SECS * pcm.rate as usize * pcm.channels as usize * (pcm.bits as usize / 8));
+    Ok(pcm)
+}
+
 /// Reads a map sound file on the music-load thread (owned inputs only): `.mp3` decodes with
 /// symphonia, `.wav` parses, anything else is headerless 16-bit mono at [`MAP_RAW_RATE`]. The
 /// samples go to the output's rate as a WAV, ready to decode for the output.
 fn decode_map_sound(path: &Path) -> Result<(output::Decoded, f64), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}", e))?;
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAP_SOUND_BYTES {
+        return Err(format!("too big: {} MB", size >> 20));
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    let pcm = match ext.as_deref() {
+    let pcm = cut_map_sound(match ext.as_deref() {
         Some("mp3") => mp3_pcm(&bytes)?,
         Some("wav") => sound::parse_wav(&bytes).map_err(|e| e.to_string())?,
         _ => Pcm::from_raw(&bytes, MAP_RAW_RATE),
-    };
+    })?;
+    drop(bytes);
     let len = pcm.duration();
     let at_rate = pcm.resampled(OUTPUT_RATE);
     drop(pcm);
@@ -2940,6 +2971,16 @@ mod real_install_bytes {
         assert!(mp3_pcm(&[]).is_err());
     }
 
+    /// A map sound longer than the limit is cut, an odd shape refused.
+    #[test]
+    fn a_map_sound_keeps_within_its_limits() {
+        let pcm = |rate, channels, secs: usize| Pcm { rate, channels, bits: 8, data: vec![128; rate as usize * channels as usize * secs] };
+        assert_eq!(cut_map_sound(pcm(4000, 2, MAP_SOUND_SECS + 5)).unwrap().duration(), MAP_SOUND_SECS as f64);
+        assert_eq!(cut_map_sound(pcm(4000, 1, 2)).unwrap().duration(), 2.0);
+        assert!(cut_map_sound(pcm(100, 1, 2)).is_err());
+        assert!(cut_map_sound(pcm(8000, 6, 2)).is_err());
+    }
+
     /// Who is heard without a sound made: the battle's own theme (-1) silences a looped sound and
     /// gives the music back to the game; the stop leaves the battle's choice; its end drops it.
     #[test]
@@ -2978,6 +3019,10 @@ mod real_install_bytes {
         // The raw alone is the last of the three.
         std::fs::write(maps.join("MyMap").join("4.raw"), []).unwrap();
         assert_eq!(map_sound_file(&root, stem, 4), Some(maps.join("MyMap").join("4.raw")));
+        // A path in the name leads nowhere, also to a folder that is there.
+        for stem in ["../Maps_Rus/MyMap", "..", "", "/", "MyMap/../MyMap", "a\\b", "C:x"] {
+            assert_eq!(map_sound_file(&root, stem, 3), None, "{stem}");
+        }
         // No folder at all: silence.
         assert_eq!(map_sound_file(&root, "gone", 1), None);
         let _ = std::fs::remove_dir_all(&root);
