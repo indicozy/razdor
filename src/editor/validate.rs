@@ -203,7 +203,7 @@ impl Checker<'_> {
             self.error(Place::Settings, trf!("{n} named characters; at most 32 fit", n = s.named_characters.len()));
         }
         for (k, n) in s.named_characters.iter().enumerate() {
-            self.unit(Place::Settings, &trf!("named character {n}", n = k + 1), u16::from(n.unit));
+            self.unit(Place::Settings, &trf!("named character {n}", n = k + 1), n.unit);
             self.string(Place::Settings, &trf!("name of named character {n}", n = k + 1), &n.name);
         }
         for (k, p) in h.heroes.iter().enumerate() {

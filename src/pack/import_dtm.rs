@@ -298,7 +298,7 @@ fn armies(s: &Scenario) -> Result<(String, String, Option<String>, Vec<Gap>), St
             // army is kept and the leader travels raw — the raw named_character byte is kept
             // with it, exactly like the "leader byte disagrees" case.
             let typed_ok = match entry {
-                Some(e) => u16::from(e.unit) == a.leader_unit && e.name == a.leader_name && unit_alias(a.leader_unit).is_some() && a.leader_level != 255,
+                Some(e) => e.unit == a.leader_unit && e.name == a.leader_name && unit_alias(a.leader_unit).is_some() && a.leader_level != 255,
                 None => false,
             };
             if !typed_ok {
@@ -529,7 +529,7 @@ fn armies(s: &Scenario) -> Result<(String, String, Option<String>, Vec<Gap>), St
     }
 
     // The unused named characters, in scenario order.
-    let mut raw_entries: Vec<(u8, String)> = Vec::new();
+    let mut raw_entries: Vec<(u16, String)> = Vec::new();
     for (pos, nc) in s.named_characters.iter().enumerate() {
         if used_characters.contains(&pos) {
             // The typed leader's character entry: resolve its text key.

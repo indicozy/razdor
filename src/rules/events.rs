@@ -475,7 +475,7 @@ pub trait EventWorld {
     fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u16]);
     /// Opcode 12: the unit becomes the scenario's named character `named` (1-based) of unit
     /// type `class` (0: keep its type).
-    fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u16, class: u8);
+    fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u16, class: u16);
     /// Opcode 13: experience for the unit(s).
     fn give_unit_xp(&mut self, holder: Holder, unit: Option<u8>, xp: i64);
     /// The battle rules of the install's exe (see [`Build`]): Community 1.2 by default. The
@@ -694,7 +694,7 @@ pub struct EventEngine {
     chain_done: bool,
     /// The unit type of each named character (1-based), for opcode 12.
     #[serde(skip)]
-    named_units: Vec<u8>,
+    named_units: Vec<u16>,
     /// The scenario's next map (campaigns) and what carries over to it (header 0x110).
     #[serde(skip)]
     next_map: String,
@@ -859,6 +859,7 @@ impl EventEngine {
     /// its buildings and points, and its victory and defeat events. The long event lists of
     /// the beta's pool only on the beta build (beta fix97: 0x48b6dae).
     pub fn new(s: &Scenario, build: Build) -> EventEngine {
+        let s = &*s.played(build);
         let pool: &[u16] = if build.has_beta_features() { &s.long_events } else { &[] };
         let mut places = Vec::new();
         for (i, b) in s.buildings.iter().enumerate() {
@@ -951,7 +952,7 @@ impl EventEngine {
     }
 
     /// Unit types of the scenario's named characters, in order (hand-made engines).
-    pub fn set_named_units(&mut self, units: Vec<u8>) {
+    pub fn set_named_units(&mut self, units: Vec<u16>) {
         self.named_units = units;
     }
 
@@ -2606,7 +2607,7 @@ pub(crate) mod mock {
         Faction(Holder, u8),
         Relation(Holder, u8, i8),
         SetSpells(Holder, Option<u8>, Vec<u16>),
-        Named(Holder, u8, u16, u8),
+        Named(Holder, u8, u16, u16),
         UnitXp(Holder, Option<u8>, i64),
         Forget(u16),
         Model(Holder, u8),
@@ -2843,7 +2844,7 @@ pub(crate) mod mock {
             self.spells_on.insert(holder, spells.to_vec());
             self.log.push(Fx::SetSpells(holder, unit, spells.to_vec()));
         }
-        fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u16, class: u8) {
+        fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u16, class: u16) {
             self.log.push(Fx::Named(holder, unit, named, class));
         }
         fn give_unit_xp(&mut self, holder: Holder, unit: Option<u8>, xp: i64) {

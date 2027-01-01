@@ -1006,7 +1006,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
             Some(l) => {
                 let unit = unit_of(&l.unit, ids).map_err(|e| one_error(format!("{file}: army `{}`: leader: {e}", a.id)))?;
                 let name = text(&l.name)?;
-                named.push(NamedCharacter { unit: unit as u8, name: name.clone() });
+                named.push(NamedCharacter { unit: u16::from(unit as u8), name: name.clone() });
                 (u16::from(unit as u8), l.level.saturating_sub(1), name, named.len() as u16)
             }
             None => (first.unit, first.level, String::new(), 0),
@@ -1123,7 +1123,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         let raw = ext_named_characters(file, "named_characters", raw)?;
         let mut resolved = Vec::with_capacity(raw.len());
         for (unit, key) in &raw {
-            resolved.push(NamedCharacter { unit: *unit, name: text(key)? });
+            resolved.push(NamedCharacter { unit: u16::from(*unit), name: text(key)? });
         }
         for (i, army) in armies.iter_mut().enumerate() {
             if !typed_leader[i] {
@@ -1131,7 +1131,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
             }
             let pos = resolved
                 .iter()
-                .position(|nc| u16::from(nc.unit) == army.leader_unit && nc.name == army.leader_name)
+                .position(|nc| nc.unit == army.leader_unit && nc.name == army.leader_name)
                 .ok_or_else(|| one_error(format!("{file}: army[{i}] leader is not in the raw named_characters list")))?;
             army.named_character = (pos + 1) as u16;
         }
@@ -1172,7 +1172,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
     // The header keeps the named characters' units in its slots (`Scenario::parse_payload` reads
     // them back from there).
     for (slot, nc) in header.named_character_slots.iter_mut().zip(&named) {
-        *slot = nc.unit;
+        *slot = u8::try_from(nc.unit).unwrap_or(0);
     }
     if named.len() > NAMED_LIMIT {
         r.error(file, None, format!("{} named characters: a scenario holds {NAMED_LIMIT}", named.len()));

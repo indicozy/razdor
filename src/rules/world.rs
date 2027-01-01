@@ -1190,6 +1190,7 @@ impl World {
     ///   Hostility is the army's own attitude towards the player (< 0 attacks). Army word 17
     ///   is its starting gold, byte 80 × 10 its daily income (world.md §5).
     pub fn from_scenario(s: &Scenario, content: &Content) -> World {
+        let s = &*s.played(content.options.build);
         let (w, h) = (s.width() as i32, s.height() as i32);
         let objects = s
             .objects

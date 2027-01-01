@@ -1571,7 +1571,7 @@ impl Event {
 /// A named character (именной персонаж): its class and name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedCharacter {
-    pub unit: u8,
+    pub unit: u16,
     pub name: String,
 }
 
@@ -1622,6 +1622,28 @@ impl WideBlocks {
     /// The side of one record, 0 when the block has none (beta 1.2.1: 0xc2aebd).
     pub fn side(&self, kind: u8, index: u16, offset: u16) -> u8 {
         self.sides.get(&Self::key(kind, index, offset)).copied().unwrap_or(0)
+    }
+
+    /// The side of a record whose offset is not looked at (the presets' start buildings).
+    pub(super) fn any_side(&self, kind: u8, index: u16) -> u8 {
+        self.sides.range((kind, index, 0)..=(kind, index, u16::MAX)).next_back().map_or(0, |(_, &s)| s)
+    }
+
+    /// The highest number of a `kind` record within `first..=last`.
+    pub(super) fn last_index(&self, kind: u8, first: u16, last: u16) -> Option<u16> {
+        self.sides.range((kind, first, 0)..=(kind, last, u16::MAX)).next_back().map(|(&(_, n, _), _)| n)
+    }
+
+    pub(super) fn artefact_list(&self) -> &[u16] {
+        &self.artefacts
+    }
+
+    pub(super) fn spell_list(&self) -> &[u16] {
+        &self.spells
+    }
+
+    pub(super) fn unit_list(&self) -> &[u16] {
+        &self.units
     }
 
     /// A list value: `b` 0 is nothing; a side above 0 adds 255 per side; on side 0 the list
@@ -1870,7 +1892,7 @@ impl Scenario {
         }
         let mut named_characters = Vec::with_capacity(named_count as usize);
         for &unit in &header.named_character_slots[..named_count as usize] {
-            named_characters.push(NamedCharacter { unit, name: c.cstr() });
+            named_characters.push(NamedCharacter { unit: u16::from(unit), name: c.cstr() });
         }
 
         let scenario_picture = match picture_size {
@@ -1965,7 +1987,7 @@ impl Scenario {
         }
         let mut slots = hd.named_character_slots;
         for (slot, nc) in slots.iter_mut().zip(&self.named_characters) {
-            *slot = nc.unit;
+            *slot = byte(nc.unit);
         }
         p.u8(0xEE, self.named_characters.len() as u8);
         p.bytes(0xEF, &slots);

@@ -642,7 +642,7 @@ fn event_out(id: usize, e: &Event) -> EventOut<'_> {
 
 #[derive(Serialize)]
 struct NamedOut<'a> {
-    unit: u8,
+    unit: u16,
     name: &'a str,
 }
 

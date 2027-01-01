@@ -1408,7 +1408,7 @@ impl EventWorld for Game {
     /// opcode 12); the type change is the opcode-7 write, so its HP follows the same rule
     /// (`retype_unit`, 0xc27877–c28043). *(guess: the original's type write for opcode 12 is
     /// not yet traced to its own address; see docs/OPEN_QUESTIONS.md.)*
-    fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u16, class: u8) {
+    fn set_named_unit(&mut self, holder: Holder, unit: u8, named: u16, class: u16) {
         let class = Some(UnitId(class as u32)).filter(|&id| class != 0 && self.content.try_unit(id).is_some());
         match holder {
             Holder::Player => {
@@ -7501,5 +7501,76 @@ mod arrange_new_units_tests {
             let want: Vec<Slot> = want.iter().map(|u| u.slot).collect();
             assert_eq!(got, want, "{class:?} {start:?} + {joiners:?}");
         }
+    }
+}
+
+/// The beta's wide map numbers in a game (Community Update beta 1.2.1: 0x26e2000, 0x26e2085,
+/// 0x26e2197): the blocks of the map file, through the events, a save and a load.
+#[cfg(test)]
+mod wide_map_tests {
+    use super::*;
+    use crate::dt::data::Build;
+    use crate::dt::dtm::{Event as DtEvent, Scenario};
+    use crate::rules::content::testkit as ck;
+    use crate::rules::content::HeroClass;
+    use crate::rules::world::testkit::{hero, scenario, troop};
+    use crate::rules::world::World;
+    use std::sync::Arc;
+
+    /// A joining event, then one that needs the joined named unit in the hero's army and pays
+    /// 77 gold; the name is number 300 only through the blocks.
+    fn map() -> Scenario {
+        let mut s = scenario(16, 12);
+        s.header.heroes[0] = hero(2, 2, 100, &[troop(4, 0, 1)]);
+        let mut join = DtEvent { kind: 1, repeat: 1440, duration: 1440, once: 1, ..Default::default() };
+        join.results.units_add[0] = 4;
+        let mut pay = DtEvent { kind: 1, repeat: 1440, duration: 1440, once: 1, ..Default::default() };
+        (pay.conditions.units_check, pay.conditions.units[0], pay.conditions.units_owner[0]) = (1, 4, 1);
+        pay.results.gold = 77;
+        s.events = vec![join, pay];
+        let mut bytes = s.to_payload();
+        let mut records: Vec<(u8, u16, u16, u8)> = vec![(3, 0, 101, 45), (3, 1, 40, 45), (6, 300, 0, 4), (6, 300, 1, 3)];
+        records.extend(b"Eva".iter().enumerate().map(|(k, &b)| (6, 300, 2 + k as u16, b)));
+        bytes.extend(b"DTWX\0\0\0\0");
+        bytes.extend((records.len() as u32).to_le_bytes());
+        for (kind, index, offset, side) in records {
+            bytes.push(kind);
+            bytes.extend(index.to_le_bytes());
+            bytes.extend(offset.to_le_bytes());
+            bytes.push(side);
+        }
+        Scenario::parse_payload(&bytes).unwrap()
+    }
+
+    fn game(build: Build, s: &Scenario) -> Game {
+        let mut c = ck::content((1..=6).map(|i| ck::unit(i, "unit")).collect(), Vec::new());
+        c.options.build = build;
+        Game::from_scenario(Arc::new(c), s, HeroClass::Knight)
+    }
+
+    #[test]
+    fn a_named_unit_above_255_joins_is_found_and_survives_a_save() {
+        let s = map();
+        let mut g = game(Build::CommunityBeta121, &s);
+        for _ in 0..3 {
+            g.run_script();
+        }
+        assert!(g.squad.iter().any(|u| u.named == 300));
+        assert_eq!(g.world.named_characters.get(299).map(String::as_str), Some("Eva"));
+        assert!(g.script().unwrap().happened(2).is_some(), "the second event found the unit by its number");
+        let json = serde_json::to_string(&g).unwrap();
+        let mut h: Game = serde_json::from_str(&json).unwrap();
+        h.content = g.content.clone();
+        h.world.restore_statics(World::from_scenario(&s, &g.content)).unwrap();
+        assert!(h.squad.iter().any(|u| u.named == 300));
+        assert_eq!(h.world.named_characters[299], "Eva");
+        assert_eq!(h.gold, g.gold);
+    }
+
+    #[test]
+    fn community_12_ignores_the_blocks() {
+        let g = game(Build::Community12, &map());
+        assert!(g.squad.iter().all(|u| u.named == 0));
+        assert!(g.world.named_characters.is_empty());
     }
 }

@@ -1071,6 +1071,7 @@ impl Game {
 
     /// A game on a scenario whose opening events have not run yet.
     pub(crate) fn unstarted(content: Arc<Content>, scenario: &Scenario, hero: HeroClass) -> Self {
+        let scenario = &*scenario.played(content.options.build);
         let mut world = World::from_scenario(scenario, &content);
         let start = world.hero_start(scenario, &content, hero);
         for &l in &start.owned {
