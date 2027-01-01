@@ -115,6 +115,9 @@ fn nonzero<T: Copy + Default + PartialEq>(v: &[T]) -> impl Iterator<Item = T> + 
     v.iter().copied().filter(|x| *x != T::default())
 }
 
+/// The most events all places of a map may list together (Razdor's guard).
+const MAX_LISTED_EVENTS: usize = 0x40_0000;
+
 /// The events a place's list marker names (beta fix97: 0x48b2f3f): the marker is 8 bytes —
 /// u16 0x4C45, u16 length, i32 start — and valid when start >= 0 and start + length is
 /// inside the pool; the place's events are then pool[start .. start + length], zero entries
@@ -1716,7 +1719,7 @@ impl Scenario {
         let mut buildings: Vec<Building> =
             c.records(buildings_size, BUILDING_SIZE, "buildings")?.iter().map(Building::read).collect();
         let mut armies: Vec<Army> = c.records(armies_size, ARMY_SIZE, "armies")?.iter().map(Army::read).collect();
-        let points = c.records(points_size, POINT_SIZE, "points")?.iter().map(Point::read).collect();
+        let points: Vec<Point> = c.records(points_size, POINT_SIZE, "points")?.iter().map(Point::read).collect();
         let (mut events, picture_sizes): (Vec<Event>, Vec<i32>) =
             c.records(events_size, EVENT_SIZE, "events")?.iter().map(Event::read).unzip();
         // Seek to the header's text offset (0x4b27a8).
@@ -1752,7 +1755,14 @@ impl Scenario {
         }
 
         // The beta's pool: the bytes left after the pictures (beta fix97: 0x48b6dae).
-        let long_events = read_long_events(&data[c.pos..]);
+        let mut long_events = read_long_events(data.get(c.pos..).unwrap_or_default());
+        // Razdor's guard, not the original's: lists may share pool entries, so a crafted map
+        // could make a small pool fill gigabytes. Past the cap the map keeps its plain slots.
+        let named: usize = buildings.iter().map(|b: &Building| b.event_list(&long_events).len()).sum::<usize>()
+            + points.iter().map(|p: &Point| p.event_list(&long_events).len()).sum::<usize>();
+        if named > MAX_LISTED_EVENTS {
+            long_events.clear();
+        }
 
         Ok(Scenario {
             header,
@@ -2127,6 +2137,21 @@ mod tests {
         let mut bare = sample_payload();
         bare.extend(b"DTELEL0");
         assert!(Scenario::parse_payload(&bare).unwrap().long_events.is_empty());
+    }
+
+    #[test]
+    fn lists_sharing_a_pool_are_capped() {
+        // 100 points, each naming the same 65535 entries: over the cap, so the pool is dropped.
+        let mut s = Scenario::parse_payload(&sample_payload()).unwrap();
+        s.long_events = vec![1; 65535];
+        let mut p = s.points.first().cloned().unwrap_or_default();
+        p.unknown_41[23..25].copy_from_slice(&0x4C45u16.to_le_bytes());
+        p.unknown_41[25..27].copy_from_slice(&u16::MAX.to_le_bytes());
+        p.unknown_41[27..31].copy_from_slice(&0i32.to_le_bytes());
+        s.points = vec![p.clone(); 60];
+        assert_eq!(Scenario::parse_payload(&s.to_payload()).unwrap().long_events.len(), 65535);
+        s.points = vec![p; 100];
+        assert!(Scenario::parse_payload(&s.to_payload()).unwrap().long_events.is_empty());
     }
 
     #[test]
