@@ -5122,3 +5122,24 @@ fn beta_whole_battles_of_marked_units_end() {
         assert!(bt.round <= c.options.battle_end_turn as u32, "seed {seed}: round {}", bt.round);
     }
 }
+
+#[test]
+fn beta_a_recorded_act_is_the_players_for_the_unit_his_mark_gives_him() {
+    // beta 0x47a6813: a controlled enemy acts by the player's recorded acts; his own unit under
+    // Amok does not, and the computer's move for it is a legal one.
+    use crate::rules::recording::actions::{try_apply_battle, BattleAct};
+    let mut bt = on_build(BETA, vec![warrior(10, 30, 5)], &[(10, f(2))], &[(18, f(1)), (18, f(3))]);
+    bt.current = Some(1);
+    bt.fighters[1].actions = 1;
+    assert!(try_apply_battle(&mut bt.clone(), &BattleAct::Pass).is_err(), "the enemy's own turn");
+    bt.fighters[1].mark = Some(Mark { kind: MarkKind::Control, until: 0, by: 0 });
+    assert_eq!(try_apply_battle(&mut bt.clone(), &BattleAct::Pass), Ok(()), "controlled by the player");
+    let report = bt.max_choice(MaxBudget::fixed(6, 20_000)).unwrap();
+    assert!(bt.max_move_is_legal(report.choice), "the mark's plan is a legal move");
+    bt.current = Some(0);
+    bt.fighters[0].actions = 1;
+    bt.fighters[0].mark = Some(Mark { kind: MarkKind::Amok, until: 0, by: 1 });
+    assert!(try_apply_battle(&mut bt.clone(), &BattleAct::Pass).is_err(), "an Amok unit is nobody's");
+    let report = bt.max_choice(MaxBudget::fixed(6, 20_000)).unwrap();
+    assert!(bt.max_move_is_legal(report.choice), "the mark's plan is a legal move");
+}

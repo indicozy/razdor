@@ -363,7 +363,8 @@ pub fn try_apply_battle(b: &mut Battle, a: &BattleAct) -> Result<(), String> {
     fn player_turn(b: &Battle) -> Result<(), String> {
         ongoing(b)?;
         let id = b.active().ok_or("no unit is to act")?;
-        if b.fighters[id].team != Team::Player {
+        // The unit's own side, or the side its mark gives it (Community beta 1.2.1, 0x47a6813).
+        if b.commander(id) != Some(Team::Player) {
             return Err("not the player's turn".into());
         }
         Ok(())
