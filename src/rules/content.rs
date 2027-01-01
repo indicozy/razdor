@@ -524,6 +524,11 @@ pub struct Content {
     /// XP constants, wage divisors, loot, sale price …
     pub options: GlobalOptions,
     pub formation: Formation,
+    /// Footprint (w, h) of every building picture (picture kind 1..=15, variant) the install's
+    /// `Objects.ugs` has (the two u32 of the sprite's extra field, as `ObjectSprite::footprint`
+    /// reads them); empty without sprites. Map function 30 (beta fix97: 0x48b6304) sizes a
+    /// changed building's footprint from it.
+    pub picture_sizes: HashMap<(u8, u8), (i32, i32)>,
     unit_index: HashMap<u32, usize>,
     item_index: HashMap<u32, usize>,
     tactical: TacticalCache,
@@ -557,7 +562,7 @@ impl Content {
     ) -> Content {
         let unit_index = units.iter().enumerate().map(|(i, u)| (u.id, i)).collect();
         let item_index = items.iter().enumerate().map(|(i, a)| (a.id, i)).collect();
-        Content { experimental: ExperimentalRules::default(), units, items, spells, options, formation, unit_index, item_index, tactical: TacticalCache::default() }
+        Content { experimental: ExperimentalRules::default(), units, items, spells, options, formation, picture_sizes: HashMap::new(), unit_index, item_index, tactical: TacticalCache::default() }
     }
 
     /// An isolated copy for a playthrough, never changing the install's shared content.
@@ -578,7 +583,7 @@ impl Content {
         all_units.extend(units);
         let mut all_items = self.items.clone();
         all_items.extend(items);
-        Content { experimental: self.experimental, ..Content::new(all_units, all_items, self.spells.clone(), self.options.clone(), self.formation) }
+        Content { experimental: self.experimental, picture_sizes: self.picture_sizes.clone(), ..Content::new(all_units, all_items, self.spells.clone(), self.options.clone(), self.formation) }
     }
 
     /// Content read from a Discord Times install. The formation is the Community wide row
@@ -590,7 +595,18 @@ impl Content {
     pub fn from_dt(dt: &DtInstall) -> Content {
         let options = dt.options.clone();
         let formation = if dt.settings.wide_row { Formation::WIDE } else { Formation::VANILLA };
-        Content::new(dt.units.clone(), dt.artefacts.clone(), dt.spells.clone(), options, formation)
+        let mut c = Content::new(dt.units.clone(), dt.artefacts.clone(), dt.spells.clone(), options, formation);
+        // The picture sizes of the install's `Objects.ugs` (beta fix97: 0x48b6304); an install
+        // whose sprites do not decode keeps the empty table. The first sprite of a picture wins.
+        // Only the beta reads the table, so only its install pays for decoding the sprites here.
+        if let Some(objects) = c.options.build.has_beta_features().then(|| dt.map_objects().ok()).flatten() {
+            for s in objects.sprites.iter().filter(|s| s.section == crate::dt::gfx::ObjectSprite::BUILDINGS) {
+                if let (Some((cat, idx)), Some((w, h))) = (u8::try_from(s.cat).ok().zip(u8::try_from(s.idx).ok()), s.footprint()) {
+                    c.picture_sizes.entry((cat, idx)).or_insert((w as i32, h as i32));
+                }
+            }
+        }
+        c
     }
 
     /// [`Content::from_dt`] with the names and descriptions in the data language `data` (the

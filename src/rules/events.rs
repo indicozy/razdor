@@ -538,6 +538,13 @@ pub trait EventWorld {
     /// building |x|; g == 0 its name, 1 the army leader or the building owner's name, 2 its
     /// description. x == 0, no such target or another g: nothing.
     fn set_object_text(&mut self, _x: i16, _g: i16, _text: &str) {}
+    /// The beta's map function 30 (beta fix97: 0x48b6304, the kind change 0x48b2fb2): the
+    /// building |x| changes its picture or kind — m 101..=115 without 113 and 114 the new
+    /// kind m − 100 (a bridge never changes its kind), m 0..=15 no kind change and the
+    /// picture kind m (0: the present one); g == 0 with a kind change only the kind, any
+    /// other g the picture's variant g − 1, which the picture table must hold. x == 0 or no
+    /// such building: nothing.
+    fn change_building(&mut self, _x: i16, _g: i16, _m: i16) {}
     /// The map's size in cells, for the clamping of opcode 20 (0xc28807); None: unknown.
     fn map_size(&self) -> Option<(i32, i32)> {
         None
@@ -2130,8 +2137,15 @@ impl EventEngine {
                     }
                 }
             }
+            // The beta's map function 30 (0x48b6304): the building |x| changes its picture
+            // or kind (the kind change 0x48b2fb2).
+            30 => {
+                if beta {
+                    w.change_building(x, g, m);
+                }
+            }
             // The beta's own functions: later.
-            24..=26 | 30 | 32 => {}
+            24..=26 | 32 => {}
             // 14 is a condition, 18 draws its digit at the finish, 21 is a condition.
             _ => {}
         }

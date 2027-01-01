@@ -817,6 +817,66 @@ impl TileMap {
         }
     }
 
+    /// Beta function 30 (0x48b6304): a building's road comes off a freed cell: the bare
+    /// costs of the terrain and the objects stand there again, on the foot and on the ship
+    /// map.
+    pub fn unpave(&mut self, t: Tile) {
+        if let Some(i) = self.index(t) {
+            let (land, water) = self.bare_costs(t);
+            self.land[i] = land;
+            self.water[i] = water;
+        }
+    }
+
+    /// A map object stands on `t`: its own cell for plants, its square for massifs.
+    pub fn object_on(&self, t: Tile) -> bool {
+        self.objects.iter().any(|o| object_cells(o).any(|c| c == t))
+    }
+
+    /// The bare costs of a cell — what [`TileMap::from_codes`] costs it with no building over
+    /// it: the hills' base over their squares (later in the row-by-row scan over earlier, the
+    /// map's object order), the terrain added (below 0 blocks), the plants added on their own
+    /// cell and the massifs over their square; water goes to the ship map, the rest to the
+    /// foot map. For one cell the adds' order does not matter: a blocker zeroes the cell and
+    /// the later adds skip it.
+    fn bare_costs(&self, t: Tile) -> (u16, u16) {
+        let Some(i) = self.index(t) else { return (0, 0) };
+        let surface = Surface::from_code(self.surface[i]);
+        let mut v = 0i32;
+        for o in &self.objects {
+            if let Some(ObjectEffect::Base(b)) = object_effect(o.class) {
+                if object_cells(o).any(|c| c == t) {
+                    v = b;
+                }
+            }
+        }
+        // The terrain adds its value; below 0 blocks.
+        v = match surface {
+            Some(s) => (v + surface_value(s)).max(0),
+            None => 0,
+        };
+        let water = surface.is_some_and(is_water);
+        for o in &self.objects {
+            let Some(ObjectEffect::Add(a)) = object_effect(o.class) else { continue };
+            let covers = if o.class >= object_class::TREES { o.tile == t } else { object_cells(o).any(|c| c == t) };
+            if !covers {
+                continue;
+            }
+            // In water the cell blocks both maps (world.md §1.1 steps 4–5).
+            if water {
+                v = 0;
+            } else if v > 0 {
+                v = (v + a).max(0);
+            }
+        }
+        let c = v.min(u16::MAX as i32) as u16;
+        if water {
+            (0, c)
+        } else {
+            (c, 0)
+        }
+    }
+
     /// Makes a cell passable on foot at `cost` units.
     pub fn open(&mut self, t: Tile, cost: u16) {
         if let Some(i) = self.index(t) {

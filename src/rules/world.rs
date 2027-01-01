@@ -15,7 +15,7 @@ use super::content::{Content, HeroClass, ItemId, Nature, UnitId, WageKind};
 use super::formation::{Row, Slot};
 use super::ai::{AiMind, AiProfile, Respawn};
 use super::magic::ActiveSpell;
-use super::map::{is_water, Decoration, Grid, Tile, TileMap, BASE_SPEED};
+use super::map::{is_water, Decoration, Grid, Tile, TileMap, BASE_SPEED, ROAD};
 use super::units::Unit;
 
 const KINGDOM: &str = include_str!("../../data/kingdom.txt");
@@ -199,6 +199,11 @@ impl LocationKind {
             BuildingType::WoodenBridge => K::WoodenBridge,
             BuildingType::Obelisk => K::Obelisk,
         }
+    }
+
+    /// The kinds the map load gives a garrison record (0x4b5600 area).
+    pub fn garrisoned(self) -> bool {
+        matches!(self, LocationKind::Town | LocationKind::Castle | LocationKind::Fort | LocationKind::Ruins)
     }
 
     pub fn is_bridge(self) -> bool {
@@ -478,6 +483,17 @@ pub struct Location {
     pub tribute_mana: i32,
     /// The scenario's garrison (the owner's troops).
     pub garrison: Vec<Troop>,
+    /// The scenario's garrison slots (unit, level, count); beta function 30 (0x48b2fb2) makes
+    /// a garrison of them when the building becomes a town, castle, fort or ruin and has no
+    /// garrison record yet.
+    #[serde(skip)]
+    pub garrison_slots: Vec<(u32, i32, i32)>,
+    /// It has a garrison record (+0x156): from the map load by its kind, or made by function 30.
+    #[serde(default)]
+    pub garrison_record: bool,
+    /// Beta function 30 changed its kind or size: a load keeps the save's over the map's.
+    #[serde(default)]
+    pub changed: bool,
     pub garrison_defence: i32,
     /// Its garrison's unit strengths (+0x1ae) are still the ones of the map load's recount,
     /// counted before the ruins' items were given to its units (0x4b53dd, 0x4b55aa): its
@@ -543,6 +559,9 @@ impl Location {
             tribute_gold: 0,
             tribute_mana: 0,
             garrison: Vec::new(),
+            garrison_slots: Vec::new(),
+            garrison_record: false,
+            changed: false,
             garrison_defence: 0,
             strengths_bare: false,
             stationed: Vec::new(),
@@ -1099,6 +1118,52 @@ impl World {
             .collect();
     }
 
+    /// Beta function 30 (0x48b6304): building `l`'s footprint changes from `old_size` to
+    /// `new_size`, its anchor and centre kept. The freed cells (of the old footprint but not
+    /// of the new one) that this building still indexes lose its road and come back at the
+    /// map's bare cost, on the foot and on the ship map; a taken cell (of the new one but not
+    /// of the old) becomes the building's when no other building covers it and no object
+    /// stands on it, road on both maps when passable on foot. `l.size` becomes `new_size` and
+    /// `l.tile` the new footprint's centre clamped into the map; returns the changed cells.
+    pub fn resize_footprint(&mut self, l: usize, old_size: (i32, i32), new_size: (i32, i32)) -> Vec<Tile> {
+        let anchor = self.locations[l].anchor;
+        let old: Vec<Tile> = footprint_cells(anchor, old_size).filter(|&t| self.map.in_bounds(t)).collect();
+        let new: Vec<Tile> = footprint_cells(anchor, new_size).filter(|&t| self.map.in_bounds(t)).collect();
+        let freed: Vec<Tile> = old.iter().copied().filter(|t| !new.contains(t)).collect();
+        let taken: Vec<Tile> = new.iter().copied().filter(|t| !old.contains(t)).collect();
+        // Changed: inside the new shape and not this building's before, or the other way round
+        // (0x48b654c).
+        let changed: Vec<Tile> = old.iter().chain(&taken).copied().filter(|t| new.contains(t) != (self.footprints.get(t) == Some(&l))).collect();
+        {
+            let loc = &mut self.locations[l];
+            loc.size = new_size;
+            let c = loc.centre();
+            loc.tile = (c.0.clamp(0, (self.map.w - 1).max(0)), c.1.clamp(0, (self.map.h - 1).max(0)));
+        }
+        for t in freed {
+            // Where another building indexes the cell, or the cell is not road, it stays.
+            if self.footprints.get(&t) == Some(&l) {
+                self.footprints.remove(&t);
+                if self.map.cost(t) == Some(ROAD) {
+                    self.map.unpave(t);
+                }
+                let i = (t.1 * self.map.w + t.0) as usize;
+                self.sea[i] = is_water(self.map.surface(t)) && self.map.water_cost(t).is_some() && !self.footprints.contains_key(&t);
+            }
+        }
+        for t in taken {
+            if !self.footprints.contains_key(&t) && !self.map.object_on(t) {
+                self.footprints.insert(t, l);
+                if self.map.passable(t) {
+                    self.map.pave(t);
+                }
+                let i = (t.1 * self.map.w + t.0) as usize;
+                self.sea[i] = false;
+            }
+        }
+        changed
+    }
+
     /// The world of an original scenario.
     ///
     /// - Terrain and objects set the cell costs (`map` module).
@@ -1166,9 +1231,12 @@ impl World {
             l.tribute_gold = if kind == LocationKind::Village { l.gold_income } else { 0 };
             l.tribute_mana = if kind == LocationKind::Village { l.mana_income } else { 0 };
             // Only towns, castles, forts and ruins get a garrison record (0x4b5600 area); the
-            // triples of any other type are not read.
-            let garrisoned = matches!(kind, LocationKind::Town | LocationKind::Castle | LocationKind::Fort | LocationKind::Ruins);
+            // triples of any other type are not read. Beta function 30 (0x48b2fb2) keeps
+            // every building's slots for a kind change of its own.
+            let garrisoned = kind.garrisoned();
+            l.garrison_record = garrisoned;
             let triples = if garrisoned { dt_entries(&b.garrison) } else { Vec::new() };
+            l.garrison_slots = dt_entries(&b.garrison);
             let (mut garrison, dropped) = place_troops(content, &[], &triples);
             world.dropped_units += dropped;
             garrison.iter_mut().for_each(|t| t.last_paid = start.total_minutes() as u64);
@@ -1476,9 +1544,16 @@ impl World {
         if self.locations.len() != fresh.locations.len() {
             return Err(format!("{} buildings saved, the map has {}", self.locations.len(), fresh.locations.len()));
         }
-        for (l, f) in self.locations.iter_mut().zip(&fresh.locations) {
-            if l.id != f.id || l.kind != f.kind || l.anchor != f.anchor {
+        let mut resized: Vec<(usize, (i32, i32))> = Vec::new();
+        for (i, (l, f)) in self.locations.iter_mut().zip(&fresh.locations).enumerate() {
+            if l.id != f.id || (l.kind != f.kind && !l.changed) || l.anchor != f.anchor {
                 return Err(format!("building {} does not match the map", l.id));
+            }
+            // Beta function 30 (0x48b6304): a building whose size the function
+            // changed keeps the save's footprint over the map's (re-applied below).
+            l.garrison_record |= f.garrison_record;
+            if l.changed && l.size != f.size {
+                resized.push((i, f.size));
             }
             l.name.clone_from(&f.name);
             l.owner_name.clone_from(&f.owner_name);
@@ -1494,6 +1569,8 @@ impl World {
                 l.description.clone_from(t);
             }
             l.services = f.services;
+            // The scenario's garrison slots (skipped in saves) come back for beta function 30.
+            l.garrison_slots.clone_from(&f.garrison_slots);
             l.map_goods.clone_from(&f.map_goods);
             for (r, fr) in l.recruits.iter_mut().zip(&f.recruits) {
                 r.slot = fr.slot;
@@ -1566,6 +1643,12 @@ impl World {
         self.footprints = fresh.footprints;
         self.sea = fresh.sea;
         self.regions = fresh.regions;
+        // Beta function 30 (0x48b6304): the changed footprints go back over the map's, so the
+        // footprint index, the foot and ship map costs and the sea follow the save.
+        for (i, old_size) in resized {
+            let new_size = self.locations[i].size;
+            self.resize_footprint(i, old_size, new_size);
+        }
         Ok(())
     }
 
