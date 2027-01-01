@@ -1181,16 +1181,40 @@ impl EventWorld for Game {
     }
 
     /// Opcode 14: the unit (or every unit) holds each of the spells in one of its slots.
-    fn has_spells(&self, holder: Holder, unit: Option<i32>, spells: &[u8]) -> bool {
-        let holds = |slots: &[Option<SpellSlot>; SPELL_SLOTS]| spells.iter().all(|&s| slots.iter().flatten().any(|x| x.spell == s as u32));
+    /// The beta's `mode` (0x47a800e) says what the holds mean across the looked-at units:
+    /// 0 every one holds every spell, 1 none holds any, 2 one holds one, 3 one lacks one;
+    /// there a unit slot past the holder's count fails the check.
+    fn has_spells(&self, holder: Holder, unit: Option<i32>, mode: u8, spells: &[u8]) -> bool {
+        let holds = |slots: &[Option<SpellSlot>; SPELL_SLOTS]| match mode {
+            1 => !spells.iter().any(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
+            2 => spells.iter().any(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
+            3 => !spells.iter().all(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
+            _ => spells.iter().all(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
+        };
         let pick = |k: usize| unit.is_none_or(|n| n == k as i32);
+        // The beta fails a unit slot past the holder's count (0x47a800e).
+        let past = |len: usize| self.build().has_beta_features() && unit.is_some_and(|n| n < 0 || n as usize >= len);
+        // Modes 2 and 3 pass with one looked-at unit, 0 and 1 need every one (0x47a800e).
+        let one = matches!(mode, 2 | 3);
         let w = &self.world;
         let troops = match holder {
-            Holder::Player => return self.squad.iter().enumerate().filter(|(k, _)| pick(*k)).all(|(_, u)| holds(&u.spells)),
+            Holder::Player => {
+                if past(self.squad.len()) {
+                    return false;
+                }
+                let mut looked = self.squad.iter().enumerate().filter(|(k, _)| pick(*k)).map(|(_, u)| holds(&u.spells));
+                return if one { looked.any(|x| x) } else { looked.all(|x| x) };
+            }
             Holder::Army(a) => w.armies.iter().chain(w.inactive.iter()).find(|x| x.id == a).map(|x| &x.troops),
             Holder::Building(b) => w.locations.iter().find(|l| l.id == b).map(|l| &l.garrison),
         };
-        troops.is_some_and(|t| t.iter().enumerate().filter(|(k, _)| pick(*k)).all(|(_, t)| holds(&t.spells)))
+        if troops.is_some_and(|t| past(t.len())) {
+            return false;
+        }
+        troops.is_some_and(|t| {
+            let mut looked = t.iter().enumerate().filter(|(k, _)| pick(*k)).map(|(_, u)| holds(&u.spells));
+            if one { looked.any(|x| x) } else { looked.all(|x| x) }
+        })
     }
 
     fn forget_spell(&mut self, spell: u8) {
@@ -3270,7 +3294,7 @@ mod tests {
         let end = g.map_start() + crate::rules::magic::OPCODE_SPELL_END;
         assert_eq!(g.active_spells(), vec![SpellSlot { spell: 1, until: end }]);
         assert!(g.squad.iter().all(|u| u.spells == [Some(SpellSlot { spell: 1, until: end }), None, None, None]), "every unit");
-        assert!(g.has_spells(Holder::Player, None, &[1]) && !g.has_spells(Holder::Player, None, &[1, 2]));
+        assert!(g.has_spells(Holder::Player, None, 0, &[1]) && !g.has_spells(Holder::Player, None, 0, &[1, 2]));
         assert_eq!(g.tile(), (10, 5));
         assert_eq!(g.gold, 100, "the resources are arguments");
     }
@@ -3311,7 +3335,7 @@ mod tests {
         assert_eq!((a.troops[1].named, a.figure), (1, 12), "unit 1 of the army is named, as its class changed");
         assert_eq!(a.post, (14, 10));
         assert!(!a.path.is_empty(), "it sets off");
-        assert!(g.has_spells(Holder::Army(2), None, &[3]));
+        assert!(g.has_spells(Holder::Army(2), None, 0, &[3]));
         assert!(g.army_at(2, 12, 10) && !g.army_at(2, 14, 10));
         let l = &g.world.locations[0];
         let mut level = 1;
