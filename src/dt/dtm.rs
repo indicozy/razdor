@@ -7,6 +7,7 @@
 //! [`Scenario::to_payload`] rebuilds the original payload exactly.
 
 use super::{container, text, DtError};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// First bytes of the uncompressed payload.
@@ -19,6 +20,10 @@ pub const TEXT_MARKER: &[u8; 8] = b"\x08>-Text-";
 pub const CONTAINER_VERSION: u16 = 19;
 /// Signature of the beta's long event list block (beta fix97: 0x48b6dae).
 pub const LONG_EVENTS_MARK: &[u8; 8] = b"DTELEL01";
+/// Signature of the beta's wide-map side block (beta 1.2.1: 0xc2aebd).
+pub const DTWX_MARK: &[u8; 4] = b"DTWX";
+/// Signature of the beta's wide-map pick block (beta 1.2.1: 0xc2ac18).
+pub const DTPL_MARK: &[u8; 4] = b"DTPL";
 
 pub const OBJECT_SIZE: usize = 6;
 pub const BUILDING_SIZE: usize = 358;
@@ -1581,6 +1586,59 @@ pub struct Scenario {
     /// The beta's long event pool (beta fix97: 0x48b6dae): the "DTELEL01" block after the
     /// pictures, empty when the map has none.
     pub long_events: Vec<u16>,
+    /// The beta's wide-map blocks (beta 1.2.1: 0xc2aebd, 0xc2ac18): side flags and the
+    /// artefact, spell and unit lists, empty when the map has none. Nothing reads them yet
+    /// and the writer does not write them back.
+    pub wide: WideBlocks,
+}
+
+/// The beta's wide-map blocks (beta 1.2.1: 0xc2aebd, 0xc2ac18), read from the tail after
+/// the pictures: the side flags of the "DTWX" records and the three word lists of "DTPL".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WideBlocks {
+    sides: BTreeMap<(u8, u16, u16), u8>,
+    artefacts: Vec<u16>,
+    spells: Vec<u16>,
+    units: Vec<u16>,
+}
+
+impl WideBlocks {
+    /// Kinds 3 and 5 share one table for the offsets of the event record itself (0xc2afe9).
+    fn key(kind: u8, index: u16, offset: u16) -> (u8, u16, u16) {
+        (if kind == 5 && offset < 0xab { 3 } else { kind }, index, offset)
+    }
+
+    /// The side of one record, 0 when the block has none (beta 1.2.1: 0xc2aebd).
+    pub fn side(&self, kind: u8, index: u16, offset: u16) -> u8 {
+        self.sides.get(&Self::key(kind, index, offset)).copied().unwrap_or(0)
+    }
+
+    /// A list value: `b` 0 is nothing; a side above 0 adds 255 per side; on side 0 the list
+    /// entry `b` (entries count from 1), or `b` itself when the list has no such entry or
+    /// that entry is 0 (beta 1.2.1: 0xc2ac18).
+    pub fn value(&self, list: &[u16], b: u16, side: u8) -> u16 {
+        if b == 0 {
+            return 0;
+        }
+        if side != 0 {
+            return b.wrapping_add(255 * u16::from(side));
+        }
+        match list.get(b as usize - 1) {
+            Some(&entry) if entry != 0 => entry,
+            _ => b,
+        }
+    }
+
+    /// The same without a list (beta 1.2.1: 0xc2ac18).
+    pub fn plain(&self, b: u16, side: u8) -> u16 {
+        if b == 0 {
+            return 0;
+        }
+        if side != 0 {
+            return b.wrapping_add(255 * u16::from(side));
+        }
+        b
+    }
 }
 
 /// Sequential reader over the payload.
@@ -1639,6 +1697,66 @@ fn read_long_events(rest: &[u8]) -> Vec<u16> {
         return rest[entries..end].chunks_exact(2).map(|e| u16::from_le_bytes(e.try_into().unwrap())).collect();
     }
     Vec::new()
+}
+
+/// The beta's wide-map blocks (beta 1.2.1: 0xc2aebd, 0xc2ac18) in the same tail after the
+/// pictures: a "DTWX" block and a "DTPL" block, in any order, each searched one byte at a
+/// time from the same start. Only the first signature of each counts: when its count is above
+/// the cap or it runs past the end of the data, the map has no such block (0xc2af3f, 0xc2af4f,
+/// 0xc2ac84). Never an error, never a big allocation.
+fn read_wide_blocks(rest: &[u8]) -> WideBlocks {
+    let mut wide = WideBlocks::default();
+    read_dtwx(rest, &mut wide);
+    read_dtpl(rest, &mut wide);
+    wide
+}
+
+/// The bytes after the first `mark` in `rest`.
+fn after_mark<'a>(rest: &'a [u8], mark: &[u8; 4]) -> Option<&'a [u8]> {
+    rest.windows(4).position(|w| w == mark).map(|i| &rest[i + 4..])
+}
+
+/// The "DTWX" block (beta 1.2.1: 0xc2aebd): the signature, a u32 ignored, a u32 count and
+/// `count` records of 6 bytes (kind u8, index u16, offset u16, side u8). A record written
+/// twice: the later one wins, a side of 0 too (0xc2b001).
+fn read_dtwx(rest: &[u8], wide: &mut WideBlocks) {
+    let Some(block) = after_mark(rest, DTWX_MARK) else { return };
+    let Some(count) = block.get(4..8) else { return };
+    let count = u32::from_le_bytes(count.try_into().unwrap()) as usize;
+    if count > 0x20_0000 {
+        return;
+    }
+    let Some(records) = block.get(8..8 + count * 6) else { return };
+    for r in records.chunks_exact(6) {
+        let index = u16::from_le_bytes([r[1], r[2]]);
+        let offset = u16::from_le_bytes([r[3], r[4]]);
+        let key = WideBlocks::key(r[0], index, offset);
+        if r[5] == 0 {
+            wide.sides.remove(&key);
+        } else {
+            wide.sides.insert(key, r[5]);
+        }
+    }
+}
+
+/// The "DTPL" block (beta 1.2.1: 0xc2ac18): the signature, a u16 ignored, u16 a, b and c,
+/// then a words (artefacts), b words (spells) and c words (units). The original keeps the
+/// first 255 of each; a map's byte names no later one.
+fn read_dtpl(rest: &[u8], wide: &mut WideBlocks) {
+    let Some(block) = after_mark(rest, DTPL_MARK) else { return };
+    if block.len() < 8 {
+        return;
+    }
+    let word = |at: usize| u16::from_le_bytes([block[at], block[at + 1]]);
+    let counts = [2, 4, 6].map(|at| word(at) as usize);
+    if 8 + counts.iter().sum::<usize>() * 2 > block.len() {
+        return;
+    }
+    let mut at = 8;
+    for (list, n) in [&mut wide.artefacts, &mut wide.spells, &mut wide.units].into_iter().zip(counts) {
+        *list = (0..n.min(255)).map(|k| word(at + 2 * k)).collect();
+        at += 2 * n;
+    }
 }
 
 impl Scenario {
@@ -1764,6 +1882,9 @@ impl Scenario {
             long_events.clear();
         }
 
+        // The beta's wide-map blocks in the same tail (beta 1.2.1: 0xc2aebd, 0xc2ac18).
+        let wide = read_wide_blocks(data.get(c.pos..).unwrap_or_default());
+
         Ok(Scenario {
             header,
             terrain,
@@ -1779,6 +1900,7 @@ impl Scenario {
             named_characters,
             scenario_picture,
             long_events,
+            wide,
         })
     }
 
@@ -1881,7 +2003,9 @@ impl Scenario {
                 out.extend_from_slice(pic);
             }
         }
-        // The pool's block after the pictures (beta fix97: 0x48b6dae).
+        // The pool's block after the pictures (beta fix97: 0x48b6dae). The wide-map blocks
+        // are not written back yet (beta 1.2.1: 0xc2aebd, 0xc2ac18): a map that has them
+        // loses them on a write; a map without them keeps today's bytes.
         if !self.long_events.is_empty() {
             out.extend_from_slice(LONG_EVENTS_MARK);
             out.extend_from_slice(&(self.long_events.len() as u32).to_le_bytes());
@@ -2162,6 +2286,179 @@ mod tests {
         s.long_events = vec![7, 0, 9, 12];
         let bytes = s.to_payload();
         assert_eq!(Scenario::parse_payload(&bytes).unwrap(), s);
+    }
+
+    /// One "DTWX" record: kind u8, index u16, offset u16, side u8 (beta 1.2.1: 0xc2aebd).
+    fn wide_rec(kind: u8, index: u16, offset: u16, side: u8) -> [u8; 6] {
+        let mut r = [0u8; 6];
+        r[0] = kind;
+        r[1..3].copy_from_slice(&index.to_le_bytes());
+        r[3..5].copy_from_slice(&offset.to_le_bytes());
+        r[5] = side;
+        r
+    }
+
+    fn dtwx_block(records: &[[u8; 6]]) -> Vec<u8> {
+        let mut out = DTWX_MARK.to_vec();
+        out.extend_from_slice(&0u32.to_le_bytes()); // ignored
+        out.extend_from_slice(&(records.len() as u32).to_le_bytes());
+        for r in records {
+            out.extend_from_slice(r);
+        }
+        out
+    }
+
+    fn dtpl_block(artefacts: &[u16], spells: &[u16], units: &[u16]) -> Vec<u8> {
+        let mut out = DTPL_MARK.to_vec();
+        out.extend_from_slice(&0u16.to_le_bytes()); // ignored
+        for n in [artefacts.len(), spells.len(), units.len()] {
+            out.extend_from_slice(&(n as u16).to_le_bytes());
+        }
+        for w in artefacts.iter().chain(spells.iter()).chain(units.iter()) {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn wide_blocks_read_from_the_tail() {
+        // No block: the wide data stays empty.
+        assert_eq!(Scenario::parse_payload(&sample_payload()).unwrap().wide, WideBlocks::default());
+        // "DTWX" alone.
+        let mut bytes = sample_payload();
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4), wide_rec(5, 6, 7, 8)]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!((s.wide.side(1, 2, 3), s.wide.side(5, 6, 7), s.wide.side(9, 9, 9)), (4, 8, 0));
+        assert!(s.wide.artefacts.is_empty() && s.wide.spells.is_empty() && s.wide.units.is_empty());
+        // "DTPL" alone.
+        let mut bytes = sample_payload();
+        bytes.extend(dtpl_block(&[11, 12], &[13], &[14, 15, 16]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!(s.wide.artefacts, [11, 12]);
+        assert_eq!(s.wide.spells, [13]);
+        assert_eq!(s.wide.units, [14, 15, 16]);
+        assert!(s.wide.sides.is_empty());
+        // Both, one after the other.
+        let mut bytes = sample_payload();
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4)]));
+        bytes.extend(dtpl_block(&[11], &[12], &[13]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!(s.wide.side(1, 2, 3), 4);
+        assert_eq!(s.wide.artefacts, [11]);
+        assert_eq!(s.wide.spells, [12]);
+        assert_eq!(s.wide.units, [13]);
+    }
+
+    #[test]
+    fn wide_later_records_win_and_events_share_a_table() {
+        // A record written twice: the later one wins, a side of 0 too.
+        let mut bytes = sample_payload();
+        bytes.extend(dtwx_block(&[
+            wide_rec(1, 2, 3, 0),
+            wide_rec(7, 8, 9, 0),
+            wide_rec(1, 2, 3, 4),
+            wide_rec(1, 2, 3, 5),
+        ]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!(s.wide.side(1, 2, 3), 5);
+        assert_eq!(s.wide.side(7, 8, 9), 0);
+        assert_eq!(s.wide.sides.len(), 1);
+        // Kinds 3 and 5 are one table below offset 0xab, two above it.
+        let mut bytes = sample_payload();
+        bytes.extend(dtpl_block(&[11], &[], &[]));
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4), wide_rec(1, 2, 3, 0), wide_rec(5, 1, 0xaa, 6), wide_rec(5, 1, 0xab, 7)]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!(s.wide.side(1, 2, 3), 0);
+        assert_eq!((s.wide.side(3, 1, 0xaa), s.wide.side(5, 1, 0xaa)), (6, 6));
+        assert_eq!((s.wide.side(3, 1, 0xab), s.wide.side(5, 1, 0xab)), (0, 7));
+        // "DTPL" before "DTWX" is read too.
+        assert_eq!(s.wide.artefacts, [11]);
+    }
+
+    #[test]
+    fn wide_blocks_cut_or_broken_are_not_blocks() {
+        // "DTWX" with its last record cut in half.
+        let mut bytes = sample_payload();
+        let mut block = dtwx_block(&[wide_rec(1, 2, 3, 4), wide_rec(5, 6, 7, 8)]);
+        block.truncate(block.len() - 3);
+        bytes.extend(block);
+        let cut_sides = bytes;
+        // "DTPL" with its last word cut off.
+        let mut bytes = sample_payload();
+        let mut block = dtpl_block(&[11], &[12], &[13, 14]);
+        block.truncate(block.len() - 1);
+        bytes.extend(block);
+        // A signature with no room for its counts.
+        let mut bare = sample_payload();
+        bare.extend(b"DTWX");
+        bare.extend(b"DTPL");
+        for b in [cut_sides, bytes, bare] {
+            assert_eq!(Scenario::parse_payload(&b).unwrap().wide, WideBlocks::default());
+        }
+    }
+
+    #[test]
+    fn wide_blocks_with_a_bad_count_are_not_blocks() {
+        // A count above 0x200000: no block, a good one behind it is not looked for (0xc2af3f).
+        let mut bytes = sample_payload();
+        bytes.extend(b"DTWX");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0x200_001u32.to_le_bytes());
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4)]));
+        assert_eq!(Scenario::parse_payload(&bytes).unwrap().wide, WideBlocks::default());
+        // A count bigger than the file: the block never fits.
+        let mut bytes = sample_payload();
+        bytes.extend(b"DTWX");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&1000u32.to_le_bytes());
+        bytes.extend(wide_rec(1, 2, 3, 4));
+        bytes.extend(wide_rec(5, 6, 7, 8));
+        assert_eq!(Scenario::parse_payload(&bytes).unwrap().wide, WideBlocks::default());
+        // "DTPL" with more words than the file holds.
+        let mut bytes = sample_payload();
+        bytes.extend(b"DTPL");
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&65000u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&7u16.to_le_bytes());
+        assert_eq!(Scenario::parse_payload(&bytes).unwrap().wide, WideBlocks::default());
+    }
+
+    #[test]
+    fn wide_value_and_plain() {
+        let wide = WideBlocks::default();
+        // b 0 is nothing, on any side.
+        assert_eq!((wide.value(&[7], 0, 0), wide.value(&[7], 0, 1), wide.plain(0, 2)), (0, 0, 0));
+        // A side above 0 adds 255 per side, with a list or without.
+        assert_eq!(wide.value(&[50], 3, 1), 258);
+        assert_eq!(wide.value(&[50], 3, 2), 513);
+        assert_eq!(wide.plain(3, 1), 258);
+        assert_eq!(wide.plain(3, 2), 513);
+        // On side 0 with a list: entry b, counting from 1; a missing entry or a 0 entry: b.
+        let list = [7, 0, 9];
+        assert_eq!(wide.value(&list, 1, 0), 7);
+        assert_eq!(wide.value(&list, 2, 0), 2);
+        assert_eq!(wide.value(&list, 3, 0), 9);
+        assert_eq!(wide.value(&list, 4, 0), 4);
+        // On side 0 without a list: b itself.
+        assert_eq!(wide.plain(9, 0), 9);
+    }
+
+    #[test]
+    fn wide_blocks_are_not_written_back() {
+        // A map without the blocks keeps today's bytes.
+        let plain = sample_payload();
+        assert_eq!(Scenario::parse_payload(&plain).unwrap().to_payload(), plain);
+        // A map with them: the writer drops the blocks, the rest of the map is kept.
+        let mut bytes = plain.clone();
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4)]));
+        bytes.extend(dtpl_block(&[11], &[12], &[13]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_ne!(s.wide, WideBlocks::default());
+        let back = Scenario::parse_payload(&s.to_payload()).unwrap();
+        assert_eq!(back.wide, WideBlocks::default());
+        assert_eq!(s.to_payload(), plain);
     }
 
     #[test]

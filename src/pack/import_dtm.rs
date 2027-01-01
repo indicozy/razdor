@@ -1597,6 +1597,7 @@ pub(crate) mod tests {
             named_characters,
             scenario_picture: Some(vec![0xde, 0xad, 0xbe, 0xef]),
             long_events: vec![],
+            wide: Default::default(),
         };
         scenario.events[0].start_time = scenario.header.start_time;
         scenario

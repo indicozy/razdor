@@ -917,6 +917,7 @@ fn an_imported_package_survives_the_studio_untouched() {
         named_characters: vec![],
         scenario_picture: None,
         long_events: vec![],
+        wide: Default::default(),
     };
 
     let imported = import(&scenario, "demo", "demo.DTm").expect("import");
