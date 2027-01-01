@@ -138,7 +138,8 @@ impl MaxThinker {
     pub fn poll(&mut self, b: &Battle) -> MaxPoll {
         // A replay's recorded decision for this position stands in for the search (its time
         // is the machine's, so the search could choose another move there).
-        if b.active().is_some_and(|id| b.fighters[id].team == self.side) {
+        // So does one for a unit of the other side that a mark of beta 1.2.1 takes from its player.
+        if b.active().is_some_and(|id| b.fighters[id].team == self.side || b.commander(id) != Some(b.fighters[id].team)) {
             if let Some(m) = hook::playback_max(b.ordinal, b.decisions).and_then(MaxMove::from_code) {
                 return MaxPoll::Ready(MaxReport::recorded(m));
             }
