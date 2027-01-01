@@ -989,6 +989,12 @@ pub struct World {
     pub start: Clock,
     /// Relations between the four factions (player, ally, neighbour, enemy), −3..3.
     pub relations: [[i8; 4]; 4],
+    /// The scenario's header table the beta's function 9 with mana 1 takes the new group's
+    /// row from (beta fix97: 0x48b56b5, the row write 0x48b7898): the scenario's own, while
+    /// the live `relations` above may have been changed by events (opcode 10). Not saved:
+    /// [`World::restore_statics`] brings it back from the fresh world.
+    #[serde(skip)]
+    pub header_relations: [[i8; 4]; 4],
     /// The built-in demo (its own flavour rules: gangs, item tribute, weekly markets).
     pub demo: bool,
     /// Units of the scenario that the content does not know or that did not fit.
@@ -1090,6 +1096,7 @@ impl World {
             gang: Vec::new(),
             start,
             relations: [[3, 2, 1, -2], [2, 3, 1, -2], [1, 1, 3, 1], [-2, -2, 1, 3]],
+            header_relations: [[3, 2, 1, -2], [2, 3, 1, -2], [1, 1, 3, 1], [-2, -2, 1, 3]],
             demo: false,
             dropped_units: 0,
             events: Vec::new(),
@@ -1196,6 +1203,9 @@ impl World {
         let start = Clock::at_minutes(s.header.start_time as u64 + 1);
         let mut world = World::empty(&s.title, map, start);
         world.relations = s.header.relations;
+        // The beta's function 9 with mana 1 (0x48b56b5) writes the header's own row for the
+        // group; the scenario's table is kept beside the live one events may change.
+        world.header_relations = s.header.relations;
         world.events = s.events.iter().map(|e| EventInfo { kind: e.kind(), title: e.display_title().trim().to_string() }).collect();
         world.points = s
             .points
@@ -1647,6 +1657,9 @@ impl World {
         self.points = fresh.points;
         self.named_characters = fresh.named_characters;
         self.army_leaders = fresh.army_leaders;
+        // The beta's function 9 with mana 1 (0x48b56b5) reads it: the scenario's table behind
+        // the live one, which a save leaves out.
+        self.header_relations = fresh.header_relations;
         // Beta function 33 (0x48b5c92): a renamed leader goes back into the tooltips' table.
         for a in self.armies.iter().chain(self.inactive.iter()).chain(self.respawns.iter().map(|r| &r.army)) {
             if let (Some(t), Some(k)) = (&a.leader_set, (a.id as usize).checked_sub(1)) {

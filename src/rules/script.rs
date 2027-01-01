@@ -724,6 +724,16 @@ impl Game {
             r.slot = k as u8;
         }
     }
+
+    /// The armies' cached attitudes recomputed from the player's row: the load derives them
+    /// and the opcodes that change the row keep them (Razdor-only cache; the exe has none).
+    fn refresh_army_attitudes(&mut self) {
+        let relations = self.world.relations;
+        let armies = self.world.armies.iter_mut().chain(self.world.inactive.iter_mut()).chain(self.world.respawns.iter_mut().map(|r| &mut r.army));
+        for a in armies {
+            a.attitude = army_attitude(&relations, a);
+        }
+    }
 }
 
 impl EventWorld for Game {
@@ -1265,7 +1275,7 @@ impl EventWorld for Game {
             Holder::Army(a) => {
                 if let Some(a) = self.army_mut(a) {
                     a.faction = group;
-                    a.attitude = super::world::relation(super::world::player_attitude_to(&relations, group), a.own_attitude());
+                    a.attitude = army_attitude(&relations, a);
                 }
             }
             Holder::Building(b) => {
@@ -1277,6 +1287,40 @@ impl EventWorld for Game {
             // into the buildings he captures later. Razdor keeps no hero faction and its captures do
             // not copy one: not done, unknown (OPEN_QUESTIONS).
             Holder::Player => {}
+        }
+    }
+
+    /// The beta's function 9 with mana 1 (beta fix97: 0x48b56b5, the row write 0x48b7898): the
+    /// group and the scenario's header row for it. The row comes from the header's own table
+    /// — the live one opcode 10 may have changed — an all-zero table taking the editor's
+    /// default. The army's row (+0x16af) and its cached attitude, the building's (+0x152) and
+    /// its attitude, and the player's own row with the armies' caches after it.
+    fn set_faction_row(&mut self, holder: Holder, group: u8) {
+        let header = self.world.header_relations;
+        let table = if header.iter().flatten().all(|&v| v == 0) { crate::editor::defaults::DEFAULT_RELATIONS } else { header };
+        let row = table[(group - 1) as usize];
+        let relations = self.world.relations;
+        match holder {
+            Holder::Army(a) => {
+                if let Some(a) = self.army_mut(a) {
+                    a.faction = group;
+                    a.ai.relations = row;
+                    a.attitude = army_attitude(&relations, a);
+                }
+            }
+            Holder::Building(b) => {
+                if let Some(l) = self.world.locations.iter_mut().find(|l| l.id == b) {
+                    l.faction = group;
+                    l.relations = row;
+                    l.attitude = l.relations[0];
+                }
+            }
+            // Holder 0 (the hero's record) keeps no faction, as in [`EventWorld::set_faction`];
+            // the player's row becomes the header's row for the group.
+            Holder::Player => {
+                self.world.relations[0] = row;
+                self.refresh_army_attitudes();
+            }
         }
     }
 
@@ -1293,7 +1337,7 @@ impl EventWorld for Game {
             Holder::Army(a) => {
                 if let Some(a) = self.army_mut(a) {
                     a.ai.relations[i] = value;
-                    a.attitude = super::world::relation(super::world::player_attitude_to(&relations, a.faction), a.own_attitude());
+                    a.attitude = army_attitude(&relations, a);
                 }
             }
             Holder::Building(b) => {
@@ -1307,11 +1351,7 @@ impl EventWorld for Game {
             // recomputed here (Razdor-only cache; the exe has none).
             Holder::Player => {
                 self.world.relations[0][i] = value;
-                let relations = self.world.relations;
-                let armies = self.world.armies.iter_mut().chain(self.world.inactive.iter_mut()).chain(self.world.respawns.iter_mut().map(|r| &mut r.army));
-                for a in armies {
-                    a.attitude = super::world::relation(super::world::player_attitude_to(&relations, a.faction), a.own_attitude());
-                }
+                self.refresh_army_attitudes();
             }
         }
     }
@@ -2185,6 +2225,12 @@ fn troop_units(troops: &[Troop]) -> Vec<UnitRecord> {
 /// An AI army's units as the event engine sees them.
 fn army_units(a: &Army) -> Vec<UnitRecord> {
     troop_units(&a.troops)
+}
+
+/// An army's cached attitude towards the player (0x4a0868): the player's row towards its
+/// faction, combined with the army's own attitude to the player ([`relation`]).
+fn army_attitude(relations: &[[i8; 4]; 4], a: &Army) -> i8 {
+    super::world::relation(super::world::player_attitude_to(relations, a.faction), a.own_attitude())
 }
 
 /// One unit's spell slots under the beta's opcode 11 modes (beta fix97: 0x48b5758): mode 1
@@ -4533,6 +4579,105 @@ mod tests {
         assert_eq!((a.ai.relations, a.attitude), (a0.ai.relations, crate::rules::world::relation(crate::rules::world::player_attitude_to(&g.world.relations, 2), 1)));
         let l = &g.world.locations[0];
         assert_eq!((l.faction, l.owner, l.attitude, l.relations), (4, crate::rules::world::Owner::Neutral, l0.attitude, l0.relations));
+    }
+
+    /// The beta's function 9 with mana 1 (beta fix97: 0x48b56b5): the group and the scenario's
+    /// header row for it. An army takes the header's row for the group as its attitudes and its
+    /// cached attitude follows; a building its row and its attitude; the player his row, with
+    /// the armies' caches after it.
+    #[test]
+    fn beta_function_9_with_mana_1_writes_the_group_and_the_header_row() {
+        // The army: faction 4, own attitude −2 (attitude −2). Group 2: the faction, the
+        // header's row for it and the cached attitude (2 + 2) / 2 = 2.
+        let mut s = world(vec![op(9, 2, 2, 1)]);
+        s.armies = vec![army(2, 12, 10, -2, &[troop(4, 0, 1)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        let a = g.world.armies.iter().find(|a| a.id == 2).unwrap();
+        assert_eq!((a.faction, a.ai.relations, a.attitude), (2, [2, 3, 1, -2], 2));
+        // The building: its row becomes the header's row for group 4, its attitude the row's
+        // first byte.
+        let mut s = world(vec![op(9, -1, 4, 1)]);
+        s.buildings = vec![building(BuildingType::Fort, 9, 2, (1, 1))];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        let l = &g.world.locations[0];
+        assert_eq!((l.faction, l.relations, l.attitude), (4, [-2, -2, 1, 3], -2));
+        // The player: his row becomes the header's row for group 3 and the armies' caches
+        // follow. The faction-3 army with own attitude 1: its attitude 1 → 2.
+        let mut s = world(vec![op(9, 0, 3, 1)]);
+        s.armies = vec![army(2, 12, 10, 1, &[troop(4, 0, 1)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.relations[0], [1, 1, 3, 1], "the header's row for group 3");
+        let a = g.world.armies.iter().find(|a| a.id == 2).unwrap();
+        assert_eq!((a.faction, a.ai.relations, a.attitude), (3, [1, 0, 0, 0], 2), "the cached attitude follows the player's row");
+    }
+
+    /// The beta's function 9 with mana 1: gold 0 and 5 name no group (1–4 only), and a holder
+    /// the scenario has no army or building for changes nothing.
+    #[test]
+    fn beta_function_9_drops_a_bad_group_and_a_holder_that_is_not_there() {
+        let events = vec![op(9, 2, 0, 1), op(9, 2, 5, 1), op(9, 9, 2, 1), op(9, -9, 3, 1)];
+        let mut s = world(events);
+        s.armies = vec![army(2, 12, 10, -2, &[troop(4, 0, 1)])];
+        s.buildings = vec![building(BuildingType::Fort, 9, 2, (1, 1))];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        let a = g.world.armies.iter().find(|a| a.id == 2).unwrap();
+        assert_eq!((a.faction, a.ai.relations, a.attitude), (4, [-2, 0, 0, 0], -2), "gold 0 and 5 name no group, army 9 is not there");
+        let l = &g.world.locations[0];
+        assert_eq!((l.faction, l.relations), (0, [0; 4]), "building 9 is not there");
+    }
+
+    /// The beta's function 9 with mana 1: an all-zero header table takes the editor's default,
+    /// so the group still gets a row (the default's group-2 row, not zeros).
+    #[test]
+    fn beta_function_9_takes_the_default_table_when_the_header_is_all_zero() {
+        let mut s = world(vec![op(9, 2, 2, 1)]);
+        s.header.relations = [[0; 4]; 4];
+        s.armies = vec![army(2, 12, 10, -2, &[troop(4, 0, 1)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        let a = g.world.armies.iter().find(|a| a.id == 2).unwrap();
+        assert_eq!((a.faction, a.ai.relations), (2, [2, 3, 1, -2]), "the default table's group-2 row");
+    }
+
+    /// The beta's function 9 with mana 1 reads the header's own table: after opcode 10 changed
+    /// the player's live row, the group still writes the header's row for it.
+    #[test]
+    fn beta_function_9_uses_the_header_table_after_opcode_10_changed_the_players_row() {
+        let s = world(vec![op(10, 0, 1, -3), op(9, 0, 3, 1)]);
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.relations[0], [1, 1, 3, 1], "the header's row for group 3, not the changed one");
+    }
+
+    /// The beta's function 9 with any mana but 1, and on 1.2 with mana 1: the group alone, the
+    /// header row untouched (beta fix97: 0x48b56b5 gates the row on mana 1).
+    #[test]
+    fn beta_function_9_with_other_mana_and_on_12_changes_the_group_only() {
+        for (build, mana) in [(Build::CommunityBeta121, 0), (Build::CommunityBeta121, 2), (Build::Community12, 1)] {
+            let mut s = world(vec![op(9, 2, 2, mana)]);
+            s.armies = vec![army(2, 12, 10, -2, &[troop(4, 0, 1)])];
+            let g = fire(build, &s, |_| {});
+            let a = g.world.armies.iter().find(|a| a.id == 2).unwrap();
+            assert_eq!((a.faction, a.ai.relations), (2, [-2, 0, 0, 0]), "{build:?} mana {mana}: the group only");
+        }
+    }
+
+    /// The header table the beta's function 9 writes from survives a save and load: skipped in
+    /// the save, the fresh world brings it back, so the scenario's own rows stay.
+    #[test]
+    fn beta_function_9_header_table_survives_a_save() {
+        let mut s = world(vec![op(9, 0, 3, 1)]);
+        s.header.relations = [[1, 1, 2, 3], [0, 1, 0, 2], [2, 0, 1, 0], [3, 2, 0, 1]];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        // The header's row for group 3 is [2, 0, 1, 0]: the live row takes it.
+        assert_eq!(g.world.relations[0], [2, 0, 1, 0]);
+        assert_eq!(g.world.header_relations, s.header.relations);
+        // The save and the load: the header's table is not saved, the fresh world brings it
+        // back, the live row stays the save's.
+        let json = serde_json::to_string(&g).unwrap();
+        let mut h: Game = serde_json::from_str(&json).unwrap();
+        h.content = g.content.clone();
+        h.world.restore_statics(crate::rules::world::World::from_scenario(&s, &g.content)).unwrap();
+        assert_eq!(h.world.header_relations, s.header.relations, "the scenario's table is back");
+        assert_eq!(h.world.relations[0], [2, 0, 1, 0], "the live row is the save's");
     }
 
     /// A ship-summoning marker: a waiting army with leader 0xFE (0x4969b8 → Ship_Place 0x496ec4).

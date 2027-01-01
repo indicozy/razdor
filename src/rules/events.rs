@@ -549,6 +549,11 @@ pub trait EventWorld {
     /// the army is not active yet, else the cell it stands on now. Its present goal and route
     /// are dropped.
     fn set_army_patrol(&mut self, _army: ArmyId, _radius: i32, _from_start: bool) {}
+    /// The beta's function 9 with mana 1 (beta fix97: 0x48b56b5): the holder's group byte and
+    /// the scenario's header row for that group — the army's attitudes (+0x16af), the
+    /// building's (+0x152) or the player's own row — the attitudes worked out after. The
+    /// group alone for any other mana, as 1.2 ([`EventWorld::set_faction`]).
+    fn set_faction_row(&mut self, _holder: Holder, _group: u8) {}
     /// The beta's function 33 (0x48b5c92): the target's text changes — an army x > 0, a
     /// building |x|; g == 0 its name, 1 the army leader or the building owner's name, 2 its
     /// description. x == 0, no such target or another g: nothing.
@@ -2041,7 +2046,13 @@ impl EventEngine {
             }
             9 => {
                 if let (Some(h), Some(group)) = (holder, unit.filter(|u| (1..=4).contains(u))) {
-                    w.set_faction(h, group);
+                    // The beta's mana 1 (beta fix97: 0x48b56b5): the group and the scenario's
+                    // header row for it; any other mana the group alone, as 1.2.
+                    if beta && m == 1 {
+                        w.set_faction_row(h, group);
+                    } else {
+                        w.set_faction(h, group);
+                    }
                 }
             }
             10 => {
@@ -2882,6 +2893,9 @@ pub(crate) mod mock {
             self.log.push(Fx::Speed(holder, correction));
         }
         fn set_faction(&mut self, holder: Holder, group: u8) {
+            self.log.push(Fx::Faction(holder, group));
+        }
+        fn set_faction_row(&mut self, holder: Holder, group: u8) {
             self.log.push(Fx::Faction(holder, group));
         }
         fn set_relation(&mut self, holder: Holder, group: u8, value: i8) {
