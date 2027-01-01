@@ -23,6 +23,7 @@ impl Clone for Fighter {
             base: self.base.clone(),
             stats: self.stats.clone(),
             at_start: self.at_start.clone(),
+            own: self.own,
             power: 0,
             mods: Buff::default(),
             items: self.items,
@@ -70,6 +71,7 @@ impl Clone for Fighter {
             base,
             stats,
             at_start,
+            own,
             power,
             mods,
             items,
@@ -111,6 +113,7 @@ impl Clone for Fighter {
         self.base.clone_from(base);
         self.stats.clone_from(stats);
         self.at_start.clone_from(at_start);
+        self.own = *own;
         self.power = *power;
         self.mods = *mods;
         self.items = *items;

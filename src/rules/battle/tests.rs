@@ -5420,3 +5420,67 @@ fn beta_god_keeps_a_players_suicide_unit_alive() {
     assert!(!bt.fighters[1].listed(), "the enemy's Suicide unit is removed");
     assert_eq!(bt.outcome(), Outcome::Victory, "its side is gone");
 }
+
+/// The beta's FateGift (beta: 0xc33749): 25% of what the unit began with on attacks, defences,
+/// magic power, max HP and regeneration, +25 on the protections up to 99; 1.2 keeps its own.
+#[test]
+fn beta_fate_gift_gives_a_quarter_of_the_units_own_stats() {
+    let lucky = || bonus(95, Bonus::FateGift, UnitDef { hits: 40, attack_shot: 30, defence_shot: 9, regen: 10, ..warrior(95, 20, 8) });
+    let fight = |build: Build| on_build(build, vec![lucky(), hammer()], &[(69, f(2))], &[(95, f(2))]);
+    let stats = |bt: &Battle| {
+        let t = &bt.fighters[1];
+        let b = &t.base;
+        (b[Stat::AttackBlow], b[Stat::AttackShot], b[Stat::DefenceBlow], b[Stat::DefenceShot], t.max_hp(), t.regen)
+    };
+    let mut bt = fight(BETA);
+    assert!(!bt.act(1).unwrap().killed);
+    assert_eq!(stats(&bt), (25, 37, 10, 11, 50, 12), "20, 30, 8, 9, 40, 10 and a quarter of each");
+    let t = &bt.fighters[1];
+    assert_eq!((t.hp, t.actions, t.mods.initiative, t.stats[Stat::ProtectLife]), (50, 1, 5, 25));
+    turn_of(&mut bt, 0);
+    assert!(bt.act(1).unwrap().killed, "only once");
+    let mut bt = fight(TWELVE);
+    assert!(!bt.act(1).unwrap().killed);
+    assert_eq!(stats(&bt), (20, 30, 8, 9, 48, 30), "1.2: max HP +20%, regeneration +20");
+    // The quarter is of the unit's own stats, whatever the battle made of them since; it is the
+    // same after a shot and after a spell, and a magic power grows too.
+    for shot in [false, true] {
+        let mut bt = fight(BETA);
+        let t = &mut bt.fighters[1];
+        (t.base[Stat::AttackBlow], t.base[Stat::DefenceBlow], t.power) = (4, -6, 7);
+        (t.own.power, t.own.regen, t.hp) = (-10, -7, 0);
+        bt.on_hit(0, 1, 1, shot);
+        let t = &bt.fighters[1];
+        assert_eq!((t.base[Stat::AttackBlow], t.base[Stat::DefenceBlow], t.power, t.regen), (9, -4, 5, 9), "toward zero below 0 too");
+    }
+}
+
+#[test]
+fn beta_fate_gift_caps_the_protections_and_the_regeneration_at_99() {
+    let lucky = bonus(95, Bonus::FateGift, UnitDef { regen: 40, ..warrior(95, 20, 8) });
+    for (now, then, regen, regen_then) in [(70, 95, 85, 95), (80, 99, 95, 99), (99, 99, 99, 99), (120, 120, 130, 130)] {
+        let mut bt = on_build(BETA, vec![lucky.clone()], &[(10, f(2))], &[(95, f(2))]);
+        let t = &mut bt.fighters[1];
+        (t.base[Stat::ProtectDeath], t.regen, t.hp) = (now, regen, 0);
+        bt.on_hit(0, 1, 1, false);
+        let t = &bt.fighters[1];
+        assert_eq!((t.base[Stat::ProtectDeath], t.regen), (then, regen_then), "from {now} and {regen}");
+    }
+}
+
+/// The quarter is taken before the beta's Bastion doubling in a strong building (0x479038a).
+#[test]
+fn beta_fate_gift_takes_its_quarter_before_the_bastions_doubling() {
+    let tower = bonus(95, Bonus::Bastion, warrior(95, 20, 8));
+    let mut c = Arc::try_unwrap(content_with(vec![tower], Formation::WIDE)).unwrap_or_else(|_| unreachable!("freshly made"));
+    c.options.build = BETA;
+    let mut bt = prepared(&Arc::new(c), &[(10, f(2))], &[(95, f(2))], Team::Player);
+    bt.set_building_defence(Team::Enemy, 10);
+    bt.begin();
+    let t = &mut bt.fighters[1];
+    assert_eq!((t.base[Stat::AttackBlow], t.own.attack_blow), (40, 20), "doubled, the memory is not");
+    t.base.bonuses = vec![Bonus::FateGift];
+    t.hp = 0;
+    bt.on_hit(0, 1, 1, false);
+    assert_eq!(bt.fighters[1].base[Stat::AttackBlow], 45);
+}

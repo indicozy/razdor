@@ -137,6 +137,13 @@ const FATE_PROTECTION: i32 = 20;
 const FATE_REGEN: i32 = 20;
 const FATE_HP_PERCENT: i32 = 20;
 const FATE_INITIATIVE: i32 = 5;
+/// The beta 1.2.1's `FateGift` (beta: 0xc33749): each protection +25, and 25% of what the unit
+/// began with on its attacks, defences, magic power, max HP and regeneration.
+const BETA_FATE_PROTECTION: i32 = 25;
+const BETA_FATE_PERCENT: i32 = 25;
+/// The beta's `FateGift` raises a protection or the regeneration no further than this; one
+/// already there or above stays as it is.
+const BETA_FATE_CAP: i32 = 99;
 /// Undead Death casters' magic power floor is raised by this.
 const UNDEAD_DEATH_FLOOR: i32 = 25;
 
@@ -350,6 +357,9 @@ pub struct Fighter {
     /// The stats the unit began the battle with (after the deployment): the cards show
     /// every gain or loss against them.
     pub at_start: Stats,
+    /// The stats as the battle record was made (beta: 0x498615), before Garrison's and Bastion's
+    /// doubling: the beta 1.2.1's `FateGift` takes its parts from them.
+    own: OwnStats,
     /// Magic power left after the per-turn drain.
     pub power: i32,
     /// This turn's attack, defence and initiative modifiers (blessings, curses, Stun,
@@ -412,6 +422,32 @@ pub struct Fighter {
     ai_role: AiRole,
 }
 
+/// What the beta 1.2.1's `FateGift` remembers of a unit ([`Fighter::own`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct OwnStats {
+    attack_blow: i32,
+    attack_shot: i32,
+    defence_blow: i32,
+    defence_shot: i32,
+    power: i32,
+    hits: i32,
+    regen: i32,
+}
+
+impl OwnStats {
+    fn of(s: &Stats) -> OwnStats {
+        OwnStats {
+            attack_blow: s[Stat::AttackBlow],
+            attack_shot: s[Stat::AttackShot],
+            defence_blow: s[Stat::DefenceBlow],
+            defence_shot: s[Stat::DefenceShot],
+            power: s[Stat::MagicPower],
+            hits: s[Stat::Hits],
+            regen: s[Stat::Regen],
+        }
+    }
+}
+
 impl Fighter {
     fn new(content: &Content, unit: &Unit, team: Team, squad_index: Option<usize>) -> Fighter {
         let mut base = unit.stats(content);
@@ -436,6 +472,7 @@ impl Fighter {
             regen: base[Stat::Regen],
             stats: base.clone(),
             at_start: base.clone(),
+            own: OwnStats::of(&base),
             base,
             mods: Buff::default(),
             items: unit.items,
@@ -3518,11 +3555,33 @@ impl Battle {
             // Consume this one-use ability, retaining the unit's other abilities.
             t.base.bonuses.retain(|b| *b != Bonus::FateGift);
             t.actions = t.base[Stat::Manevres];
-            for st in [Stat::ProtectLife, Stat::ProtectDeath, Stat::ProtectElemental] {
-                t.base[st] += FATE_PROTECTION;
+            if has_beta {
+                // The beta 1.2.1 (beta: 0xc33749): parts of the unit's own stats, not of the
+                // present ones, so neither a curse nor Bastion's doubling changes the gain.
+                let own = t.own;
+                let part = |x: i32| x.saturating_mul(BETA_FATE_PERCENT) / 100;
+                let capped = |now: i32, more: i32| if now >= BETA_FATE_CAP { now } else { (now + more).min(BETA_FATE_CAP) };
+                for (st, x) in [
+                    (Stat::AttackBlow, own.attack_blow),
+                    (Stat::AttackShot, own.attack_shot),
+                    (Stat::DefenceBlow, own.defence_blow),
+                    (Stat::DefenceShot, own.defence_shot),
+                    (Stat::Hits, own.hits),
+                ] {
+                    t.base[st] = t.base[st].saturating_add(part(x));
+                }
+                t.power = t.power.saturating_add(part(own.power));
+                for st in [Stat::ProtectLife, Stat::ProtectDeath, Stat::ProtectElemental] {
+                    t.base[st] = capped(t.base[st], BETA_FATE_PROTECTION);
+                }
+                t.regen = capped(t.regen, part(own.regen));
+            } else {
+                for st in [Stat::ProtectLife, Stat::ProtectDeath, Stat::ProtectElemental] {
+                    t.base[st] += FATE_PROTECTION;
+                }
+                t.regen += FATE_REGEN;
+                t.base[Stat::Hits] += t.base[Stat::Hits] * FATE_HP_PERCENT / 100;
             }
-            t.regen += FATE_REGEN;
-            t.base[Stat::Hits] += t.base[Stat::Hits] * FATE_HP_PERCENT / 100;
             t.hp = t.base.max_hp();
             t.mods.initiative += FATE_INITIATIVE;
             if self.log_on {

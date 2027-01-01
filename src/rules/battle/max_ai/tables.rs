@@ -218,6 +218,7 @@ impl Battle {
                 base,
                 stats,
                 at_start: _,
+                own: _,
                 power,
                 mods,
                 items: _,
