@@ -1427,23 +1427,14 @@ impl EventWorld for Game {
     /// Opcode 13: the unit (or every unit, the dead too, as the original walks all the
     /// records) gains the XP as it is; an AI troop banks it towards its levels like the
     /// player's units (experience.md §5). On the beta a negative XP only takes the mana off
-    /// the unit's experience, never below zero — the original lets it go negative — and its
-    /// level and stats stay (0xc27f2d).
+    /// the unit's experience, the level staying, and it may go below zero (0xc27f3c,
+    /// 0xc27fc3).
     fn give_unit_xp(&mut self, holder: Holder, unit: Option<u8>, xp: i64) {
-        let c = self.content.clone();
         if self.build().has_beta_features() && xp < 0 {
-            let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
-            if holder == Holder::Player {
-                for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
-                    u.xp = (u.xp as i64 + xp).max(0) as i32;
-                }
-            } else if let Some(troops) = self.troops_of(holder) {
-                for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
-                    t.xp = (t.xp as i64 + xp).max(0) as i32;
-                }
-            }
+            self.take_unit_xp(holder, unit, xp, false);
             return;
         }
+        let c = self.content.clone();
         if holder == Holder::Player {
             for k in 0..self.squad.len() {
                 if unit.is_none_or(|n| n as usize == k) {
@@ -1458,6 +1449,18 @@ impl EventWorld for Game {
             if unit.is_none_or(|n| n as usize == k) {
                 super::ai::troop_gain_xp(&c, t, xp);
             }
+        }
+    }
+
+    /// Opcode 13 on the beta with levels (0x48b2f2b): a negative XP takes the mana off the
+    /// unit's experience and, while it stays below zero above level 1, levels drop one at a
+    /// time, each giving back what the lower level needs to rise (0xc27fc3..0xc27fe7). Mana
+    /// of 0 and above is as [`EventWorld::give_unit_xp`].
+    fn give_unit_xp_with_levels(&mut self, holder: Holder, unit: Option<u8>, xp: i64) {
+        if self.build().has_beta_features() && xp < 0 {
+            self.take_unit_xp(holder, unit, xp, true);
+        } else {
+            self.give_unit_xp(holder, unit, xp);
         }
     }
 
@@ -1496,6 +1499,31 @@ impl EventWorld for Game {
             let mut looked = t.iter().enumerate().filter(|(k, _)| pick(*k)).map(|(_, u)| holds(&u.spells));
             if one { looked.any(|x| x) } else { looked.all(|x| x) }
         })
+    }
+
+    /// Whether a single unit of a holder holds the spell in one of its slots (the beta's
+    /// opcode 14 with gold at least 1000 checks the pairs of its picked slots, beta fix97:
+    /// 0x48b24a6).
+    fn unit_holds_spell(&self, holder: Holder, unit: u8, spell: u8) -> bool {
+        let holds = |slots: &[Option<SpellSlot>; SPELL_SLOTS]| slots.iter().flatten().any(|x| x.spell == spell as u32);
+        match holder {
+            Holder::Player => self.squad.get(unit as usize).is_some_and(|u| holds(&u.spells)),
+            Holder::Army(a) => self
+                .world
+                .armies
+                .iter()
+                .chain(self.world.inactive.iter())
+                .find(|x| x.id == a)
+                .and_then(|x| x.troops.get(unit as usize))
+                .is_some_and(|t| holds(&t.spells)),
+            Holder::Building(b) => self
+                .world
+                .locations
+                .iter()
+                .find(|l| l.id == b)
+                .and_then(|l| l.garrison.get(unit as usize))
+                .is_some_and(|t| holds(&t.spells)),
+        }
     }
 
     fn forget_spell(&mut self, spell: u8) {
@@ -2452,6 +2480,53 @@ impl Game {
             self.effect_events.push(Event::LevelUp(k, level));
             self.chronicle_level_up(k, level);
             self.auto_promote_unit(k);
+        }
+    }
+
+    /// The beta's opcode 13 negative mana on the units (0xc27fc3): the XP takes it off and
+    /// may go below zero. With levels, while the XP stays below zero and the unit is above
+    /// level 1, the level drops one at a time and the need of the new lower level to rise
+    /// goes back into the XP (0xc27fc3..0xc27fe7). Level 1 here is the exe's level 0: the
+    /// map file and the unit record number the first level 0 (+0x10, difftest's state) and
+    /// the load lifts it to 1 (`troop_unit_stats`). A need of 0 or less gives nothing back, the
+    /// level is lost all the same (0xc27fe2). The stats follow the new level only where it
+    /// changed.
+    fn take_unit_xp(&mut self, holder: Holder, unit: Option<u8>, taken: i64, levels: bool) {
+        let c = self.content.clone();
+        let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
+        // The sum, kept within the record's range.
+        let sum = |xp: i32| (xp as i64 + taken).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        if holder == Holder::Player {
+            for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                let (before, was) = (u.max_hp(&c), u.level);
+                u.xp = sum(u.xp);
+                if levels {
+                    while u.xp < 0 && u.level > 1 {
+                        u.level -= 1;
+                        u.xp = u.xp.saturating_add(c.xp_to_next(u.def, u.level).max(0));
+                    }
+                }
+                if u.level != was {
+                    u.follow_max(&c, before);
+                }
+            }
+        } else if let Some(troops) = self.troops_of(holder) {
+            for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                let (before, was) = (super::ai::troop_hp(&c, t), t.level);
+                t.xp = sum(t.xp);
+                if levels {
+                    while t.xp < 0 && t.level > 1 {
+                        t.level -= 1;
+                        t.xp = t.xp.saturating_add(c.xp_to_next(t.unit, t.level).max(0));
+                    }
+                }
+                // The troop's rebuild as a gain's is (ai.rs keeps `follow_rebuild` private).
+                if t.level != was && t.alive() {
+                    let new_max = troop_max_hp(&c, t);
+                    let hp = crate::rules::units::follow_max(before.0, &mut t.carry, before.1, new_max);
+                    t.hurt = (new_max - hp).max(0);
+                }
+            }
         }
     }
 
@@ -5444,9 +5519,10 @@ mod tests {
         assert_eq!(g.squad[1].hp, 30, "nothing acts on 1.2");
     }
 
-    /// Opcode 13's negative mana on the beta (0xc27f2d): the unit's experience just takes
-    /// the mana off, never below zero — the original lets it go negative — and its level
-    /// and stats stay. On 1.2 a negative gain is clamped to nothing, so the XP stays.
+    /// Opcode 13's negative mana on the beta (0xc27fc3): the unit's experience takes the mana
+    /// off and may go below zero — the original lets it go negative — and its level and stats
+    /// stay (gold −1 is the without-levels target). On 1.2 a negative gain is clamped to
+    /// nothing, so the XP stays.
     #[test]
     fn beta_opcode_13_takes_negative_experience_off_the_units() {
         // The warrior at 100 XP: −30 leaves 70, its level and its stats stay.
@@ -5455,17 +5531,17 @@ mod tests {
         });
         assert_eq!(g.squad[1].xp, 70);
         assert_eq!((g.squad[1].level, g.squad[1].hp), (1, 50), "the level and the stats stay");
-        // Never below zero: −200 off 100 floors at 0.
+        // Below zero: −200 off 100 leaves −100.
         let g = run_op(Build::CommunityBeta121, op(13, 0, -1, -200), |g| {
             g.squad[1].xp = 100;
         });
-        assert_eq!(g.squad[1].xp, 0);
+        assert_eq!(g.squad[1].xp, -100);
         // A single slot only: gold 1 is the warrior, the hero's XP stays.
         let g = run_op(Build::CommunityBeta121, op(13, 0, 1, -30), |g| {
             g.squad[0].xp = 100;
             g.squad[1].xp = 10;
         });
-        assert_eq!((g.squad[0].xp, g.squad[1].xp), (100, 0), "10 − 30 floors at 0");
+        assert_eq!((g.squad[0].xp, g.squad[1].xp), (100, -20), "10 − 30 goes below zero");
         // An army's troops take it too.
         let mut s = world(vec![op(13, 3, -1, -30)]);
         s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 1)])];
@@ -5478,6 +5554,70 @@ mod tests {
             g.squad[1].xp = 100;
         });
         assert_eq!(g.squad[1].xp, 100);
+    }
+
+    /// Opcode 13 with levels on the beta (0xc27fc3..0xc27fe7): the XP goes below zero and,
+    /// while it stays there above level 1, the level drops one at a time, each drop giving
+    /// back what the new lower level needs to rise (the testkit's table: 60 from level 1,
+    /// 84 from level 2). Level 1 here is the exe's level 0 — the record numbers the first
+    /// level 0 (+0x10) — so it keeps the debt below zero. Mana of 0 and above is the gain
+    /// rule. On 1.2 the gold is the unit slot: 99 names none.
+    #[test]
+    fn beta_opcode_13_with_levels_drops_the_levels_and_keeps_the_debt() {
+        // Level 3 at 0 XP with −200: down to level 1, −200 + 84 + 60 = −56. The maximum does
+        // not grow with the level in the testkit's content, so the wounded HP stays.
+        let g = run_op(Build::CommunityBeta121, op(13, 0, 99, -200), |g| {
+            g.squad[1].level = 3;
+            g.squad[1].hp = 30;
+        });
+        assert_eq!((g.squad[1].level, g.squad[1].xp), (1, -56));
+        assert_eq!(g.squad[1].hp, 30);
+        // Level 3 at 100 XP with −150: −50 left, one drop of 84 covers it: level 2, 34.
+        let g = run_op(Build::CommunityBeta121, op(13, 0, 99, -150), |g| {
+            g.squad[1].level = 3;
+            g.squad[1].xp = 100;
+        });
+        assert_eq!((g.squad[1].level, g.squad[1].xp), (2, 34));
+        // Level 1 keeps the debt: −100 with no level left to drop.
+        let g = run_op(Build::CommunityBeta121, op(13, 0, 99, -100), |_| {});
+        assert_eq!((g.squad[1].level, g.squad[1].xp), (1, -100));
+        // A single slot: gold 101 is the slot 1 (+100, 0x48b2f2b), the hero's XP stays.
+        let g = run_op(Build::CommunityBeta121, op(13, 0, 101, -200), |g| {
+            g.squad[1].level = 3;
+        });
+        assert_eq!((g.squad[1].level, g.squad[1].xp), (1, -56));
+        assert_eq!((g.squad[0].level, g.squad[0].xp), (1, 0), "the hero is not picked");
+        // Mana of 0 and above is the gain rule: 60 lifts the warrior from level 1 to 2.
+        let g = run_op(Build::CommunityBeta121, op(13, 0, 99, 60), |_| {});
+        assert_eq!((g.squad[1].level, g.squad[1].xp), (2, 0));
+        // An army's troops take it too: level 3 at 0 XP with −200 lands on level 1, −56.
+        let mut s = world(vec![op(13, 3, 99, -200)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 1)])];
+        let g = fire(Build::CommunityBeta121, &s, |g| {
+            g.world.armies[0].troops[0].level = 3;
+        });
+        let t = &g.world.armies[0].troops[0];
+        assert_eq!((t.level, t.xp), (1, -56));
+        // On 1.2 gold 99 is the slot 99, none there: the level and the XP stay.
+        let g = run_op(Build::Community12, op(13, 0, 99, -200), |g| {
+            g.squad[1].level = 3;
+        });
+        assert_eq!((g.squad[1].level, g.squad[1].xp), (3, 0));
+    }
+
+    /// The XP below zero survives a save: the record holds it as it is.
+    #[test]
+    fn beta_opcode_13_negative_experience_survives_a_save() {
+        use crate::rules::save::{self, SaveKind, ScenarioRef};
+        let mut g = run_op(Build::CommunityBeta121, op(13, 0, 99, -200), |g| {
+            g.squad[1].level = 3;
+        });
+        assert_eq!((g.squad[1].level, g.squad[1].xp), (1, -56));
+        g.set_origin(ScenarioRef::Demo);
+        let meta = save::meta_of(&g, SaveKind::Manual, "test").unwrap();
+        let bytes = save::encode(&meta, &g).unwrap();
+        let (_, loaded) = save::decode(&bytes).unwrap();
+        assert_eq!((loaded.squad[1].level, loaded.squad[1].xp), (1, -56));
     }
 
     // --- Community Update beta 1.2.1, part 3: functions 22, 28, 29 and 31 on the game side ----
