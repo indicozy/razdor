@@ -282,6 +282,10 @@ pub struct Unit {
     /// `[Army] ItemI`). A map army's first unit gets the count of the items it wears at load.
     #[serde(default)]
     pub personal: u8,
+    /// Item cells the beta's opcode 6 locked (beta fix97: 0x48b5570): bit k set, cell k
+    /// refuses take-off and swap. 0: none, as an older save.
+    #[serde(default)]
+    pub locked: u8,
     /// The last time the garrison tab opened while it was in the hero's army (unit+0x1bb):
     /// a garrison unit counts as paid a day after it (economy.md §2). 0: never, as a hire.
     #[serde(default)]
@@ -341,6 +345,7 @@ impl Unit {
             named: 0,
             from_event: false,
             personal: 0,
+            locked: 0,
             seen: 0,
             spells: [None; SPELL_SLOTS],
             drain: 0,

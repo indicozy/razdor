@@ -162,6 +162,8 @@ impl Clone for Battle {
             current: None,
             start: [SideStart::default(); 2],
             xp_correction: 0,
+            reward_scale: None,
+            reward_cap: None,
             interactive: false,
             screen_object: false,
             splash: Splash::default(),
@@ -213,6 +215,8 @@ impl Clone for Battle {
             current,
             start,
             xp_correction,
+            reward_scale,
+            reward_cap,
             interactive,
             screen_object,
             splash,
@@ -260,6 +264,8 @@ impl Clone for Battle {
         self.current = *current;
         self.start = *start;
         self.xp_correction = *xp_correction;
+        self.reward_scale = *reward_scale;
+        self.reward_cap = *reward_cap;
         self.interactive = *interactive;
         self.screen_object = *screen_object;
         self.splash = *splash;

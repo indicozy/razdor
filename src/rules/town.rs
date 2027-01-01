@@ -892,6 +892,23 @@ mod tests {
         assert!(!free.mana_short, "no elemental goes unpaid");
     }
 
+    /// The beta's function 29 (0x48b20b8): the mark clears the mana-short flag at a noon with
+    /// enough gold too, so a unit paid in mana is paid from an empty mana purse.
+    #[test]
+    fn the_free_pay_mark_pays_the_elementals_without_mana() {
+        let mut s = map();
+        s.header.heroes[0] = hero(2, 2, 100, &[troop(8, 0, 1)]);
+        for marked in [false, true] {
+            let mut g = start(&s);
+            g.first_noon_today();
+            (g.gold, g.mana, g.free_pay) = (1000, 0, marked);
+            assert!(g.daily_mana_wages() > 0);
+            g.pass_time(3.0 * 60.0, &mut Vec::new());
+            assert_eq!(g.squad[1].unpaid, !marked);
+            assert!(!g.mana_short);
+        }
+    }
+
     #[test]
     fn castles_and_forts_pay_their_grown_stock_and_towns_nothing() {
         let mut s = map();

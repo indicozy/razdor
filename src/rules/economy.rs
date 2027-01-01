@@ -525,6 +525,12 @@ impl Game {
         }
         let c = self.content.clone();
         let elemental = |u: &Unit| c.paid_in_mana(u.def);
+        if self.free_pay {
+            // The beta's function 29 (0x48b20b8): with the mark a gold below 0 becomes 0, and
+            // the mana-short flag is cleared whatever the gold, so everybody is paid.
+            self.gold = self.gold.max(0);
+            self.mana_short = false;
+        }
         let short = self.gold < 0;
         let mut deserted = Vec::new();
         if !short {
@@ -1614,5 +1620,42 @@ mod tests {
             assert_eq!(rng.state(), once.state(), "one draw");
         }
         assert_eq!(drawn, [0, 1]);
+    }
+
+    /// The beta's function 29 (0x48b62d1, 0x48b20b8): a marked player serves without pay —
+    /// at a noon without gold everybody counts as paid, nobody leaves and the gold stops at
+    /// 0; an unmarked one leaves the cheapest unpaid.
+    #[test]
+    fn the_marked_player_is_paid_at_a_noon_without_gold() {
+        use crate::rules::world::testkit;
+        let game = |free_pay: bool| {
+            let mut s = testkit::scenario(10, 10);
+            s.header.heroes[0] = testkit::hero(2, 2, 100, &[testkit::troop(4, 0, 1)]);
+            let mut g = Game::from_scenario(std::sync::Arc::new(testkit::content()), &s, HeroClass::Knight);
+            g.free_pay = free_pay;
+            g.gold = 0;
+            g.mana = 0;
+            g
+        };
+        // The marked one: the gold would fall below 0 with the warrior's wage of 6 (the hero
+        // draws none); it stops at 0, everybody counts as paid and nobody leaves.
+        let mut g = game(true);
+        g.clock.advance(5.0);
+        let now = g.clock.total_minutes() as u64;
+        let pay = g.pay_noon();
+        assert_eq!(pay.unpaid, 0);
+        assert!(pay.deserted.is_empty());
+        assert_eq!(g.gold, 0);
+        assert!(!g.mana_short);
+        assert!(g.squad.iter().all(|u| u.last_paid == now), "everybody counts as paid");
+        // The unmarked one beside it: the same noon leaves the warrior unpaid (the hero is
+        // paid always) and the gold stops at 0 as ever. No clock advance here: at the start
+        // minute nobody is old enough to desert.
+        let mut g = game(false);
+        let pay = g.pay_noon();
+        assert_eq!(pay.unpaid, 1);
+        assert!(g.squad[1].unpaid, "the warrior is left unpaid");
+        assert!(!g.squad[0].unpaid, "the hero is paid");
+        assert_eq!(g.gold, 0);
     }
 }

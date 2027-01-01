@@ -130,6 +130,8 @@ impl Battle {
             current,
             start,
             xp_correction,
+            reward_scale,
+            reward_cap,
             interactive,
             screen_object,
             splash,
@@ -181,6 +183,8 @@ impl Battle {
         current.hash(h);
         start.hash(h);
         xp_correction.hash(h);
+        reward_scale.hash(h);
+        reward_cap.hash(h);
         interactive.hash(h);
         screen_object.hash(h);
         splash.hash(h);

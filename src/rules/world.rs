@@ -79,6 +79,10 @@ pub struct Troop {
     /// (unit +0x18, see [`crate::rules::units::Unit::personal`]).
     #[serde(default)]
     pub personal: u8,
+    /// Item cells the beta's opcode 6 locked (beta fix97: 0x48b5570), as a unit's
+    /// ([`crate::rules::units::Unit::locked`]).
+    #[serde(default)]
+    pub locked: u8,
 }
 
 fn recruit() -> WageKind {
@@ -105,6 +109,7 @@ impl Troop {
             carry: crate::rules::units::HpCarry(0.0),
             named: 0,
             personal: 0,
+            locked: 0,
         }
     }
 
@@ -772,6 +777,11 @@ pub struct Army {
     /// What the AI keeps of it between its steps: scores, talk counters, plans (`rules::ai`).
     #[serde(default)]
     pub mind: AiMind,
+    /// Beta function 29 (0x48b62d1): opcode 29 with g > 0 marks the army as serving without
+    /// pay: at the noon pay its gold stops at 0 and everybody counts as paid (0x48b20b8).
+    /// `false` on every new army.
+    #[serde(default)]
+    pub free_pay: bool,
 }
 
 /// The leader byte of the ship-summoning marker army (`.DTm` army byte 26).
@@ -1257,6 +1267,7 @@ impl World {
                 ship_marker: a.leader_unit == SHIP_MARKER_LEADER,
                 ai: AiProfile::from_dt(a),
                 mind: AiMind::default(),
+                free_pay: false,
             };
             let mut army = army;
             if let Some(leader) = army.troops.first_mut().filter(|_| a.leader_unit != 0) {
@@ -1594,6 +1605,7 @@ impl World {
             // A gang pays the player's XP in full (a map's army gives its byte 71).
             ai: AiProfile { exp_correction: 100, ..AiProfile::default() },
             mind: AiMind::default(),
+            free_pay: false,
         });
     }
 
@@ -1639,6 +1651,7 @@ impl World {
             ship_marker: false,
             ai: AiProfile::package_army(model, (faction as usize).checked_sub(1).and_then(|f| self.relations.get(f)).copied().unwrap_or([0; 4])),
             mind: AiMind::default(),
+            free_pay: false,
         });
     }
 

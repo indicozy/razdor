@@ -566,9 +566,10 @@ impl super::game::Game {
 
     /// Whether worn slot `slot` of squad member `unit` holds one of his own items, which the
     /// original never lets go while he lives (0x4c24f4 picks a worn slot only past the unit's
-    /// count at +0x18, or from the dead).
+    /// count at +0x18, or from the dead) — or the beta's opcode 6 locked the cell (a locked
+    /// cell refuses take-off and swap while it holds an item, 0x48b5570).
     pub fn worn_locked(&self, unit: usize, slot: usize) -> bool {
-        self.squad.get(unit).is_some_and(|u| u.alive() && slot < u.personal as usize)
+        self.squad.get(unit).is_some_and(|u| (u.alive() && slot < u.personal as usize) || u.locked & (1 << slot) != 0)
     }
 
     /// A press on worn slot `slot` of squad member `unit` (the unit panel of the hero and army
@@ -837,6 +838,40 @@ mod give_tests {
         // The dead give theirs up (0x4c24f4 tests +0x20).
         g.squad[1].hp = 0;
         assert_eq!(g.press_worn(1, 0), Ok(Press::Picked(shield)));
+    }
+
+    #[test]
+    fn a_locked_cell_refuses_take_off_and_swap_while_it_holds_an_item() {
+        // 0x48b5570: the beta's opcode 6 locks the cells; a locked cell holding an item
+        // refuses take-off and swap, an empty one still takes what is put into it.
+        let mut g = game();
+        let (shield, sword) = (item(&g, "oak_shield"), item(&g, "short_sword"));
+        g.squad[1].items[0] = Some(shield);
+        g.squad[1].locked = 0b01;
+        assert!(g.worn_locked(1, 0) && !g.worn_locked(1, 1));
+        // The take-off is refused while he lives; the item stays on.
+        assert_eq!(g.press_worn(1, 0), Ok(Press::Nothing));
+        assert_eq!((g.squad[1].items[0], g.held_item), (Some(shield), None));
+        // So is the swap: the held sword stays on the pointer.
+        g.pack = Pack::from(vec![sword]);
+        g.press_pack(0);
+        assert_eq!(g.press_worn(1, 0), Ok(Press::Nothing));
+        assert_eq!((g.squad[1].items[0], g.held_item), (Some(shield), Some(sword)));
+        // The lock holds after death too, unlike the own items.
+        g.squad[1].hp = 0;
+        assert_eq!(g.press_worn(1, 0), Ok(Press::Nothing));
+        g.squad[1].hp = 10;
+        // An empty locked cell takes what is put into it (the wear test still runs).
+        g.squad[1].locked = 0b11;
+        assert!(g.worn_locked(1, 1));
+        assert_eq!(g.press_worn(1, 1), Ok(Press::Put(sword)));
+        assert_eq!((g.squad[1].items[1], g.held_item), (Some(sword), None));
+        // Now that it holds one, the cell refuses the take-off again.
+        assert_eq!(g.press_worn(1, 1), Ok(Press::Nothing));
+        // Unlocked, the item goes like any other.
+        g.squad[1].locked = 0;
+        assert_eq!(g.press_worn(1, 1), Ok(Press::Picked(sword)));
+        assert_eq!(g.squad[1].items[1], None);
     }
 }
 

@@ -1103,20 +1103,26 @@ impl EventWorld for Game {
 
     /// Opcode 11: slot k of the unit (or of every unit) holds spell k "for good" — until
     /// [`Game::opcode_spell_end`], an absolute time (0xEEEEEE) — or is emptied for a 0.
-    /// Garrisons take them too.
+    /// Garrisons take them too. On the beta the instant spells are left out (instant spells:
+    /// later): a picked instant spell keeps the unit's old slot (0x48b5758).
     fn set_spells(&mut self, holder: Holder, unit: Option<u8>, spells: &[u8]) {
         let c = self.content.clone();
         let now = self.clock.total_minutes() as u64;
         let end = self.opcode_spell_end();
-        let slots: [Option<SpellSlot>; SPELL_SLOTS] = std::array::from_fn(|k| match spells.get(k) {
-            Some(&s) if s != 0 => Some(SpellSlot { spell: s as u32, until: end }),
-            _ => None,
-        });
+        let beta = self.build().has_beta_features();
+        // An instant spell has no work time (`SpellDef::time_work`); the beta leaves those out.
+        let instant = |s: u8| beta && c.spell(s as u32).is_some_and(|d| d.time_work.is_none());
         let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
         if holder == Holder::Player {
             for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
                 let before = u.max_hp(&c);
-                u.spells = slots;
+                for (k, slot) in u.spells.iter_mut().enumerate() {
+                    match spells.get(k).copied() {
+                        None | Some(0) => *slot = None,
+                        Some(s) if instant(s) => {}
+                        Some(s) => *slot = Some(SpellSlot { spell: s as u32, until: end }),
+                    }
+                }
                 u.follow_max(&c, before);
             }
             return;
@@ -1125,7 +1131,13 @@ impl EventWorld for Game {
         for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
             let mut u = troop_unit(&c, t);
             let before = u.max_hp(&c);
-            u.spells = slots;
+            for (k, slot) in u.spells.iter_mut().enumerate() {
+                match spells.get(k).copied() {
+                    None | Some(0) => *slot = None,
+                    Some(s) if instant(s) => {}
+                    Some(s) => *slot = Some(SpellSlot { spell: s as u32, until: end }),
+                }
+            }
             u.follow_max(&c, before);
             unit_into_troop(&c, t, &u, now);
         }
@@ -1160,9 +1172,24 @@ impl EventWorld for Game {
 
     /// Opcode 13: the unit (or every unit, the dead too, as the original walks all the
     /// records) gains the XP as it is; an AI troop banks it towards its levels like the
-    /// player's units (experience.md §5).
+    /// player's units (experience.md §5). On the beta a negative XP only takes the mana off
+    /// the unit's experience, never below zero — the original lets it go negative — and its
+    /// level and stats stay (0xc27f2d).
     fn give_unit_xp(&mut self, holder: Holder, unit: Option<u8>, xp: i64) {
         let c = self.content.clone();
+        if self.build().has_beta_features() && xp < 0 {
+            let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
+            if holder == Holder::Player {
+                for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                    u.xp = (u.xp as i64 + xp).max(0) as i32;
+                }
+            } else if let Some(troops) = self.troops_of(holder) {
+                for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                    t.xp = (t.xp as i64 + xp).max(0) as i32;
+                }
+            }
+            return;
+        }
         if holder == Holder::Player {
             for k in 0..self.squad.len() {
                 if unit.is_none_or(|n| n as usize == k) {
@@ -1181,16 +1208,40 @@ impl EventWorld for Game {
     }
 
     /// Opcode 14: the unit (or every unit) holds each of the spells in one of its slots.
-    fn has_spells(&self, holder: Holder, unit: Option<i32>, spells: &[u8]) -> bool {
-        let holds = |slots: &[Option<SpellSlot>; SPELL_SLOTS]| spells.iter().all(|&s| slots.iter().flatten().any(|x| x.spell == s as u32));
+    /// The beta's `mode` (0x47a800e) says what the holds mean across the looked-at units:
+    /// 0 every one holds every spell, 1 none holds any, 2 one holds one, 3 one lacks one;
+    /// there a unit slot past the holder's count fails the check.
+    fn has_spells(&self, holder: Holder, unit: Option<i32>, mode: u8, spells: &[u8]) -> bool {
+        let holds = |slots: &[Option<SpellSlot>; SPELL_SLOTS]| match mode {
+            1 => !spells.iter().any(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
+            2 => spells.iter().any(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
+            3 => !spells.iter().all(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
+            _ => spells.iter().all(|&s| slots.iter().flatten().any(|x| x.spell == s as u32)),
+        };
         let pick = |k: usize| unit.is_none_or(|n| n == k as i32);
+        // The beta fails a unit slot past the holder's count (0x47a800e).
+        let past = |len: usize| self.build().has_beta_features() && unit.is_some_and(|n| n < 0 || n as usize >= len);
+        // Modes 2 and 3 pass with one looked-at unit, 0 and 1 need every one (0x47a800e).
+        let one = matches!(mode, 2 | 3);
         let w = &self.world;
         let troops = match holder {
-            Holder::Player => return self.squad.iter().enumerate().filter(|(k, _)| pick(*k)).all(|(_, u)| holds(&u.spells)),
+            Holder::Player => {
+                if past(self.squad.len()) {
+                    return false;
+                }
+                let mut looked = self.squad.iter().enumerate().filter(|(k, _)| pick(*k)).map(|(_, u)| holds(&u.spells));
+                return if one { looked.any(|x| x) } else { looked.all(|x| x) };
+            }
             Holder::Army(a) => w.armies.iter().chain(w.inactive.iter()).find(|x| x.id == a).map(|x| &x.troops),
             Holder::Building(b) => w.locations.iter().find(|l| l.id == b).map(|l| &l.garrison),
         };
-        troops.is_some_and(|t| t.iter().enumerate().filter(|(k, _)| pick(*k)).all(|(_, t)| holds(&t.spells)))
+        if troops.is_some_and(|t| past(t.len())) {
+            return false;
+        }
+        troops.is_some_and(|t| {
+            let mut looked = t.iter().enumerate().filter(|(k, _)| pick(*k)).map(|(_, u)| holds(&u.spells));
+            if one { looked.any(|x| x) } else { looked.all(|x| x) }
+        })
     }
 
     fn forget_spell(&mut self, spell: u8) {
@@ -1253,12 +1304,281 @@ impl EventWorld for Game {
         self.step_base = Some(u32::from(cost) * self.hero_speed());
         self.look_around();
     }
+
+    /// The units of a holder as the beta's selectors see them (beta fix97: 0x48b6b31): the
+    /// player's army, an army's troops or a garrison, in joining order, the leader first.
+    fn holder_units(&self, holder: Holder) -> Vec<UnitRecord> {
+        match holder {
+            Holder::Player => self.player_units(),
+            Holder::Army(a) => self.army_records().find(|x| x.id == a).map(|a| troop_units(&a.troops)).unwrap_or_default(),
+            Holder::Building(b) => self.world.locations.iter().find(|l| l.id == b).map(|l| troop_units(&l.garrison)).unwrap_or_default(),
+        }
+    }
+
+    /// The beta's opcode 6 modes (beta fix97: 0x48b5570): mode 2 puts every non-zero pick
+    /// into the four item cells (an empty pick leaves the old item) and locks them all, 3
+    /// unlocks them all with the items staying, 11–14 put the pick mode − 11 into the cell
+    /// mode − 11 (an empty pick leaves the old item) and lock that cell either way, and 21–24
+    /// unlock the cell mode − 21. A troop keeps its recorded wounds as they are.
+    fn lock_items(&mut self, holder: Holder, unit: Option<u8>, mode: u8, items: [u8; 4]) {
+        let c = self.content.clone();
+        let valid = |i: u8| (i != 0).then_some(ItemId(i as u32)).filter(|&id| c.try_item(id).is_some());
+        let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
+        // The mode's work on one unit's cells and lock byte; true when the items changed.
+        let work = |cells: &mut [Option<ItemId>; crate::rules::items::MAX_SLOTS], locked: &mut u8| match mode {
+            2 => {
+                for (cell, i) in cells.iter_mut().zip(items) {
+                    *cell = valid(i).or(*cell);
+                }
+                *locked |= 0b1111;
+                true
+            }
+            3 => {
+                *locked &= !0b1111;
+                false
+            }
+            11..=14 => {
+                let k = (mode - 11) as usize;
+                cells[k] = valid(items[k]).or(cells[k]);
+                *locked |= 1 << (mode - 11);
+                true
+            }
+            21..=24 => {
+                *locked &= !(1 << (mode - 21));
+                false
+            }
+            _ => false,
+        };
+        if holder == Holder::Player {
+            for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                let before = u.max_hp(&c);
+                if work(&mut u.items, &mut u.locked) {
+                    // Rebuilt: its HP follows its maximum, as opcode 6's equip does.
+                    u.follow_max(&c, before);
+                }
+            }
+            return;
+        }
+        let Some(troops) = self.troops_of(holder) else { return };
+        for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+            work(&mut t.worn, &mut t.locked);
+        }
+    }
+
+    /// The beta's opcode 11 modes (beta fix97: 0x48b5758): `unit` the slot (None: every slot
+    /// of the first 12), mode 1 adds every pick for good, 2 removes every pick, and a
+    /// negative −N adds it until N hours of game time later ([`unit_spell_slots`]).
+    fn unit_spells(&mut self, holder: Holder, unit: Option<u8>, mode: i64, spells: &[u8]) {
+        let c = self.content.clone();
+        // Instant spells act at once in the original (0x48b5758); they are not modelled yet
+        // (instant spells: later), and must not be added as lasting ones.
+        let lasting: Vec<u8> = spells.iter().copied().filter(|&s| mode == 2 || c.spell(s as u32).is_none_or(|d| d.time_work.is_some())).collect();
+        let spells = &lasting[..];
+        let now = self.clock.total_minutes() as u64;
+        let end = self.opcode_spell_end();
+        let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
+        if holder == Holder::Player {
+            for (_, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                let before = u.max_hp(&c);
+                unit_spell_slots(&mut u.spells, mode, spells, now, end);
+                u.follow_max(&c, before);
+            }
+            return;
+        }
+        let Some(troops) = self.troops_of(holder) else { return };
+        for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+            let mut u = troop_unit(&c, t);
+            let before = u.max_hp(&c);
+            unit_spell_slots(&mut u.spells, mode, spells, now, end);
+            u.follow_max(&c, before);
+            unit_into_troop(&c, t, &u, now);
+        }
+    }
+
+    /// The beta's opcode 20 (beta fix97: 0x48b3203): the army moves to the cell — the column
+    /// the XP, the row the gold — clamped to the map. A defeated or removed army stays; an
+    /// army not active yet only changes its start and its position; an active one goes to
+    /// the nearest free tile, the rings 0..=4 around the place each taken row by row from
+    /// the top left, and none free leaves it. Its units' HP is kept, its patrol centre moves
+    /// along and its route is dropped.
+    fn move_army_to(&mut self, army: ArmyId, x: i32, y: i32) {
+        if self.army_beaten_by_anyone(army) {
+            return;
+        }
+        let (w, h) = (self.world.map.w, self.world.map.h);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let to = (x.clamp(0, w - 1), y.clamp(0, h - 1));
+        match self.army_index(army) {
+            Some(i) => {
+                let Some(t) = self.world.map.nearest_passable(to, 4) else { return };
+                let a = &mut self.world.armies[i];
+                a.pos = self.world.map.center(t);
+                a.post = t;
+                a.box_centre = None;
+                a.path.clear();
+            }
+            None => {
+                let pos = self.world.map.center(to);
+                if let Some(a) = self.army_mut(army) {
+                    a.post = to;
+                    a.pos = pos;
+                }
+            }
+        }
+    }
+
+    /// The beta's opcode 23 (beta fix97: 0x47a2633): the unit(s)' hit points move by the
+    /// mana percent of their maximum ([`hp_percent_change`], [`hp_after_change`]). Afterwards
+    /// the dead are settled as after a battle, and an army on the map with nobody left is
+    /// removed the way a beaten one is.
+    fn change_unit_hp(&mut self, holder: Holder, unit: Option<u8>, mana: i64) {
+        if mana == 0 {
+            return;
+        }
+        let c = self.content.clone();
+        let now = self.clock.total_minutes() as u64;
+        let pick = |k: usize| unit.is_none_or(|n| n as usize == k);
+        if holder == Holder::Player {
+            // The leader keeps one hit point while another unit of the army lives.
+            let leader_keeps = self.squad.iter().skip(1).any(|x| x.alive());
+            for (k, u) in self.squad.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+                let max = u.max_hp(&c);
+                let old = u.hp;
+                u.hp = hp_after_change(old, hp_percent_change(max, mana), max, k == 0 && leader_keeps);
+                if old <= 0 && u.hp > 0 {
+                    // Raised above zero, it lives again.
+                    u.died_at = None;
+                }
+            }
+            // The dead are settled as after a battle (0x4c50ec): they lose their spells, and
+            // their death is recorded — the leader's is not (his fall is the game's end).
+            for u in self.squad.iter_mut().filter(|u| !u.alive()) {
+                u.spells = Default::default();
+            }
+            for u in self.squad.iter_mut().skip(1) {
+                if u.hp <= 0 && u.died_at.is_none() {
+                    u.hp = 0;
+                    u.died_at = Some(now);
+                    u.unpaid = false;
+                }
+            }
+            return;
+        }
+        // A garrison's unit or one of an army off the map keeps one hit point.
+        let keeps = match holder {
+            Holder::Building(_) => true,
+            Holder::Army(a) => self.army_index(a).is_none(),
+            Holder::Player => false,
+        };
+        let Some(troops) = self.troops_of(holder) else { return };
+        for (_, t) in troops.iter_mut().enumerate().filter(|(k, _)| pick(*k)) {
+            let mut u = troop_unit(&c, t);
+            let max = u.max_hp(&c);
+            let old = u.hp;
+            u.hp = hp_after_change(old, hp_percent_change(max, mana), max, keeps);
+            unit_into_troop(&c, t, &u, now);
+        }
+        // An army on the map with nobody left is removed as a beaten one.
+        if let Holder::Army(a) = holder {
+            if let Some(i) = self.army_index(a) {
+                let troops = &self.world.armies[i].troops;
+                if !troops.is_empty() && troops.iter().all(|t| !t.alive()) {
+                    self.army_beaten(i, super::ai::Beaten::ByPlayer);
+                }
+            }
+        }
+    }
+
+    /// The beta's function 22 (0x47a261c): the defeat switch — m == 0 of opcode 22 switches
+    /// the defeat off, any other m on again.
+    fn set_defeat_off(&mut self, on: bool) {
+        self.defeat_off = on;
+    }
+
+    /// The beta's function 28 (0x48b5b3d): the building |x| changes its owner. x == 0 or no
+    /// such building: nothing; g == −1 the building goes to no owner, its faction neutral;
+    /// g == 0 the player; g == 1..=255 that army's owner with its faction, an AI army
+    /// without a home taking the building as its home; below −1 or no such army: nothing.
+    fn set_building_owner(&mut self, x: i16, g: i16) {
+        if x == 0 {
+            return;
+        }
+        let id = x.unsigned_abs();
+        let Some(l) = self.world.locations.iter().position(|b| b.id == id) else { return };
+        match g {
+            -1 => {
+                let loc = &mut self.world.locations[l];
+                loc.owner = super::world::Owner::Neutral;
+                loc.take_sides(3, [0; 4]);
+            }
+            0 => self.world.give_to_player(l),
+            1..=255 => {
+                let Some(a) = self.army_records().find(|a| a.id == g as u8) else { return };
+                let (aid, faction, relations) = (a.id, a.faction, a.ai.relations);
+                let loc = &mut self.world.locations[l];
+                loc.take_sides(faction, relations);
+                loc.owner = super::world::Owner::Army(aid);
+                loc.cleared = false;
+                let w = &mut self.world;
+                let army = w
+                    .armies
+                    .iter_mut()
+                    .chain(w.inactive.iter_mut())
+                    .chain(w.respawns.iter_mut().map(|r| &mut r.army))
+                    .find(|a| a.id == aid);
+                if let Some(a) = army.filter(|a| a.home.is_none()) {
+                    a.home = Some(l);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The beta's function 29 (0x48b62d1): x == 0 marks the player, x == 1..=255 an army;
+    /// g > 0 sets the mark "serves without pay", g == 0 clears it.
+    fn set_free_pay(&mut self, x: i16, on: bool) {
+        match x {
+            0 => self.free_pay = on,
+            1..=255 => {
+                if let Some(a) = self.army_mut(x as u8) {
+                    a.free_pay = on;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The beta's function 31 (0x48b5bf1): the reward rule (target x, kind g, value m),
+    /// g == 1..=4, replaces the rule of the same x and g.
+    fn set_reward_rule(&mut self, x: i16, g: i16, m: i16) {
+        match self.reward_rules.iter_mut().find(|(tx, tg, _)| *tx == x && *tg == g) {
+            Some((_, _, vm)) => *vm = m,
+            None => self.reward_rules.push((x, g, m)),
+        }
+    }
+
+    /// The beta's function 31 (0x48b2b4b): g == 0 with m == −1 removes the rules — x == 0
+    /// removes all of them, else the rules of that x.
+    fn clear_reward_rules(&mut self, x: i16) {
+        if x == 0 {
+            self.reward_rules.clear();
+        } else {
+            self.reward_rules.retain(|(tx, _, _)| *tx != x);
+        }
+    }
+
+    /// The map's size in cells, for the clamping of opcode 20 (0xc28807).
+    fn map_size(&self) -> Option<(i32, i32)> {
+        Some((self.world.map.w, self.world.map.h))
+    }
 }
 
-/// An AI army's units as the event engine sees them, each with its own name; a dead unit
-/// has no hit points.
-fn army_units(a: &Army) -> Vec<UnitRecord> {
-    a.troops
+/// The units of an army's or a garrison's troops as the event engine sees them, each with
+/// its own name; a dead unit has no hit points.
+fn troop_units(troops: &[Troop]) -> Vec<UnitRecord> {
+    troops
         .iter()
         .map(|t| UnitRecord {
             unit: t.unit.0,
@@ -1267,6 +1587,82 @@ fn army_units(a: &Army) -> Vec<UnitRecord> {
             from_event: t.kind == WageKind::Event,
         })
         .collect()
+}
+
+/// An AI army's units as the event engine sees them.
+fn army_units(a: &Army) -> Vec<UnitRecord> {
+    troop_units(&a.troops)
+}
+
+/// One unit's spell slots under the beta's opcode 11 modes (beta fix97: 0x48b5758): mode 1
+/// adds every pick for good (`end`), mode 2 removes every pick, and a negative −N adds it
+/// until N hours of game time later — the original's N*6000 clock units are one hour, so
+/// N × [`MINUTES_PER_HOUR`] game minutes. Adding expires the timed-out slots first; a spell
+/// already held keeps its later end; a new one takes the first free slot, and none free
+/// leaves it out.
+fn unit_spell_slots(slots: &mut [Option<SpellSlot>; SPELL_SLOTS], mode: i64, spells: &[u8], now: u64, end: u64) {
+    if mode == 2 {
+        for slot in slots.iter_mut() {
+            if slot.is_some_and(|s| spells.contains(&(s.spell as u8))) {
+                *slot = None;
+            }
+        }
+        return;
+    }
+    let until = if mode < 0 { now + (-mode as u64) * super::clock::MINUTES_PER_HOUR } else { end };
+    for slot in slots.iter_mut() {
+        if slot.is_some_and(|s| s.until <= now) {
+            *slot = None;
+        }
+    }
+    for &s in spells {
+        if s == 0 {
+            continue;
+        }
+        match slots.iter_mut().find(|slot| slot.is_some_and(|x| x.spell == s as u32)) {
+            Some(slot) => {
+                let held = slot.as_mut().unwrap();
+                held.until = held.until.max(until);
+            }
+            None => {
+                if let Some(slot) = slots.iter_mut().find(|slot| slot.is_none()) {
+                    *slot = Some(SpellSlot { spell: s as u32, until });
+                }
+            }
+        }
+    }
+}
+
+/// The hit-point move of the beta's opcode 23 (0x47a2633): the mana percent of the maximum,
+/// rounded toward zero — `(max × mana + 50 × sign) / 100` — and a zero move becomes one
+/// point in the mana's direction.
+fn hp_percent_change(max: i32, mana: i64) -> i64 {
+    let sign = mana.signum();
+    let v = (max as i64 * mana + 50 * sign) / 100;
+    if v == 0 {
+        sign
+    } else {
+        v
+    }
+}
+
+/// The new hit points of a unit at `old` after a move of `change` (the beta's opcode 23,
+/// 0x47a2633): at or above the maximum it is full; at or below zero a corpse stays one,
+/// `keeps_one` (the leader while another unit of the army lives; a garrison's or an off-map
+/// army's unit) keeps one, and otherwise it dies.
+fn hp_after_change(old: i32, change: i64, max: i32, keeps_one: bool) -> i32 {
+    let new = old as i64 + change;
+    if new >= max as i64 {
+        max
+    } else if new <= 0 {
+        if old <= 0 || !keeps_one {
+            0
+        } else {
+            1
+        }
+    } else {
+        new as i32
+    }
 }
 
 /// Search limit of the path to an AI army's scripted target.
@@ -1648,6 +2044,14 @@ mod tests {
 
     fn start(s: &Scenario) -> Game {
         Game::from_scenario(Arc::new(content()), s, HeroClass::Knight)
+    }
+
+    /// A game on `build`'s rules: the content's options set to it, as the install's exe decides.
+    fn start_on(build: Build, s: &Scenario) -> Game {
+        let mut c = content();
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        Game::from_scenario(Arc::new(c), s, HeroClass::Knight)
     }
 
     /// A 10×10 grass map with the knight at (2, 2) and two militia, for the chronicle's tests.
@@ -3270,7 +3674,7 @@ mod tests {
         let end = g.map_start() + crate::rules::magic::OPCODE_SPELL_END;
         assert_eq!(g.active_spells(), vec![SpellSlot { spell: 1, until: end }]);
         assert!(g.squad.iter().all(|u| u.spells == [Some(SpellSlot { spell: 1, until: end }), None, None, None]), "every unit");
-        assert!(g.has_spells(Holder::Player, None, &[1]) && !g.has_spells(Holder::Player, None, &[1, 2]));
+        assert!(g.has_spells(Holder::Player, None, 0, &[1]) && !g.has_spells(Holder::Player, None, 0, &[1, 2]));
         assert_eq!(g.tile(), (10, 5));
         assert_eq!(g.gold, 100, "the resources are arguments");
     }
@@ -3311,7 +3715,7 @@ mod tests {
         assert_eq!((a.troops[1].named, a.figure), (1, 12), "unit 1 of the army is named, as its class changed");
         assert_eq!(a.post, (14, 10));
         assert!(!a.path.is_empty(), "it sets off");
-        assert!(g.has_spells(Holder::Army(2), None, &[3]));
+        assert!(g.has_spells(Holder::Army(2), None, 0, &[3]));
         assert!(g.army_at(2, 12, 10) && !g.army_at(2, 14, 10));
         let l = &g.world.locations[0];
         let mut level = 1;
@@ -3823,6 +4227,635 @@ mod tests {
         g.unit_gains(0, 100_000);
         let level = g.squad[0].level;
         assert!(g.chronicle.entries().any(|e| e.kind == K::LevelUp { level }), "{:?}", g.chronicle.entries().collect::<Vec<_>>());
+    }
+
+    // --- Community Update beta 1.2.1, part 2: the world side of the beta opcodes -----------
+
+    /// A game on `build`'s rules whose opening events have not run yet. `from_scenario` fires
+    /// them during construction, so a record set after it comes after their effects; this
+    /// lets [`fire`] set the record first.
+    fn unstarted_on(build: Build, s: &Scenario) -> Game {
+        let mut c = content();
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        Game::unstarted(Arc::new(c), s, HeroClass::Knight)
+    }
+
+    /// The game's record set by `pre`, then the opening events run and their effects drain —
+    /// as [`Game::from_scenario`] does, only with the record set before the scan instead of
+    /// after it.
+    fn fire(build: Build, s: &Scenario, pre: impl FnOnce(&mut Game)) -> Game {
+        let mut g = unstarted_on(build, s);
+        pre(&mut g);
+        g.start_script();
+        g.auto_promote_squad();
+        read(&mut g);
+        g
+    }
+
+    /// A game on `build` running the event `e`, with its record set by `pre` before the scan
+    /// fires it.
+    fn run_op(build: Build, e: DtEvent, pre: impl FnOnce(&mut Game)) -> Game {
+        let s = world(vec![e]);
+        fire(build, &s, pre)
+    }
+
+    /// The beta's opcode 20 moves a scenario army (beta fix97: 0x48b3203): mana 1..=255
+    /// names it, the column the XP, the row the gold, clamped to the map. An active army
+    /// goes to the nearest free tile with its route dropped, its patrol centre moved along
+    /// and its units' HP kept; an army not active yet only changes its start and its
+    /// position; a defeated one stays. On 1.2 the opcode moves the player only.
+    #[test]
+    fn beta_opcode_20_moves_an_army_to_the_cell() {
+        // The game the event runs on: army 3 at (5, 2) with two warriors hurt 20, on a
+        // route with a patrol box; `inactive` keeps it off the map, `beaten` marks it beaten.
+        let setup = |build: Build, inactive: bool, beaten: bool| {
+            let mut s = world(vec![op(20, 9, 7, 3)]);
+            s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+            s.armies[0].inactive = inactive as u8;
+            fire(build, &s, |g| {
+                let a = if inactive { &mut g.world.inactive[0] } else { &mut g.world.armies[0] };
+                a.path = vec![(1, 1), (2, 2)];
+                a.box_centre = Some((12, 10));
+                a.troops[0].hurt = 20;
+                if beaten {
+                    g.beaten_armies.insert(3);
+                }
+            })
+        };
+        // Mana 3 names army 3: it moves to column 9, row 7 — the grass is all passable, so
+        // the place itself is the nearest free tile.
+        let g = setup(Build::CommunityBeta121, false, false);
+        let a = &g.world.armies[0];
+        assert_eq!((a.tile(&g.world.map), a.post, a.patrol_centre()), ((9, 7), (9, 7), (9, 7)));
+        assert!(a.path.is_empty(), "the route is dropped");
+        assert_eq!(a.box_centre, None, "the patrol centre moves along");
+        assert_eq!(a.troops[0].hurt, 20, "the units' HP is kept");
+        // An army not active yet only changes its start and its position.
+        let g = setup(Build::CommunityBeta121, true, false);
+        let a = &g.world.inactive[0];
+        assert_eq!((a.tile(&g.world.map), a.post), ((9, 7), (9, 7)));
+        assert_eq!(a.path, vec![(1, 1), (2, 2)], "nothing else changes");
+        // A defeated army stays.
+        let g = setup(Build::CommunityBeta121, false, true);
+        let a = &g.world.armies[0];
+        assert_eq!(a.tile(&g.world.map), (5, 2));
+        assert_eq!(a.path, vec![(1, 1), (2, 2)]);
+        // The cell is clamped to the 16×12 map: (30, −4) becomes (15, 0).
+        let mut s = world(vec![op(20, 30, -4, 3)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let mut g = start_on(Build::CommunityBeta121, &s);
+        read(&mut g);
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (15, 0));
+        // On 1.2 the opcode moves the player only: the hero to (9, 7), the army stays.
+        let g = setup(Build::Community12, false, false);
+        assert_eq!(g.tile(), (9, 7));
+        let a = &g.world.armies[0];
+        assert_eq!(a.tile(&g.world.map), (5, 2));
+        assert_eq!(a.troops[0].hurt, 20);
+    }
+
+    /// The beta's opcode 23 moves hit points (beta fix97: 0x47a2633): the mana percent of
+    /// the maximum toward zero — ±100 is the whole maximum. A dead unit stays dead, one
+    /// raised above zero lives again, the leader keeps one while another unit of the army
+    /// lives, a garrison's or an off-map army's unit keeps one, and an army on the map with
+    /// nobody left is removed as a beaten one. On 1.2 the opcode pokes bytes: nothing moves.
+    #[test]
+    fn beta_opcode_23_changes_hit_points_and_settles_the_dead() {
+        // The hero at full and a warrior at 30 of 50, unpaid: −100 kills the warrior and
+        // leaves the hero at one — the leader keeps one while another unit lived.
+        let g = run_op(Build::CommunityBeta121, op(23, 0, -1, -100), |g| {
+            g.squad[1].hp = 30;
+            g.squad[1].unpaid = true;
+        });
+        assert_eq!(g.squad[0].hp, 1);
+        assert_eq!(g.squad[1].hp, 0);
+        assert_eq!(g.squad[1].died_at, Some(g.clock.total_minutes() as u64));
+        assert!(!g.squad[1].unpaid, "the death is recorded as after a battle");
+        // A dead unit raised above zero lives again, its death forgotten.
+        let g = run_op(Build::CommunityBeta121, op(23, 0, -1, 100), |g| {
+            g.squad[1].hp = 0;
+            g.squad[1].died_at = Some(7);
+        });
+        assert_eq!((g.squad[1].hp, g.squad[1].died_at), (50, None), "raised above zero: it lives again");
+        // Left at or below zero the corpse stays; the leader falls with the army when no
+        // other unit lives (his own fall is the game's end, not recorded).
+        let g = run_op(Build::CommunityBeta121, op(23, 0, -1, -100), |g| {
+            g.squad[1].hp = 0;
+            g.squad[1].died_at = Some(7);
+        });
+        assert_eq!((g.squad[1].hp, g.squad[1].died_at), (0, Some(7)), "the corpse stays");
+        assert_eq!(g.squad[0].hp, 0);
+        assert_eq!(g.squad[0].died_at, None, "the leader's fall is not recorded");
+        // Two warriors of an army on the map: −100 kills both, and the army with nobody
+        // left is removed as a beaten one.
+        let mut s = world(vec![op(23, 3, -1, -100)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let mut g = start_on(Build::CommunityBeta121, &s);
+        read(&mut g);
+        assert!(g.world.armies.iter().all(|a| a.id != 3), "the army with nobody left is removed");
+        assert!(g.beaten_armies.contains(&3));
+        assert!(g.world.respawns.iter().any(|r| r.army.id == 3));
+        // Only the named slot dies; the army stays with its other unit.
+        let mut s = world(vec![op(23, 3, 1, -100)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let mut g = start_on(Build::CommunityBeta121, &s);
+        read(&mut g);
+        let t = &g.world.armies[0].troops;
+        assert_eq!((t[0].alive(), t[1].alive()), (true, false));
+        assert_eq!(t[1].died_at, Some(g.clock.total_minutes() as u64));
+        assert_eq!(g.world.armies.len(), 1);
+        // +100 fills the hurt: a troop at 30 of 50 is unhurt again.
+        let mut s = world(vec![op(23, 3, 0, 100)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 1)])];
+        let g = fire(Build::CommunityBeta121, &s, |g| {
+            g.world.armies[0].troops[0].hurt = 20;
+        });
+        assert_eq!(g.world.armies[0].troops[0].hurt, 0);
+        // A garrison's unit keeps one hit point: −100 leaves it at 1 of 50.
+        let mut fort = building(BuildingType::Fort, 9, 2, (1, 1));
+        fort.garrison[0] = troop(4, 0, 1);
+        let mut s = world(vec![op(23, -1, 0, -100)]);
+        s.buildings = vec![fort];
+        let mut g = start_on(Build::CommunityBeta121, &s);
+        read(&mut g);
+        let l = g.world.locations.iter().find(|l| l.id == 1).unwrap();
+        assert_eq!(l.garrison[0].hurt, 49, "the garrison's unit keeps one");
+        assert_eq!(l.garrison[0].died_at, None);
+        // An army off the map keeps one too.
+        let mut s = world(vec![op(23, 4, -1, -100)]);
+        s.armies = vec![army(4, 8, 9, -2, &[troop(4, 0, 1)])];
+        s.armies[0].inactive = 1;
+        let mut g = start_on(Build::CommunityBeta121, &s);
+        read(&mut g);
+        let t = &g.world.inactive[0].troops[0];
+        assert_eq!((t.hurt, t.died_at), (49, None));
+        // Mana 0 does nothing: the hurt stays as it is.
+        let mut s = world(vec![op(23, 3, -1, 0)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 1)])];
+        let g = fire(Build::CommunityBeta121, &s, |g| {
+            g.world.armies[0].troops[0].hurt = 20;
+        });
+        assert_eq!(g.world.armies[0].troops[0].hurt, 20, "mana 0 changes no hit point");
+        // On 1.2 opcode 23 pokes bytes like any other: no hit points change, the army stays.
+        let mut s = world(vec![op(23, 3, -1, -100)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let mut g = start_on(Build::Community12, &s);
+        read(&mut g);
+        assert!(g.world.armies.iter().any(|a| a.id == 3));
+        assert!(g.world.armies[0].troops.iter().all(|t| t.alive()));
+    }
+
+    /// The beta's opcode 6 locks item cells (beta fix97: 0x48b5570): mode 2 puts every
+    /// non-zero pick into its cell (an empty pick leaves the old item) and locks all four,
+    /// 3 unlocks them with the items staying, 11–14 put the pick mode − 11 into the cell
+    /// mode − 11 (an empty pick leaves the old item) and lock that cell either way, and 21–24
+    /// unlock the cell mode − 21. Gold −1 is every slot of the first 12, 0..=11 that slot;
+    /// the beta's selectors pick the units by kind or name first. A troop's wounds stay.
+    /// On 1.2 a gold of −1 names no unit, so nothing happens.
+    #[test]
+    fn beta_opcode_6_locks_item_cells() {
+        // Mode 2 over every slot: cell 0 and 2 take their picks, cell 1 keeps the old item.
+        let mut e = op(6, 0, -1, 2);
+        e.results.artifacts_add = [7, 0, 9, 0];
+        let g = run_op(Build::CommunityBeta121, e, |g| {
+            g.squad[1].items[1] = Some(ItemId(9));
+        });
+        assert_eq!(g.squad[0].items, [Some(ItemId(7)), None, Some(ItemId(9)), None, None, None]);
+        assert_eq!(g.squad[1].items, [Some(ItemId(7)), Some(ItemId(9)), Some(ItemId(9)), None, None, None]);
+        assert!(g.squad.iter().all(|u| u.locked == 0b1111));
+        // Gold 1 is the warrior's slot only: the hero is not looked at.
+        let mut e = op(6, 0, 1, 2);
+        e.results.artifacts_add = [7, 0, 9, 0];
+        let g = run_op(Build::CommunityBeta121, e, |_| {});
+        assert_eq!(g.squad[0].locked, 0);
+        assert_eq!(g.squad[1].locked, 0b1111);
+        // Mode 3 unlocks all four with the items staying.
+        let g = run_op(Build::CommunityBeta121, op(6, 0, 1, 3), |g| {
+            g.squad[1].items = [Some(ItemId(7)), None, Some(ItemId(9)), None, None, None];
+            g.squad[1].locked = 0b1111;
+        });
+        assert_eq!(g.squad[1].items, [Some(ItemId(7)), None, Some(ItemId(9)), None, None, None]);
+        assert_eq!(g.squad[1].locked, 0);
+        // Mode 12 (cell 1): the pick goes in, whatever the cell held, and the cell locks; an
+        // empty pick only locks it.
+        let mut e = op(6, 0, 1, 12);
+        e.results.artifacts_add = [0, 7, 0, 0];
+        let g = run_op(Build::CommunityBeta121, e, |_| {});
+        assert_eq!((g.squad[1].items[1], g.squad[1].locked), (Some(ItemId(7)), 0b0010), "an empty cell takes the pick");
+        let g = run_op(Build::CommunityBeta121, op(6, 0, 1, 12), |g| g.squad[1].items[1] = Some(ItemId(9)));
+        assert_eq!((g.squad[1].items[1], g.squad[1].locked), (Some(ItemId(9)), 0b0010), "an empty pick only locks");
+        let mut e = op(6, 0, 1, 12);
+        e.results.artifacts_add = [0, 7, 0, 0];
+        let g = run_op(Build::CommunityBeta121, e, |g| {
+            g.squad[1].items[1] = Some(ItemId(9));
+        });
+        assert_eq!((g.squad[1].items[1], g.squad[1].locked), (Some(ItemId(7)), 0b0010));
+        // Mode 21 unlocks cell 0.
+        let g = run_op(Build::CommunityBeta121, op(6, 0, 1, 21), |g| {
+            g.squad[1].locked = 0b1111;
+        });
+        assert_eq!(g.squad[1].locked, 0b1110);
+        // The selector (gold 1004: every unit of kind 4): the warrior is looked at, the
+        // hero (kind 1) is not.
+        let selector = || {
+            let mut e = op(6, 0, 1004, 2);
+            e.results.artifacts_add = [7, 0, 9, 0];
+            e
+        };
+        let g = run_op(Build::CommunityBeta121, selector(), |_| {});
+        assert_eq!(g.squad[0].locked, 0, "the hero is not of kind 4");
+        assert_eq!(g.squad[1].locked, 0b1111);
+        // On 1.2 there is no selector: 1004 is past a unit slot, so nothing happens.
+        let g = run_op(Build::Community12, selector(), |_| {});
+        assert!(g.squad.iter().all(|u| u.locked == 0 && u.items.iter().all(|c| c.is_none())));
+        // On 1.2 a gold of −1 names no unit either.
+        let mut e = op(6, 0, -1, 2);
+        e.results.artifacts_add = [7, 0, 9, 0];
+        let g = run_op(Build::Community12, e, |_| {});
+        assert!(g.squad.iter().all(|u| u.locked == 0 && u.items.iter().all(|c| c.is_none())));
+        // A troop's cells lock as a unit's; its wounds stay as they are.
+        let mut e = op(6, 3, -1, 2);
+        e.results.artifacts_add = [7, 0, 9, 0];
+        let mut s = world(vec![e]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, |g| {
+            for t in g.world.armies[0].troops.iter_mut() {
+                t.hurt = 20;
+                t.worn[1] = Some(ItemId(9));
+            }
+        });
+        for t in &g.world.armies[0].troops {
+            assert_eq!(t.worn, [Some(ItemId(7)), Some(ItemId(9)), Some(ItemId(9)), None, None, None]);
+            assert_eq!(t.locked, 0b1111);
+            assert_eq!(t.hurt, 20, "the wounds stay");
+        }
+    }
+
+    /// The beta's opcode 11 manages the units' spells (beta fix97: 0x48b5758): mode 1 adds
+    /// every pick for good, 2 removes every pick, −N adds it until N hours of game time
+    /// later (the original's N*6000 clock units are one hour, so −2 is 120 game minutes on).
+    /// Adding drops the expired slots first; a spell already held keeps its later end; a new
+    /// one takes the first free of the four slots, and none free leaves it out. On 1.2 the
+    /// opcode sets the slots as they are — slot k takes entry k, a 0 empties it.
+    #[test]
+    fn beta_opcode_11_manages_unit_spells() {
+        // The game's clock is moved to minute 1000 by the pre-step; the map start stays
+        // 624_354_301, so the "for good" end is 624_510_889.
+        let at_1000 = |g: &mut Game| {
+            g.clock.set_total_minutes(1_000.0);
+        };
+        // Mode 1 adds every pick for good, the first free slot each; gold −1 every slot.
+        let mut e = op(11, 0, -1, 1);
+        e.results.spells_learned = [1, 2, 0, 0];
+        let g = run_op(Build::CommunityBeta121, e, at_1000);
+        let end = g.map_start() + crate::rules::magic::OPCODE_SPELL_END;
+        assert_eq!(end, 624_510_889);
+        for u in &g.squad {
+            assert_eq!(u.spells, [Some(SpellSlot { spell: 1, until: end }), Some(SpellSlot { spell: 2, until: end }), None, None]);
+        }
+        // Adding drops the expired slot first; a spell already held keeps its later end.
+        let mut e = op(11, 0, 1, 1);
+        e.results.spells_learned = [1, 0, 0, 0];
+        let g = run_op(Build::CommunityBeta121, e, |g| {
+            at_1000(g);
+            g.squad[1].spells = [
+                Some(SpellSlot { spell: 5, until: 1_000 }),
+                Some(SpellSlot { spell: 6, until: 1_500 }),
+                Some(SpellSlot { spell: 1, until: 700_000_000 }),
+                Some(SpellSlot { spell: 7, until: 2_000 }),
+            ];
+        });
+        assert_eq!(g.squad[1].spells, [
+            None,
+            Some(SpellSlot { spell: 6, until: 1_500 }),
+            Some(SpellSlot { spell: 1, until: 700_000_000 }),
+            Some(SpellSlot { spell: 7, until: 2_000 }),
+        ]);
+        // No free slot: the new spell is left out.
+        let mut e = op(11, 0, 1, 1);
+        e.results.spells_learned = [1, 0, 0, 0];
+        let g = run_op(Build::CommunityBeta121, e, |g| {
+            at_1000(g);
+            g.squad[1].spells = [
+                Some(SpellSlot { spell: 5, until: 2_000 }),
+                Some(SpellSlot { spell: 6, until: 2_000 }),
+                Some(SpellSlot { spell: 7, until: 2_000 }),
+                Some(SpellSlot { spell: 8, until: 2_000 }),
+            ];
+        });
+        assert_eq!(g.squad[1].spells.iter().map(|s| s.as_ref().map(|s| s.spell)).collect::<Vec<_>>(), vec![Some(5), Some(6), Some(7), Some(8)]);
+        // An instant spell (no work time) is not added as a lasting one.
+        let mut c = content();
+        c.options.build = Build::CommunityBeta121;
+        c.spells = vec![crate::rules::content::testkit::spell(1, 0)];
+        let mut g = Game::unstarted(Arc::new(c), &world(vec![]), HeroClass::Knight);
+        g.unit_spells(Holder::Player, None, 1, &[1, 2]);
+        assert_eq!(g.squad[1].spells.iter().flatten().map(|s| s.spell).collect::<Vec<_>>(), vec![2]);
+        // Mode 2 removes every slot holding a pick.
+        let mut e = op(11, 0, 1, 2);
+        e.results.spells_learned = [5, 7, 0, 0];
+        let g = run_op(Build::CommunityBeta121, e, |g| {
+            at_1000(g);
+            g.squad[1].spells = [
+                Some(SpellSlot { spell: 5, until: 2_000 }),
+                Some(SpellSlot { spell: 6, until: 2_000 }),
+                Some(SpellSlot { spell: 7, until: 2_000 }),
+                None,
+            ];
+        });
+        assert_eq!(g.squad[1].spells, [None, Some(SpellSlot { spell: 6, until: 2_000 }), None, None]);
+        // −2 adds it until two hours of game time later.
+        let mut e = op(11, 0, -1, -2);
+        e.results.spells_learned = [3, 0, 0, 0];
+        let g = run_op(Build::CommunityBeta121, e, at_1000);
+        for u in &g.squad {
+            assert_eq!(u.spells[0], Some(SpellSlot { spell: 3, until: 1_120 }));
+        }
+        // An army's troops take the spells too.
+        let mut e = op(11, 3, -1, 1);
+        e.results.spells_learned = [1, 0, 0, 0];
+        let mut s = world(vec![e]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 2)])];
+        let g = fire(Build::CommunityBeta121, &s, at_1000);
+        let end = g.map_start() + crate::rules::magic::OPCODE_SPELL_END;
+        assert!(g.world.armies[0].troops.iter().all(|t| t.spells[0] == Some(SpellSlot { spell: 1, until: end })));
+        // On 1.2 the opcode sets the slots as they are: slot k takes entry k (a 0 empties
+        // it), whatever the mana — the −2 sets the permanent end, not two hours.
+        let mut e = op(11, 0, -1, -2);
+        e.results.spells_learned = [3, 0, 0, 0];
+        let g = run_op(Build::Community12, e, |g| {
+            at_1000(g);
+            g.squad[1].spells[1] = Some(SpellSlot { spell: 6, until: 2_000 });
+        });
+        assert_eq!(g.squad[1].spells, [Some(SpellSlot { spell: 3, until: end }), None, None, None], "the old slot is emptied");
+    }
+
+    /// Opcode 13's negative mana on the beta (0xc27f2d): the unit's experience just takes
+    /// the mana off, never below zero — the original lets it go negative — and its level
+    /// and stats stay. On 1.2 a negative gain is clamped to nothing, so the XP stays.
+    #[test]
+    fn beta_opcode_13_takes_negative_experience_off_the_units() {
+        // The warrior at 100 XP: −30 leaves 70, its level and its stats stay.
+        let g = run_op(Build::CommunityBeta121, op(13, 0, -1, -30), |g| {
+            g.squad[1].xp = 100;
+        });
+        assert_eq!(g.squad[1].xp, 70);
+        assert_eq!((g.squad[1].level, g.squad[1].hp), (1, 50), "the level and the stats stay");
+        // Never below zero: −200 off 100 floors at 0.
+        let g = run_op(Build::CommunityBeta121, op(13, 0, -1, -200), |g| {
+            g.squad[1].xp = 100;
+        });
+        assert_eq!(g.squad[1].xp, 0);
+        // A single slot only: gold 1 is the warrior, the hero's XP stays.
+        let g = run_op(Build::CommunityBeta121, op(13, 0, 1, -30), |g| {
+            g.squad[0].xp = 100;
+            g.squad[1].xp = 10;
+        });
+        assert_eq!((g.squad[0].xp, g.squad[1].xp), (100, 0), "10 − 30 floors at 0");
+        // An army's troops take it too.
+        let mut s = world(vec![op(13, 3, -1, -30)]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 1)])];
+        let g = fire(Build::CommunityBeta121, &s, |g| {
+            g.world.armies[0].troops[0].xp = 100;
+        });
+        assert_eq!(g.world.armies[0].troops[0].xp, 70);
+        // On 1.2 a negative gain is clamped to nothing: the XP stays.
+        let g = run_op(Build::Community12, op(13, 0, -1, -30), |g| {
+            g.squad[1].xp = 100;
+        });
+        assert_eq!(g.squad[1].xp, 100);
+    }
+
+    // --- Community Update beta 1.2.1, part 3: functions 22, 28, 29 and 31 on the game side ----
+
+    /// The beta's function 22 (0x47a261c): opcode 22 with m == 0 switches the defeat off — a
+    /// lost battle no longer ends the game, it takes the way back to the map, the events run
+    /// at once and the units stay dead; any other m switches it on again. Community 1.2 does
+    /// none of it: a lost battle still ends the game and no event runs after it.
+    #[test]
+    fn beta_function_22_switches_the_defeat_off() {
+        // The revive: opcode 23 heals 100 percent to every unit, open only at 1 HP — on the
+        // beta the hero's 0 HP holds it too, so it fires in the scan after the defeat.
+        let mut revive = op(23, 0, -1, 100);
+        revive.results.hero_one_hp = 1;
+        let with_revive = {
+            let mut s = world(vec![op(22, 0, 0, 0), revive]);
+            s.armies = vec![army(2, 3, 2, -2, &[troop(4, 0, 1)])];
+            s
+        };
+        let without = {
+            let mut s = world(vec![op(22, 0, 0, 0)]);
+            s.armies = vec![army(2, 3, 2, -2, &[troop(4, 0, 1)])];
+            s
+        };
+        // A battle against the army, lost: every fighter of the player's falls.
+        let lose = |g: &mut Game| {
+            g.foe = Some(crate::rules::game::Foe::Army(0));
+            let mut b = g.start_battle();
+            b.begin();
+            for f in b.fighters.iter_mut().filter(|f| f.team == crate::rules::battle::Team::Player) {
+                f.hp = 0;
+            }
+            assert_eq!(g.resolve_battle(&b), crate::rules::game::BattleResult::Defeat);
+        };
+        // The beta: the switch is on, the lost battle does not end the game, and the revive
+        // fires at once — the whole squad lives again.
+        let mut g = start_on(Build::CommunityBeta121, &with_revive);
+        assert_eq!(fired(&read(&mut g)), vec![1], "opcode 22 fires, the revive waits for the hero's HP");
+        assert!(g.defeat_off);
+        lose(&mut g);
+        assert!(!g.army_fallen(), "the defeat is switched off");
+        assert_eq!(g.script_end(), None, "no event declared the defeat");
+        assert_eq!(fired(&read(&mut g)), vec![2], "the events run at once after the lost battle");
+        assert!(g.squad.iter().all(|u| u.alive()), "the revive brings the whole squad back");
+        assert_eq!(g.squad[1].hp, 50);
+        assert!(g.squad.iter().all(|u| u.died_at.is_none()));
+        // The switch on but nothing to revive: the units stay dead, the game does not end.
+        let mut g = start_on(Build::CommunityBeta121, &without);
+        assert_eq!(fired(&read(&mut g)), vec![1]);
+        assert!(g.defeat_off);
+        let now = g.clock.total_minutes() as u64;
+        lose(&mut g);
+        assert!(g.squad.iter().all(|u| !u.alive()), "the units stay dead");
+        assert_eq!(g.squad[1].died_at, Some(now));
+        assert!(!g.army_fallen(), "the defeat is switched off");
+        assert_eq!(g.script_end(), None);
+        assert!(read(&mut g).is_empty(), "no other event fires");
+        // On 1.2 opcode 22 does none of it: the fallen army ends the game, no event runs.
+        let mut g = start_on(Build::Community12, &with_revive);
+        assert_eq!(fired(&read(&mut g)), vec![1], "the opcode fires, its effect is the beta's alone");
+        assert!(!g.defeat_off);
+        lose(&mut g);
+        assert!(g.army_fallen(), "the army is fallen: the game is lost");
+        assert_eq!(g.script_end(), None);
+        assert!(read(&mut g).is_empty(), "no map event runs after a lost battle (events.md §11)");
+    }
+
+    /// A battle against a hero whose army has nobody alive is lost at once — no hang, no
+    /// panic (beta fix97's function 22 keeps the game running with a dead army, so the
+    /// battle itself must still settle). Community 1.2 loses it the same way.
+    #[test]
+    fn a_battle_with_a_dead_army_is_lost_at_once() {
+        let fallen = |g: &mut Game| {
+            let now = g.clock.total_minutes() as u64;
+            for u in g.squad.iter_mut() {
+                u.hp = 0;
+            }
+            g.squad[1].died_at = Some(now);
+        };
+        let scenario = {
+            let mut s = world(vec![op(22, 0, 0, 0)]);
+            s.armies = vec![army(2, 3, 2, -2, &[troop(4, 0, 1)])];
+            s
+        };
+        let fight = |g: &mut Game| {
+            g.foe = Some(crate::rules::game::Foe::Army(0));
+            let mut b = g.start_battle();
+            b.begin();
+            assert!(matches!(b.outcome(), crate::rules::battle::Outcome::Defeat), "lost at once");
+            assert_eq!(g.resolve_battle(&b), crate::rules::game::BattleResult::Defeat);
+        };
+        // The beta: the opening scan switches the defeat off while the army is alive, then
+        // the army falls: the battle is lost at once, the game goes on.
+        let mut g = fire(Build::CommunityBeta121, &scenario, |_| {});
+        assert!(g.defeat_off);
+        fallen(&mut g);
+        assert!(!g.army_fallen(), "the switch holds the game open");
+        fight(&mut g);
+        assert!(!g.army_fallen());
+        assert!(read(&mut g).is_empty());
+        // On 1.2: the same battle, the same loss, the fallen army stays fallen.
+        let mut g = fire(Build::Community12, &scenario, |_| {});
+        assert!(!g.defeat_off);
+        fallen(&mut g);
+        assert!(g.army_fallen());
+        fight(&mut g);
+        assert!(g.army_fallen());
+    }
+
+    /// The beta's function 28 (0x48b5b3d): opcode 28 passes the building |x| to its new owner
+    /// g — −1 to no owner with the faction neutral, 0 to the player, 1..=255 to that army's
+    /// owner with its faction (an AI army without a home takes it as its home); x == 0, no
+    /// such building, a g below −1 or an army that is not there: nothing. Community 1.2 does
+    /// none of it.
+    #[test]
+    fn beta_function_28_passes_a_building_to_its_new_owner() {
+        use crate::rules::world::Owner;
+        // The village at (9, 2): the only building, so id 1 at index 0. Army 2 waits hostile,
+        // without a home. The game starts with the village the player's and cleared.
+        let setup = |x: i16, g: i16, build: Build, first: Option<Owner>| {
+            let mut s = world(vec![op(28, x, g, 0)]);
+            s.buildings = vec![building(BuildingType::Village, 9, 2, (1, 1))];
+            s.armies = vec![army(2, 12, 10, -2, &[troop(4, 0, 1)])];
+            fire(build, &s, |g| {
+                g.world.give_to_player(0);
+                g.world.locations[0].cleared = true;
+                if let Some(o) = first {
+                    g.world.locations[0].owner = o;
+                }
+            })
+        };
+        let sides = |g: &Game| {
+            let l = &g.world.locations[0];
+            (l.owner, l.faction, l.attitude, l.relations, l.cleared)
+        };
+        let player = (Owner::Player, 1, 3, [3, 2, 1, -2], true);
+        // g == −1: no owner, the faction neutral as code has for unowned; cleared stays.
+        let g = setup(1, -1, Build::CommunityBeta121, None);
+        assert_eq!(sides(&g), (Owner::Neutral, 3, 0, [0; 4], true));
+        // g == 0: the player's, with his faction and attitudes (the first gave it to army 2).
+        let g = setup(1, 0, Build::CommunityBeta121, Some(Owner::Army(2)));
+        assert_eq!(sides(&g), player);
+        // g == 2: army 2's owner with its faction; the army without a home takes it.
+        let g = setup(1, 2, Build::CommunityBeta121, None);
+        assert_eq!(sides(&g), (Owner::Army(2), 4, -2, [-2, 0, 0, 0], false));
+        assert_eq!(g.world.armies[0].home, Some(0));
+        // x a negative: the building |x|, as the function reads it.
+        let g = setup(-1, -1, Build::CommunityBeta121, None);
+        assert_eq!(sides(&g), (Owner::Neutral, 3, 0, [0; 4], true));
+        // x == 0, no such building, a g below −1, an army that is not there: nothing.
+        for (x, owner) in [(0, 0), (5, 0), (1, -2), (1, 200)] {
+            let g = setup(x, owner, Build::CommunityBeta121, None);
+            assert_eq!(sides(&g), player, "x {x}, g {owner} changes nothing");
+        }
+        // On 1.2 the opcode does none of it.
+        let g = setup(1, 2, Build::Community12, None);
+        assert_eq!(sides(&g), player);
+    }
+
+    /// The beta's function 29 (0x48b62d1): opcode 29 marks the player (x == 0) or an army
+    /// (x == 1..=255) "serving without pay" at g > 0, clears the mark at g == 0. Community
+    /// 1.2 does none of it.
+    #[test]
+    fn beta_function_29_marks_serving_without_pay() {
+        use crate::rules::events::EventWorld as _;
+        let mut s = world(vec![op(29, 0, 1, 0), op(29, 2, 1, 0)]);
+        s.armies = vec![army(2, 12, 10, -2, &[troop(4, 0, 1)])];
+        let mut g = start_on(Build::CommunityBeta121, &s);
+        read(&mut g);
+        assert!(g.free_pay, "the player's mark is set");
+        assert!(g.world.armies[0].free_pay, "the army's mark is set");
+        // g == 0 clears: the marks go off one by one.
+        g.set_free_pay(0, false);
+        assert!(!g.free_pay);
+        g.set_free_pay(2, false);
+        assert!(!g.world.armies[0].free_pay);
+        // An army that is not there (99) and x below 1 (−1): nothing changes.
+        g.set_free_pay(0, true);
+        g.set_free_pay(2, true);
+        g.set_free_pay(99, true);
+        g.set_free_pay(-1, true);
+        assert!(g.free_pay && g.world.armies[0].free_pay);
+        // On 1.2 the opcode does none of it.
+        let mut g = start_on(Build::Community12, &s);
+        read(&mut g);
+        assert!(!g.free_pay);
+        assert!(g.world.armies.iter().all(|a| !a.free_pay));
+    }
+
+    /// The beta's function 31 (0x48b5bf1, 0x48b2b4b): opcode 31 saves the reward rules —
+    /// g 1..=4 replaces the rule of the same target and kind (a new one joins the list),
+    /// g == 0 with m == −1 removes the rules of x (all of them when x == 0); any other g
+    /// does nothing. [`Game::reward_rule`] reads them: the target's own rule when it has one
+    /// (a value below 0 reads as none, the general is not asked), else the general's.
+    /// Community 1.2 does none of it.
+    #[test]
+    fn beta_function_31_saves_the_reward_rules() {
+        let rules = |events: Vec<DtEvent>| {
+            let s = world(events);
+            fire(Build::CommunityBeta121, &s, |_| {})
+        };
+        // The same target and kind: the rule is replaced, not joined.
+        assert_eq!(rules(vec![op(31, 2, 1, 30), op(31, 2, 1, 70)]).reward_rules, vec![(2, 1, 70)]);
+        // Other targets and kinds join the list: an army, a building (a negative target),
+        // the general.
+        assert_eq!(rules(vec![op(31, 2, 1, 30), op(31, -1, 3, 50), op(31, 0, 2, 20)]).reward_rules, vec![(2, 1, 30), (-1, 3, 50), (0, 2, 20)]);
+        // g == 0 with another m, and any other g: nothing.
+        assert_eq!(rules(vec![op(31, 2, 1, 30), op(31, 2, 5, 30), op(31, 2, 0, 5)]).reward_rules, vec![(2, 1, 30)]);
+        // g == 0 with m == −1 removes the rules of x...
+        assert_eq!(rules(vec![op(31, 2, 1, 30), op(31, -1, 3, 50), op(31, 2, 0, -1)]).reward_rules, vec![(-1, 3, 50)]);
+        // ...and all of them when x == 0.
+        assert!(rules(vec![op(31, 2, 1, 30), op(31, 0, 0, -1)]).reward_rules.is_empty());
+        // On 1.2 the opcode does none of it.
+        let s = world(vec![op(31, 2, 1, 30), op(31, 0, 0, -1)]);
+        assert!(fire(Build::Community12, &s, |_| {}).reward_rules.is_empty());
+        // The lookup: the target's own rule when it has one, else the general's; a value
+        // below 0 reads as none and the general is not asked then.
+        let g = fire(Build::CommunityBeta121, &world(vec![]), |g| {
+            g.reward_rules = vec![(2, 1, 30), (0, 1, 10), (3, 2, -5), (0, 2, 40), (5, 4, 60)];
+        });
+        assert_eq!(g.reward_rule(2, 1), Some(30), "the target's own");
+        assert_eq!(g.reward_rule(5, 1), Some(10), "the general when the target has none");
+        assert_eq!(g.reward_rule(0, 1), Some(10), "the general itself");
+        assert_eq!(g.reward_rule(3, 2), None, "the own value below 0 reads as none");
+        assert_eq!(g.reward_rule(0, 2), Some(40));
+        assert_eq!(g.reward_rule(2, 3), None);
+        assert_eq!(g.reward_rule(0, 3), None);
+        // Kind 4 (0x48b46e6) reads like the others: the target's own rule, and none when it
+        // has none and no general stands behind it.
+        assert_eq!(g.reward_rule(5, 4), Some(60));
+        assert_eq!(g.reward_rule(6, 4), None);
     }
 }
 

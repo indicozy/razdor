@@ -2173,6 +2173,13 @@ impl BattleView {
     fn close_lost(&self, game: &mut Game, message: &mut Option<String>, dialogs: &mut VecDeque<Dialog>) -> Screen {
         let result = game.resolve_battle(&self.battle);
         super::analytics::battle_ended(game, &self.battle, &result);
+        if game.defeat_off {
+            // The beta's function 22 (0x47a261c): with the defeat off the lost battle only
+            // takes the way back to the map; the events ran with the settling, no defeat
+            // report follows.
+            *message = None;
+            return Screen::WorldMap;
+        }
         let due = crate::ui::clock::now() + razdor::av::BATTLE_REPORT_GAP_MS as f64 / 1000.0;
         dialogs.push_back(Dialog { not_before: Some(due), ..Dialog::defeat(super::last_save_path().is_some()) });
         *message = None;
@@ -2212,6 +2219,12 @@ impl BattleView {
         super::analytics::battle_ended(game, &self.battle, &result);
         match result {
             BattleResult::Defeat => {
+                if game.defeat_off {
+                    // The beta's function 22 (0x47a261c): no defeat report, the way back
+                    // to the map as a withdrawal takes it.
+                    *message = None;
+                    return Some(Screen::WorldMap);
+                }
                 dialogs.push_back(Dialog::defeat(super::last_save_path().is_some()));
                 Some(Screen::WorldMap)
             }
