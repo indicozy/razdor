@@ -487,6 +487,31 @@ pub trait EventWorld {
     fn army_at(&self, army: ArmyId, x: i32, y: i32) -> bool;
     /// Opcode 20: the player's army moves to cell (x, y) and looks around.
     fn teleport_player(&mut self, x: i32, y: i32);
+    /// The units of a holder as the beta's selectors see them (beta fix97: 0x48b6b31): the
+    /// player's army, an army's troops or a garrison, in joining order, the leader first.
+    /// The engine looks at the first 12.
+    fn holder_units(&self, _holder: Holder) -> Vec<UnitRecord> {
+        Vec::new()
+    }
+    /// The beta's opcode 6 modes (beta fix97: 0x48b5570): `unit` the slot (None: every slot
+    /// of the first 12); mode 2 puts the picks into the four item cells (an empty pick
+    /// leaves the old item) and locks them all, 3 unlocks them, 11–14 lock the cell
+    /// mode − 11, 21–24 unlock the cell mode − 21.
+    fn lock_items(&mut self, _holder: Holder, _unit: Option<u8>, _mode: u8, _items: [u8; 4]) {}
+    /// The beta's opcode 11 modes (beta fix97: 0x48b5758): `unit` the slot (None: every
+    /// slot of the first 12); mode 1 adds every pick for good, 2 removes every pick, a
+    /// negative −N adds it until N hours of game time later.
+    fn unit_spells(&mut self, _holder: Holder, _unit: Option<u8>, _mode: i64, _spells: &[u8]) {}
+    /// The beta's opcode 20 (beta fix97: 0x48b3203): the army moves to cell (x, y),
+    /// clamped to the map.
+    fn move_army_to(&mut self, _army: ArmyId, _x: i32, _y: i32) {}
+    /// The beta's opcode 23 (beta fix97: 0x47a2633): the unit(s)' hit points move by the
+    /// mana percent of their maximum, `unit` the slot (None: every unit).
+    fn change_unit_hp(&mut self, _holder: Holder, _unit: Option<u8>, _mana: i64) {}
+    /// The map's size in cells, for the clamping of opcode 20 (0xc28807); None: unknown.
+    fn map_size(&self) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1814,12 +1839,8 @@ impl EventEngine {
         }
         let r = &e.results;
         let (x, g, m) = (r.experience, r.gold, r.mana);
-        let holder = Holder::from_code(x);
-        // −1 (any negative) means the whole army; slots past 255 do not exist.
-        let units = |v: i16| if v < 0 { None } else { Some(v.min(255) as u8) };
-        let unit = u8::try_from(g).ok();
-        let spells: Vec<u8> = nonzero(&r.spells_learned).collect();
-        // The beta's functions run to 33; 23–33 do nothing for now and fall to the match.
+        // The beta's functions run to 33; 23 is the beta's HP function, 24–33 do nothing
+        // for now and fall to the match.
         if !((6..=22).contains(&op) || w.build().has_beta_features() && (23..=33).contains(&op)) {
             // The pokes (c2669e, c26826): opcodes 1, 2 and the negative ones poke with the
             // first setting, every other opcode with the second when its action is 1, 2 or
@@ -1843,9 +1864,64 @@ impl EventEngine {
             }
             return;
         }
+        // The beta's selectors (beta fix97: 0x48b6b31, 0x48b2ea6): before the functions 6,
+        // 7, 11, 12, 13 and 23 run, gold 1001..=1999 picks every unit of the unit-kind
+        // gold − 1000, and 2001..=2999 the ones carrying the named character gold − 2000,
+        // among the holder's first 12 units. The function then runs once per matching
+        // slot, gold the slot's number; only 12 takes the first match. Opcode 13's 3000
+        // and 4000..=4999 pick nothing, and so does any other gold above 1000.
+        if w.build().has_beta_features() && g > 1000 && matches!(op, 6 | 7 | 11 | 12 | 13 | 23) {
+            if let Some(h) = Holder::from_code(x) {
+                let pick = |u: &UnitRecord| match g {
+                    1001..=1999 => u.unit == (g - 1000) as u32,
+                    2001..=2999 => i16::from(u.named) == g - 2000,
+                    _ => false,
+                };
+                let slots: Vec<i16> = w
+                    .holder_units(h)
+                    .iter()
+                    .enumerate()
+                    .take(12)
+                    .filter(|(_, u)| pick(u))
+                    .map(|(k, _)| k as i16)
+                    .collect();
+                if op == 12 {
+                    if let Some(&k) = slots.first() {
+                        self.opcode_action(op, x, k, m, e, w);
+                    }
+                } else {
+                    for k in slots {
+                        self.opcode_action(op, x, k, m, e, w);
+                    }
+                }
+                return;
+            }
+        }
+        self.opcode_action(op, x, g, m, e, w);
+    }
+
+    /// One opcode's action on the world (events.md §15).
+    fn opcode_action(&mut self, op: i8, x: i16, g: i16, m: i16, e: &Event, w: &mut dyn EventWorld) {
+        let r = &e.results;
+        let holder = Holder::from_code(x);
+        // −1 (any negative) means the whole army; slots past 255 do not exist.
+        let units = |v: i16| if v < 0 { None } else { Some(v.min(255) as u8) };
+        let unit = u8::try_from(g).ok();
+        let spells: Vec<u8> = nonzero(&r.spells_learned).collect();
+        let beta = w.build().has_beta_features();
         match op {
             6 => {
-                if let (Some(h), Some(u)) = (holder, unit) {
+                // The beta's modes (beta fix97: 0x48b5570): gold −1 is every slot of the
+                // first 12, 0..=11 that slot, any other gold nothing.
+                if beta && matches!(m, 2 | 3 | 11..=14 | 21..=24) {
+                    if let Some(h) = holder {
+                        if g == -1 {
+                            w.lock_items(h, None, m as u8, r.artifacts_add);
+                        } else if (0..=11).contains(&g) {
+                            w.lock_items(h, Some(g as u8), m as u8, r.artifacts_add);
+                        }
+                    }
+                } else if let (Some(h), Some(u)) = (holder, unit) {
                     w.equip_unit(h, u, r.artifacts_add);
                 }
             }
@@ -1871,9 +1947,24 @@ impl EventEngine {
                 }
             }
             11 => {
-                // Slot k takes entry k; a 0 empties its slot.
-                if let Some(h) = holder {
-                    w.set_spells(h, units(g), &r.spells_learned);
+                // The beta's modes (beta fix97: 0x48b5758): 1 adds, 2 removes, a negative
+                // −N adds until N hours later; the target is gold −1 (every slot of the
+                // first 12), 0..=11 (that slot), any other gold nothing. A mana past 2
+                // does nothing on the beta.
+                if beta && (m == 1 || m == 2 || m < 0) {
+                    if let Some(h) = holder {
+                        if g == -1 {
+                            w.unit_spells(h, None, m as i64, &spells);
+                        } else if (0..=11).contains(&g) {
+                            w.unit_spells(h, Some(g as u8), m as i64, &spells);
+                        }
+                    }
+                } else if !beta || m == 0 {
+                    if let Some(h) = holder {
+                        // Mana 0 is as today (the beta leaves the instant spells out:
+                        // later): slot k takes entry k; a 0 empties its slot.
+                        w.set_spells(h, units(g), &r.spells_learned);
+                    }
                 }
             }
             12 => {
@@ -1903,9 +1994,35 @@ impl EventEngine {
                     w.set_army_target(army, g as i32, m as i32);
                 }
             }
-            20 => w.teleport_player(x as i32, g as i32),
+            20 => {
+                // The beta moves a scenario army too (beta fix97: 0x48b3203): mana 1..=255
+                // names it, the column the XP, the row the gold. A mana past 255 names no
+                // army, so it falls to the player's move.
+                let army = if beta && m >= 1 { u8::try_from(m).ok() } else { None };
+                match army {
+                    Some(army) => w.move_army_to(army, x as i32, g as i32),
+                    // The player (mana 0 and below, 0xc28807); on the beta the cell is
+                    // clamped to the map first.
+                    None => {
+                        let to = match (beta, w.map_size()) {
+                            (true, Some((mw, mh))) if mw > 0 && mh > 0 => ((x as i32).clamp(0, mw - 1), (g as i32).clamp(0, mh - 1)),
+                            _ => (x as i32, g as i32),
+                        };
+                        w.teleport_player(to.0, to.1);
+                    }
+                }
+            }
+            // The beta's HP function (beta fix97: 0x47a2633): mana 0 or a bad target does
+            // nothing; gold −1 is every unit, 0..=255 its slot, a gold past 255 names none.
+            23 => {
+                if let Some(h) = holder {
+                    if m != 0 && (-1..=255).contains(&g) {
+                        w.change_unit_hp(h, if g == -1 { None } else { Some(g as u8) }, m as i64);
+                    }
+                }
+            }
             // The beta's own functions: later.
-            23..=33 => {}
+            24..=33 => {}
             // 14 is a condition, 18 draws its digit at the finish, 21 is a condition, 22
             // does nothing.
             _ => {}
@@ -2282,6 +2399,10 @@ pub(crate) mod mock {
         Model(Holder, u8),
         Target(ArmyId, i32, i32),
         Teleport(i32, i32),
+        LockItems(Holder, Option<u8>, u8, [u8; 4]),
+        UnitSpells(Holder, Option<u8>, i64, Vec<u8>),
+        MoveArmy(ArmyId, i32, i32),
+        ChangeHp(Holder, Option<u8>, i64),
     }
 
     #[derive(Clone, Debug, Default)]
@@ -2317,6 +2438,8 @@ pub(crate) mod mock {
         pub spells_on: HashMap<Holder, Vec<u8>>,
         /// Army cells (opcode 19).
         pub army_cells: HashMap<ArmyId, (i32, i32)>,
+        /// The map's size in cells (opcode 20's clamping); None: unknown.
+        pub map_size: Option<(i32, i32)>,
         /// What `random` returns, in turn (else the low end).
         pub rolls: Vec<i64>,
         pub log: Vec<Fx>,
@@ -2546,6 +2669,29 @@ pub(crate) mod mock {
         }
         fn teleport_player(&mut self, x: i32, y: i32) {
             self.log.push(Fx::Teleport(x, y));
+        }
+        /// The mock keeps no units of an army or a garrison (as [`EventWorld::has_spells`]);
+        /// the selectors look at the player's units only.
+        fn holder_units(&self, holder: Holder) -> Vec<UnitRecord> {
+            match holder {
+                Holder::Player => self.units.clone(),
+                _ => Vec::new(),
+            }
+        }
+        fn lock_items(&mut self, holder: Holder, unit: Option<u8>, mode: u8, items: [u8; 4]) {
+            self.log.push(Fx::LockItems(holder, unit, mode, items));
+        }
+        fn unit_spells(&mut self, holder: Holder, unit: Option<u8>, mode: i64, spells: &[u8]) {
+            self.log.push(Fx::UnitSpells(holder, unit, mode, spells.to_vec()));
+        }
+        fn move_army_to(&mut self, army: ArmyId, x: i32, y: i32) {
+            self.log.push(Fx::MoveArmy(army, x, y));
+        }
+        fn change_unit_hp(&mut self, holder: Holder, unit: Option<u8>, mana: i64) {
+            self.log.push(Fx::ChangeHp(holder, unit, mana));
+        }
+        fn map_size(&self) -> Option<(i32, i32)> {
+            self.map_size
         }
     }
 }
@@ -4277,6 +4423,193 @@ mod tests {
             ],
             "no items given, spells learned, XP or gold"
         );
+    }
+
+    /// The beta's selectors before the functions 6, 7, 11, 12, 13 and 23 (beta fix97:
+    /// 0x48b6b31, 0x48b2ea6): gold 1001..=1999 picks every unit of the unit-kind gold − 1000,
+    /// 2001..=2999 the ones carrying the named character gold − 2000, among the holder's
+    /// first 12 units. The function then runs once per matching slot, gold the slot's number.
+    /// Opcode 13's 3000 and 4000..=4999 pick nothing, and so does any other gold above 1000.
+    #[test]
+    fn beta_selectors_run_the_function_per_matching_slot() {
+        use Holder::*;
+        // Four units: kind 4 at slots 0 and 2, the one at slot 2 also carries named 1.
+        let world = |build: Build| {
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            w.units = vec![unit(4, 0), unit(1, 0), unit(4, 1), unit(7, 0)];
+            w
+        };
+        let run = |build: Build, gold: i16| {
+            let mut g = engine(vec![op(13, 0, gold, 50)]);
+            let mut w = world(build);
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        // Kind 4 (gold 1004) is at slots 0 and 2: opcode 13 runs once for each, the slot its gold.
+        assert_eq!(
+            run(Build::CommunityBeta121, 1004),
+            vec![Fx::UnitXp(Player, Some(0), 50), Fx::UnitXp(Player, Some(2), 50)]
+        );
+        // Named character 1 (gold 2001) is at slot 2.
+        assert_eq!(run(Build::CommunityBeta121, 2001), vec![Fx::UnitXp(Player, Some(2), 50)]);
+        // No unit of kind 9 (1009), no unit carrying named 3 (2003).
+        assert!(run(Build::CommunityBeta121, 1009).is_empty());
+        assert!(run(Build::CommunityBeta121, 2003).is_empty());
+        // The number is compared whole: 2256 is character 256, not the unnamed (0).
+        assert!(run(Build::CommunityBeta121, 2256).is_empty());
+        // Opcode 13's 3000 and 4000..=4999 pick nothing, and any other gold above 1000 too.
+        assert!(run(Build::CommunityBeta121, 3000).is_empty());
+        assert!(run(Build::CommunityBeta121, 4500).is_empty());
+        assert!(run(Build::CommunityBeta121, 12000).is_empty());
+        // Only the holder's first 12 units are looked at: a 13th kind-4 unit is past them.
+        let mut w = MockWorld { build: Build::CommunityBeta121, ..MockWorld::new() };
+        w.units = (0..13).map(|_| unit(4, 0)).collect();
+        let mut g = engine(vec![op(13, 0, 1004, 50)]);
+        tick_at(&mut g, &mut w, 0);
+        assert_eq!(w.log.len(), 12, "the 13th unit is past the first 12");
+        assert_eq!(w.log.last(), Some(&Fx::UnitXp(Player, Some(11), 50)));
+        // On 1.2 there is no selector: the gold is the unit slot, past 255 it wraps to 255.
+        assert_eq!(run(Build::Community12, 1004), vec![Fx::UnitXp(Player, Some(255), 50)]);
+    }
+
+    /// Opcode 12 under the beta's selector takes only the first matching slot (the other
+    /// selectors' functions run per slot, 12 takes the first). On 1.2 a gold past 255 names no
+    /// unit, so nothing happens.
+    #[test]
+    fn opcode_12_selector_takes_the_first_match() {
+        use Holder::*;
+        let run = |build: Build, gold: i16| {
+            let mut g = engine(vec![op(12, 0, gold, 2)]);
+            g.set_named_units(vec![0, 42]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            w.units = vec![unit(4, 0), unit(1, 0), unit(4, 0)];
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        // Kind 4 is at slots 0 and 2; opcode 12 takes the first (slot 0), named 2, class 42.
+        assert_eq!(run(Build::CommunityBeta121, 1004), vec![Fx::Named(Player, 0, 2, 42)]);
+        // On 1.2 the gold is the unit slot: 1004 is past a byte, so no unit is named.
+        assert!(run(Build::Community12, 1004).is_empty());
+    }
+
+    /// The beta's opcode 6 modes (beta fix97: 0x48b5570): gold −1 is every slot of the first
+    /// 12, 0..=11 that slot, any other gold nothing. A mana of 2, 3, 11..=14 or 21..=24 locks
+    /// the item cells; any other mana keeps the equip of 1.2 (gold the unit slot).
+    #[test]
+    fn beta_opcode_6_locks_items_in_its_modes() {
+        use Holder::*;
+        let run = |build: Build, gold: i16, m: i16| {
+            let mut e = op(6, 0, gold, m);
+            e.results.artifacts_add = [7, 0, 9, 0];
+            let mut g = engine(vec![e]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        let items = [7u8, 0, 9, 0];
+        // Mode 2 (every cell takes its pick, all locked) over every slot (gold −1) and slot 3.
+        assert_eq!(run(Build::CommunityBeta121, -1, 2), vec![Fx::LockItems(Player, None, 2, items)]);
+        assert_eq!(run(Build::CommunityBeta121, 3, 2), vec![Fx::LockItems(Player, Some(3), 2, items)]);
+        // Mode 12 (cell 1) and mode 21 (cell 0 unlocked).
+        assert_eq!(run(Build::CommunityBeta121, -1, 12), vec![Fx::LockItems(Player, None, 12, items)]);
+        assert_eq!(run(Build::CommunityBeta121, 5, 21), vec![Fx::LockItems(Player, Some(5), 21, items)]);
+        // A gold past 11 (and not −1) names no slot: nothing.
+        assert!(run(Build::CommunityBeta121, 12, 2).is_empty());
+        assert!(run(Build::CommunityBeta121, -2, 2).is_empty());
+        // Any other mana keeps the equip of 1.2 (gold the unit slot).
+        assert_eq!(run(Build::CommunityBeta121, 3, 1), vec![Fx::Equip(Player, 3, items)]);
+        // On 1.2 a gold of −1 names no unit (past a byte signed), so nothing; gold 3 equips.
+        assert!(run(Build::Community12, -1, 2).is_empty());
+        assert_eq!(run(Build::Community12, 3, 2), vec![Fx::Equip(Player, 3, items)]);
+    }
+
+    /// The beta's opcode 11 modes (beta fix97: 0x48b5758): 1 adds, 2 removes, a negative −N
+    /// adds until N hours later; the target is gold −1 (every slot) or 0..=11 (that slot), any
+    /// other gold nothing. A mana past 2 does nothing on the beta; mana 0 is as 1.2 on both.
+    #[test]
+    fn beta_opcode_11_manages_spells_in_its_modes() {
+        use Holder::*;
+        let run = |build: Build, gold: i16, m: i16| {
+            let mut e = op(11, 0, gold, m);
+            e.results.spells_learned = [4, 5, 0, 0];
+            let mut g = engine(vec![e]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        let spells = || vec![4u8, 5];
+        // Mode 1 (add) over every slot, mode 2 (remove) at slot 5, mode −2 (add for 2 hours).
+        assert_eq!(run(Build::CommunityBeta121, -1, 1), vec![Fx::UnitSpells(Player, None, 1, spells())]);
+        assert_eq!(run(Build::CommunityBeta121, 5, 2), vec![Fx::UnitSpells(Player, Some(5), 2, spells())]);
+        assert_eq!(run(Build::CommunityBeta121, -1, -2), vec![Fx::UnitSpells(Player, None, -2, spells())]);
+        // A gold past 11 names no slot; a mana past 2 does nothing on the beta.
+        assert!(run(Build::CommunityBeta121, 12, 1).is_empty());
+        assert!(run(Build::CommunityBeta121, -1, 3).is_empty());
+        // Mana 0 is as 1.2 on both builds: the slots take the spells as they are.
+        assert_eq!(run(Build::CommunityBeta121, -1, 0), vec![Fx::SetSpells(Player, None, vec![4, 5, 0, 0])]);
+        assert_eq!(run(Build::Community12, -1, 0), vec![Fx::SetSpells(Player, None, vec![4, 5, 0, 0])]);
+        // On 1.2 any mana sets the spells (the beta's modes are its own).
+        assert_eq!(run(Build::Community12, -1, 5), vec![Fx::SetSpells(Player, None, vec![4, 5, 0, 0])]);
+    }
+
+    /// The beta's opcode 20 (beta fix97: 0x48b3203): mana 1..=255 moves that army to the cell
+    /// (the column the XP, the row the gold); the player's move (mana 0 and below) clamps the
+    /// cell to the map on the beta. A mana past 255 names no army, so the player moves.
+    #[test]
+    fn beta_opcode_20_moves_an_army_or_clamps_the_player() {
+        let run = |build: Build, m: i16, x: i16, g: i16, map: Option<(i32, i32)>| {
+            let mut g = engine(vec![op(20, x, g, m)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            w.map_size = map;
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        // Mana 5 names army 5: it moves to column 30, row 10.
+        assert_eq!(run(Build::CommunityBeta121, 5, 30, 10, None), vec![Fx::MoveArmy(5, 30, 10)]);
+        // The player (mana 0) on a 10×8 map: the cell is clamped to it.
+        assert_eq!(run(Build::CommunityBeta121, 0, 30, -4, Some((10, 8))), vec![Fx::Teleport(9, 0)]);
+        assert_eq!(run(Build::CommunityBeta121, 0, 9, 7, Some((10, 8))), vec![Fx::Teleport(9, 7)]);
+        // A mana past 255 names no army: the player moves (clamped on the beta).
+        assert_eq!(run(Build::CommunityBeta121, 300, 9, 7, Some((10, 8))), vec![Fx::Teleport(9, 7)]);
+        // On 1.2 the player's cell is not clamped.
+        assert_eq!(run(Build::Community12, 0, 30, -4, Some((10, 8))), vec![Fx::Teleport(30, -4)]);
+    }
+
+    /// The beta's opcode 23 (beta fix97: 0x47a2633): mana 0 or a bad target does nothing;
+    /// gold −1 is every unit, 0..=255 its slot, a gold past 255 names none. On 1.2 the opcode
+    /// is outside 6–22, so it pokes bytes like any other and changes no hit points.
+    #[test]
+    fn beta_opcode_23_changes_hit_points() {
+        use Holder::*;
+        let run = |build: Build, gold: i16, m: i16| {
+            let mut g = engine(vec![op(23, 0, gold, m)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        // Mana −20 over every unit (gold −1) and at slot 3.
+        assert_eq!(run(Build::CommunityBeta121, -1, -20), vec![Fx::ChangeHp(Player, None, -20)]);
+        assert_eq!(run(Build::CommunityBeta121, 3, 20), vec![Fx::ChangeHp(Player, Some(3), 20)]);
+        // Mana 0 does nothing; a gold past 255 names no unit.
+        assert!(run(Build::CommunityBeta121, -1, 0).is_empty());
+        assert!(run(Build::CommunityBeta121, 300, 20).is_empty());
+        // On 1.2 opcode 23 pokes, it changes no hit points.
+        assert!(run(Build::Community12, -1, 20).is_empty());
+    }
+
+    /// Opcode 13's negative XP passes through the engine on both builds (the beta clamps it to
+    /// zero on the unit Game-side, 0xc27f2d); the engine only forwards the mana as it is.
+    #[test]
+    fn opcode_13_negative_xp_passes_through_both_builds() {
+        use Holder::*;
+        let run = |build: Build| {
+            let mut g = engine(vec![op(13, 0, -1, -50)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        assert_eq!(run(Build::CommunityBeta121), vec![Fx::UnitXp(Player, None, -50)]);
+        assert_eq!(run(Build::Community12), vec![Fx::UnitXp(Player, None, -50)]);
     }
 
     #[test]

@@ -3654,6 +3654,7 @@ pub(crate) fn troop_unit_stats(content: &Content, t: &Troop) -> (Unit, super::un
     u.carry = t.carry;
     u.named = t.named;
     u.personal = t.personal;
+    u.locked = t.locked;
     // Healed full (`Unit::heal_full`), then its wounds.
     let stats = u.stats(content);
     u.hp = stats.max_hp();
@@ -3677,6 +3678,7 @@ pub(crate) fn troop_of_unit(content: &Content, u: &Unit, now: u64) -> Troop {
     t.kind = u.wage_kind;
     t.named = u.named;
     t.personal = u.personal;
+    t.locked = u.locked;
     t.died_at = u.died_at;
     unit_into_troop(content, &mut t, u, now);
     t

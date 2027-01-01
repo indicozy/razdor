@@ -79,6 +79,10 @@ pub struct Troop {
     /// (unit +0x18, see [`crate::rules::units::Unit::personal`]).
     #[serde(default)]
     pub personal: u8,
+    /// Item cells the beta's opcode 6 locked (beta fix97: 0x48b5570), as a unit's
+    /// ([`crate::rules::units::Unit::locked`]).
+    #[serde(default)]
+    pub locked: u8,
 }
 
 fn recruit() -> WageKind {
@@ -105,6 +109,7 @@ impl Troop {
             carry: crate::rules::units::HpCarry(0.0),
             named: 0,
             personal: 0,
+            locked: 0,
         }
     }
 
