@@ -84,6 +84,24 @@ const STUN_PERCENT: i32 = 30;
 /// shot path returns at 0x48b2cf).
 const OLD_STUN_BLOW_PERCENT: i32 = 25;
 const OLD_STUN_MAGIC_PERCENT: i32 = 21;
+/// Beta 1.2.1's `Vanguard` (beta: 0x47901f0): the attack and defence percent of a living
+/// own-side neighbour beside the unit: +25 with the neighbour's `Vanguard`, +33 with its
+/// `Bastion`.
+const BETA_VANGUARD_PERCENT: i32 = 25;
+const BETA_VANGUARD_BASTION_PERCENT: i32 = 33;
+/// Beta 1.2.1's `HoldLine` (beta: 0x47902a6): the attack and defence percent per living
+/// `HoldLine` unit of the unit's own front or back row, itself included: +25 each.
+const BETA_HOLD_LINE_PERCENT: i32 = 25;
+/// Beta 1.2.1's `ArmorBreaker` per blow (beta: 0x479009f): this much of the defence goes.
+const BETA_ARMOR_BREAKER_BLOW_PERCENT: i32 = 40;
+/// Beta 1.2.1's blades (beta: 0x4790e64): a blow adds this many per ten thousand of the
+/// attack past the target's protection; `HolyBlades` uses 66 against an Undead target (the
+/// nature byte == 1 test, 0x47a3f90).
+const BETA_BLADES_PER_TEN_THOUSAND: i32 = 33;
+const BETA_BLADES_UNDEAD_PER_TEN_THOUSAND: i32 = 66;
+/// Beta 1.2.1's `CtrPoison` (beta: 0x47905e1): the striker's poison stops at −15 instead of
+/// stacking −20 a hit.
+const BETA_CTR_POISON_REGEN: i32 = -15;
 
 /// Which hit a Stun follows: a blow (melee or long strike), a shot or a spell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1268,6 +1286,15 @@ impl Battle {
                     f.base[st] *= 2;
                 }
             }
+            // The beta 1.2.1's Bastion (beta: 0x479038a): in its own building of defence
+            // ≥ 10, AB, DB, DS and the magic power double once here, at the start — not AS,
+            // and not every turn (the per-turn doubling of the other builds stays below).
+            if self.content.options.build.has_beta_features() && f.has(Bonus::Bastion) && building >= 10 {
+                for st in [Stat::AttackBlow, Stat::DefenceBlow, Stat::DefenceShot] {
+                    f.base[st] = f.base[st].saturating_mul(2);
+                }
+                f.power = f.power.saturating_mul(2);
+            }
             // Side 1, the player, gets +1 initiative whoever attacks (48b917).
             if f.team == Team::Player {
                 f.base[Stat::Initiative] += 1;
@@ -1638,8 +1665,10 @@ impl Battle {
         }
         // Bastion doubles its attacks and defences every turn, with no building check.
         // Razdor fixes the original's bug: its 32-bit values wrapped (negative) after enough
-        // turns; here they stop at the largest value.
-        if f.has(Bonus::Bastion) {
+        // turns; here they stop at the largest value. The beta 1.2.1 no longer doubles every
+        // turn (beta: 0xc26ed6): it doubles once at the start, in the building block of
+        // [`Battle::begin`] (beta: 0x479038a).
+        if f.has(Bonus::Bastion) && !self.content.options.build.has_beta_features() {
             for st in [Stat::AttackBlow, Stat::AttackShot, Stat::DefenceBlow, Stat::DefenceShot] {
                 f.base[st] = f.base[st].saturating_mul(2);
             }
@@ -1680,6 +1709,30 @@ impl Battle {
                 if self.fighters[i].actions <= 0 || ini <= 0 {
                     continue;
                 }
+                let better = match best {
+                    None => true,
+                    Some((b, bs, bp, _)) => ini > b || (ini == b && (side, pos) < (bs, bp)),
+                };
+                if better {
+                    best = Some((ini, side, pos, i));
+                }
+            }
+        }
+        best.map(|(_, _, _, i)| i)
+    }
+
+    /// Beta 1.2.1's `AlwaysFirst` (beta: 0x47a4348): among the living fighters of both sides
+    /// with actions left whose unit type has `AlwaysFirst`, the highest initiative acts next.
+    /// A tie goes to the player's side, then to the earlier place in its living list (the same
+    /// tie order as [`Battle::strict_next`]). None when nobody qualifies.
+    fn always_first_next(&self, lists: &[Vec<usize>; 2]) -> Option<usize> {
+        let mut best: Option<(i32, usize, usize, usize)> = None;
+        for (side, list) in lists.iter().enumerate() {
+            for (pos, &i) in list.iter().enumerate() {
+                if self.fighters[i].actions <= 0 || !self.content.unit(self.fighters[i].unit).always_first {
+                    continue;
+                }
+                let ini = self.initiative(i);
                 let better = match best {
                     None => true,
                     Some((b, bs, bp, _)) => ini > b || (ini == b && (side, pos) < (bs, bp)),
@@ -1733,6 +1786,16 @@ impl Battle {
                 }
                 lists = [self.living_ids(Team::Player), self.living_ids(Team::Enemy)];
                 continue;
+            }
+            // The beta 1.2.1's AlwaysFirst (beta: 0x47a4348): before the normal choice, the
+            // living fighter of both sides with actions left whose type has AlwaysFirst and the
+            // highest initiative acts next; a tie keeps the player's side, then the list order.
+            // The threshold bookkeeping is untouched.
+            if self.content.options.build.has_beta_features() {
+                if let Some(i) = self.always_first_next(&lists) {
+                    self.current = Some(i);
+                    return;
+                }
             }
             let (side, pos) = self.cursor;
             let list = &lists[side];
@@ -2116,6 +2179,48 @@ impl Battle {
         list.iter().any(|b| s.has(b) && (has12 || *b != Bonus::PoisonArmorIgnore))
     }
 
+    /// `v` raised by `percent` percent toward zero, only above 0 (beta: 0x47901cc):
+    /// `v + v × percent / 100`.
+    fn raise_percent(v: i32, percent: i32) -> i32 {
+        if v > 0 {
+            v + v * percent / 100
+        } else {
+            v
+        }
+    }
+
+    /// Beta 1.2.1 (beta: 0x47901f0): the attack and defence percent the living own-side
+    /// neighbours beside `i` give it — the left and right cell of its row, on any row: +25
+    /// per neighbour with `Vanguard`, +33 per neighbour with `Bastion`.
+    fn neighbour_percent(&self, i: usize) -> i32 {
+        let f = &self.fighters[i];
+        let mut percent = 0;
+        for col in f.slot.col.checked_sub(1).into_iter().chain(f.slot.col.checked_add(1)) {
+            if let Some(n) = self.at(f.team, Slot::new(f.slot.row, col)).filter(|&n| self.fighters[n].alive()) {
+                percent += if self.fighters[n].has(Bonus::Bastion) {
+                    BETA_VANGUARD_BASTION_PERCENT
+                } else if self.fighters[n].has(Bonus::Vanguard) {
+                    BETA_VANGUARD_PERCENT
+                } else {
+                    0
+                };
+            }
+        }
+        percent
+    }
+
+    /// Beta 1.2.1 (beta: 0x47902a6): the attack and defence percent of the living `HoldLine`
+    /// units of `i`'s row, itself included when it has the bonus: +25 each. The reserve row
+    /// gives nothing.
+    fn hold_line_percent(&self, i: usize) -> i32 {
+        let f = &self.fighters[i];
+        if !f.slot.row.is_active() {
+            return 0;
+        }
+        let n = self.fighters.iter().filter(|o| o.team == f.team && o.alive() && o.slot.row == f.slot.row && o.has(Bonus::HoldLine)).count();
+        BETA_HOLD_LINE_PERCENT * n as i32
+    }
+
     /// Physical damage of `a` on `t` (before capping at the target's HP), 485908: the same
     /// routine for blows, shots, counter blows, preventive strikes and the AI's estimates.
     pub fn physical_damage(&self, a: usize, t: usize, kind: ActionKind) -> i32 {
@@ -2123,13 +2228,32 @@ impl Battle {
         let (s, ts) = (&af.stats, &tf.stats);
         let shot = kind == ActionKind::Shot;
         let building = self.building_defence[tf.team.index()];
+        let beta = self.content.options.build.has_beta_features();
+        let def_stat = if shot { Stat::DefenceShot } else { Stat::DefenceBlow };
+        let base_atk = if shot { af.base[Stat::AttackShot] } else { af.base[Stat::AttackBlow] };
+        // The beta 1.2.1 raises the attack and the defence by the percent of the living
+        // neighbours beside the fighter and of the HoldLine units of its row (beta:
+        // 0x47901f0, 0x47902a6, 0x47901cc). The raise goes on the base, before this turn's
+        // modifier: refresh() adds the modifier to the base, so the stats carry the modifier
+        // over the base and the difference below is it.
+        let raised_atk = if beta { Battle::raise_percent(base_atk, self.neighbour_percent(a) + self.hold_line_percent(a)) } else { base_atk };
         // The attack modifier is added even to an attack of 0 (a counter blow of a unit
         // without one, a flying shooter's blow).
-        let mut atk = (if shot { af.base[Stat::AttackShot] } else { af.base[Stat::AttackBlow] }).saturating_add(af.mods.attack);
+        let mut atk = raised_atk.saturating_add(af.mods.attack);
         if let Some(factor) = self.attack_factor(a, kind) {
             atk = splash_scale(atk, factor);
         }
-        let mut def = if shot { ts[Stat::DefenceShot] } else { ts[Stat::DefenceBlow] };
+        let mut def = if beta {
+            let mut raised = Battle::raise_percent(tf.base[def_stat], self.neighbour_percent(t) + self.hold_line_percent(t));
+            // The beta's ArmorBreaker takes 40% of the defence per blow (beta: 0x479009f),
+            // on the raised base, before this turn's modifier.
+            if s.has(&Bonus::ArmorBreaker) {
+                raised -= raised * BETA_ARMOR_BREAKER_BLOW_PERCENT / 100;
+            }
+            raised + (ts[def_stat] - tf.base[def_stat])
+        } else {
+            ts[def_stat]
+        };
         if shot {
             if self.pierces(s, &PIERCE_SHOT) {
                 def = 0;
@@ -2165,6 +2289,11 @@ impl Battle {
         if ts.has(&Bonus::Garrison) && building >= 10 {
             dmg = dmg.saturating_mul(2) / 3;
         }
+        // The beta 1.2.1's Bastion takes two thirds in a building of defence ≥ 10, the
+        // Garrison's test and place (beta: 0x4790367).
+        if beta && ts.has(&Bonus::Bastion) && building >= 10 {
+            dmg = dmg.saturating_mul(2) / 3;
+        }
         if shot && ts.has_any(&[Bonus::Dead, Bonus::FastDead]) {
             dmg = dmg.saturating_mul(3) / 10;
         }
@@ -2191,6 +2320,28 @@ impl Battle {
                 dmg = 1;
             }
         }
+        // The beta 1.2.1's blades (beta: 0x4790e64), after the whole calculation: a blow adds
+        // a share of the attack past the target's protection of the matching school. A is the
+        // raised base attack of this hit's kind (the choice: the 0x47901cc raise, before the
+        // modifier and the Splash). Blows, long strikes and shots only, never magic: magic
+        // damage goes through [`Battle::strike_damage`], never through here. `HolyBlades`
+        // takes 66 from an Undead target (the nature byte == 1 test, 0x47a3f90).
+        if beta {
+            let blades = if af.has(Bonus::HolyBlades) {
+                Some((Stat::ProtectLife, tf.stats.nature == Nature::Undead))
+            } else if af.has(Bonus::DarkBlades) {
+                Some((Stat::ProtectDeath, false))
+            } else if af.has(Bonus::ElementalBlades) {
+                Some((Stat::ProtectElemental, false))
+            } else {
+                None
+            };
+            if let Some((prot, undead)) = blades.filter(|_| raised_atk > 0) {
+                let per = if undead { BETA_BLADES_UNDEAD_PER_TEN_THOUSAND } else { BETA_BLADES_PER_TEN_THOUSAND };
+                let prot = ts[prot].clamp(0, 100);
+                dmg = dmg.saturating_add((raised_atk as i64 * (100 - prot) as i64 * per as i64 / 10_000) as i32);
+            }
+        }
         dmg
     }
 
@@ -2215,9 +2366,16 @@ impl Battle {
     }
 
     /// The power `a` casts with (485b3c, c27374), for every kind of spell: ×40% for any caster
-    /// while a splash is under way, else ×80% for a `Splash` caster.
+    /// while a splash is under way, else ×80% for a `Splash` caster. The beta 1.2.1 raises the
+    /// power by the living own-side neighbours beside the caster before the splash (beta:
+    /// 0x479010e), the neighbour part of the attack raise only, no HoldLine.
     fn cast_power(&self, a: usize) -> i32 {
         let p = self.fighters[a].power;
+        let p = if self.content.options.build.has_beta_features() {
+            Battle::raise_percent(p, self.neighbour_percent(a))
+        } else {
+            p
+        };
         let (main, side) = splash_factors(self.content.options.build);
         if self.splash.state != 0 {
             splash_scale(p, side)
@@ -2609,17 +2767,23 @@ impl Battle {
         let raw = self.physical_damage(id, target, kind);
         out.amount = raw.min(self.fighters[target].hp);
         self.wound(target, out.amount);
-        if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) {
+        // The beta's Immunity blocks every poison that would take hold (beta: 0x4790590).
+        if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = POISON_REGEN;
         }
         self.berserk_target(target);
-        // CtrPoison: each blow on it costs the striker 20 regeneration (stacks).
-        if self.fighters[target].has(Bonus::CtrPoison) && self.poisonable(id) {
-            self.fighters[id].regen -= CTR_POISON_STEP;
+        // CtrPoison: each blow on it costs the striker 20 regeneration (stacks). The beta's
+        // stops the poison at −15 instead of stacking (beta: 0x47905e1).
+        if self.fighters[target].has(Bonus::CtrPoison) && self.poisonable(id) && !self.poison_proof(id) {
+            if self.content.options.build.has_beta_features() {
+                self.fighters[id].regen = self.fighters[id].regen.min(BETA_CTR_POISON_REGEN);
+            } else {
+                self.fighters[id].regen -= CTR_POISON_STEP;
+            }
             self.refresh(id);
         }
         self.suicide(id);
-        if raw > 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) {
+        if raw > 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = STRONG_POISON_REGEN;
         }
         self.splash.actor_col = self.fighters[id].slot.col as i32;
@@ -2691,12 +2855,13 @@ impl Battle {
         let raw = self.physical_damage(id, target, ActionKind::Shot);
         out.amount = raw.min(self.fighters[target].hp);
         self.wound(target, out.amount);
-        if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) {
+        // The beta's Immunity blocks every poison that would take hold (beta: 0x4790590).
+        if raw > 1 && self.fighters[id].has(Bonus::Poison) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = POISON_REGEN;
         }
         self.berserk_target(target);
         self.suicide(id);
-        if raw != 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) {
+        if raw != 1 && self.fighters[id].has(Bonus::PoisonS) && self.poisonable(target) && !self.poison_proof(target) {
             self.fighters[target].regen = STRONG_POISON_REGEN;
         }
         self.splash_record(id, target, SPLASH_SHOT);
@@ -2767,7 +2932,8 @@ impl Battle {
             self.fighters[target].hp -= dry;
             out.amount += dry;
         }
-        let poisoned = self.poison_power(id, target) > MAGE_POISON_POWER && self.poisonable(target);
+        // The beta's Immunity blocks the mage's poison too (beta: 0x4790590).
+        let poisoned = self.poison_power(id, target) > MAGE_POISON_POWER && self.poisonable(target) && !self.poison_proof(target);
         if poisoned && self.fighters[id].has(Bonus::Poison) {
             self.fighters[target].regen = POISON_REGEN;
         }
@@ -2918,11 +3084,13 @@ impl Battle {
         let finish = self.log_on.then(|| crate::trf!("{name} finishes {tname}", name = self.fighters[id].name, tname = self.fighters[target].name));
         let god = self.god;
         let poisonable = self.poisonable(target);
+        let immune = self.poison_proof(target);
         let has12 = self.content.options.build.has_12_features();
         let has_beta = self.content.options.build.has_beta_features();
         let t = &mut self.fighters[target];
         if d > 1 {
-            if a.has(&Bonus::PoisonArmorIgnore) && poisonable {
+            // The beta's Immunity blocks this poison too (beta: 0x4790590).
+            if a.has(&Bonus::PoisonArmorIgnore) && poisonable && !immune {
                 t.regen = t.regen.min(PIERCING_POISON_REGEN);
             }
             if has12 && a.has(&Bonus::Bleed) && (!shot || t.alive()) {
@@ -3166,6 +3334,11 @@ impl Battle {
     /// the living.
     fn poisonable(&self, t: usize) -> bool {
         !self.content.experimental.undead_poison_immune || self.fighters[t].stats.nature != Nature::Undead
+    }
+
+    /// Beta 1.2.1's `Immunity` (beta: 0x4790590): no poison ever takes hold on a unit with it.
+    fn poison_proof(&self, i: usize) -> bool {
+        self.content.options.build.has_beta_features() && self.fighters[i].has(Bonus::Immunity)
     }
 
     /// Hits `u` needs to kill the enemy in the front row of `col` (4863e8): a blow if it has

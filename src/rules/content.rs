@@ -851,6 +851,7 @@ pub(crate) mod testkit {
             evasion: None,
             min_magic_power: None,
             mana_drain: None,
+            always_first: false,
             extra: BTreeMap::new(),
         }
     }

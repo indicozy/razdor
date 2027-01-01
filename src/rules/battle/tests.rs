@@ -3673,6 +3673,261 @@ fn beta_armor_breaker_leaves_60_percent_of_each_defence() {
     assert_eq!(left(1), (1, 1), "1 → 1");
 }
 
+// --- the Community Update beta 1.2.1's battle bonuses (part 1) ---------------------------------
+
+#[test]
+fn beta_vanguard_and_hold_line_raise_the_attack_and_the_defence() {
+    // beta: 0x47901f0 (the neighbours), 0x47902a6 (the HoldLine row), 0x47901cc (the raise).
+    let hold = bonus(20, Bonus::HoldLine, warrior(20, 10, 0));
+    let vanguard = bonus(21, Bonus::Vanguard, warrior(21, 10, 0));
+    let bastion = bonus(22, Bonus::Bastion, warrior(22, 10, 0));
+    let plain = warrior(23, 10, 0);
+    let back_hold = bonus(24, Bonus::HoldLine, warrior(24, 10, 0));
+    let hit = |build: Build| {
+        let bt = on_build(
+            build,
+            vec![hold.clone(), vanguard.clone(), hammer(), bastion.clone(), plain.clone(), back_hold.clone()],
+            &[(20, f(0)), (21, f(1)), (69, f(2)), (22, f(3)), (23, f(4)), (24, b(1))],
+            &[(18, f(5))],
+        );
+        // The hammer at column 2: the Vanguard beside it (+25), the Bastion beside it (+33)
+        // and the HoldLine of its own front row (+25; the back row's gives nothing). The
+        // warrior at column 4: the Bastion beside it (+33) and the front row's HoldLine (+25).
+        (bt.physical_damage(2, 6, ActionKind::Melee), bt.physical_damage(4, 6, ActionKind::Melee))
+    };
+    assert_eq!(hit(BETA), (183, 15), "100 + 83% and 10 + 58%");
+    assert_eq!(hit(TWELVE), (100, 10), "the raise is the beta's");
+    // The defence rises the same way: the Vanguard beside the target (+25 on its 20).
+    let guard = |build: Build| {
+        let plate = warrior(77, 0, 20);
+        let vanguard = bonus(78, Bonus::Vanguard, warrior(78, 10, 0));
+        let bt = on_build(build, vec![plate, vanguard, hammer()], &[(69, f(2))], &[(77, f(1)), (78, f(2))]);
+        bt.physical_damage(0, 1, ActionKind::Melee)
+    };
+    assert_eq!(guard(BETA), 75, "100 − (20 + 25%)");
+    assert_eq!(guard(TWELVE), 80);
+}
+
+#[test]
+fn beta_armor_breaker_takes_40_percent_of_the_raised_defence_per_blow() {
+    // beta: 0x479009f, on the raised base, every blow the same (1.2's per-hit cut of the
+    // base is 0xc292b7, the test above).
+    let breaker = bonus(87, Bonus::ArmorBreaker, warrior(87, 135, 0));
+    let plate = UnitDef { hits: 300, ..warrior(88, 1, 50) };
+    let cut = |build: Build| {
+        let bt = on_build(build, vec![breaker.clone(), plate.clone()], &[(87, f(2))], &[(88, f(2))]);
+        (bt.physical_damage(0, 1, ActionKind::Melee), bt.physical_damage(0, 1, ActionKind::Melee))
+    };
+    assert_eq!(cut(BETA), (105, 105), "135 − 50 × 60%, every blow");
+    assert_eq!(cut(TWELVE), (85, 85), "135 − 50");
+}
+
+#[test]
+fn beta_armor_breaker_takes_its_40_percent_before_this_turns_defence_modifier() {
+    // beta: 0x479009f on the raised base; the turn's modifier goes back on after (0x47901cc).
+    let hit = |build: Build| {
+        let breaker = bonus(87, Bonus::ArmorBreaker, warrior(87, 110, 0));
+        let plate = warrior(88, 1, 20);
+        let mut bt = on_build(build, vec![breaker, plate], &[(87, f(2))], &[(88, f(2))]);
+        bt.fighters[1].mods.defence += 10;
+        bt.refresh(1);
+        bt.physical_damage(0, 1, ActionKind::Melee)
+    };
+    assert_eq!(hit(BETA), 88, "110 − (20 − 40% + 10)");
+    assert_eq!(hit(TWELVE), 80, "110 − (20 + 10)");
+}
+
+#[test]
+fn beta_blades_add_a_share_of_the_attack_past_the_protection() {
+    // beta: 0x4790e64, after the whole calculation; HolyBlades takes 66 from an Undead
+    // target (the nature byte == 1 test, 0x47a3f90).
+    let hit = |build: Build, blade: Bonus, target: &UnitDef| {
+        let blades = bonus(69, blade, hammer());
+        let bt = on_build(build, vec![blades, target.clone()], &[(69, f(2))], &[(target.id, f(3))]);
+        bt.physical_damage(0, 1, ActionKind::Melee)
+    };
+    let life = UnitDef { hits: 300, protect_life: 50, ..warrior(88, 1, 0) };
+    let death = UnitDef { hits: 300, protect_death: 50, ..warrior(88, 1, 0) };
+    let elemental = UnitDef { hits: 300, protect_elemental: 50, ..warrior(88, 1, 0) };
+    let undead = UnitDef { nature: Nature::Undead, hits: 300, protect_life: 50, ..warrior(89, 1, 0) };
+    assert_eq!(hit(BETA, Bonus::HolyBlades, &life), 116, "100 + 100 × 50 × 33 / 10000");
+    assert_eq!(hit(BETA, Bonus::HolyBlades, &undead), 133, "100 + 100 × 50 × 66 / 10000");
+    assert_eq!(hit(BETA, Bonus::DarkBlades, &death), 116);
+    assert_eq!(hit(BETA, Bonus::ElementalBlades, &elemental), 116);
+    assert_eq!(hit(TWELVE, Bonus::HolyBlades, &life), 100, "the blades are the beta's");
+}
+
+#[test]
+fn beta_bastion_takes_two_thirds_in_a_building_of_ten() {
+    // beta: 0x4790367, the Garrison's test and place; the doubling moved to the start
+    // (0x479038a, the test below).
+    let hit = |build: Build, unit: UnitDef, defence: i32| {
+        let c = match Arc::try_unwrap(content_with(vec![unit.clone(), hammer()], Formation::WIDE)) {
+            Ok(mut c) => {
+                c.options.build = build;
+                c.options.drain_rule = build.drain_rule();
+                Arc::new(c)
+            }
+            Err(_) => unreachable!("freshly made"),
+        };
+        let mut bt = prepared(&c, &[(69, f(0))], &[(unit.id, f(0))], Team::Player);
+        bt.set_building_defence(Team::Enemy, defence);
+        bt.begin();
+        bt.physical_damage(0, 1, ActionKind::Melee)
+    };
+    let bastion = || bonus(88, Bonus::Bastion, warrior(88, 1, 0));
+    let plain = warrior(88, 1, 0);
+    assert_eq!(hit(BETA, bastion(), 10), 60, "(100 − 10) × 2 / 3");
+    assert_eq!(hit(BETA, bastion(), 9), 91, "below 10: no two thirds");
+    assert_eq!(hit(BETA, plain, 10), 90, "no Bastion: no two thirds");
+    assert_eq!(hit(TWELVE, bastion(), 10), 90, "the two thirds are the beta's");
+}
+
+#[test]
+fn beta_vanguard_raises_the_cast_power_too() {
+    // beta: 0x479010e, the neighbour part of the raise only, before the splash.
+    let vanguard = bonus(97, Bonus::Vanguard, warrior(97, 10, 0));
+    // The heal: the Life caster at column 1 with the Vanguard beside it (+25 on its 20).
+    let heal = |build: Build| {
+        let mut bt = on_build(build, vec![vanguard.clone()], &[(13, f(1)), (97, f(2)), (18, f(0))], &[(18, f(5))]);
+        bt.fighters[2].hp -= 100;
+        turn_of(&mut bt, 0);
+        bt.act(2).unwrap();
+        bt.fighters[2].hp
+    };
+    assert_eq!(heal(BETA), 125, "20 + 25% healed");
+    assert_eq!(heal(TWELVE), 120);
+    // The strike: the Death caster's power 30 raised by the Vanguard beside it (+25).
+    let strike = |build: Build| {
+        let bt = on_build(build, vec![vanguard.clone()], &[(14, f(1)), (97, f(2))], &[(18, f(5))]);
+        bt.magic_strike(0, 2)
+    };
+    assert_eq!(strike(BETA), 37);
+    assert_eq!(strike(TWELVE), 30);
+}
+
+#[test]
+fn beta_bastion_doubles_once_at_the_start_not_every_turn() {
+    // beta: 0x479038a (the start block of begin), 0xc26ed6 (no per-turn doubling).
+    let wall = || UnitDef {
+        bonus: Some(Bonus::Bastion),
+        magic_power: 6,
+        magic: Some(MagicSchool::Life),
+        magic_direction: Some(MagicDirection::ToAlly),
+        attack_blow: 10,
+        attack_shot: 5,
+        defence_blow: 4,
+        defence_shot: 3,
+        ..unit(30, "wall")
+    };
+    let stats = |build: Build, defence: i32| {
+        let c = match Arc::try_unwrap(content_with(vec![wall()], Formation::WIDE)) {
+            Ok(mut c) => {
+                c.options.build = build;
+                c.options.drain_rule = build.drain_rule();
+                Arc::new(c)
+            }
+            Err(_) => unreachable!("freshly made"),
+        };
+        let mut bt = prepared(&c, &[(30, f(0))], &[(18, f(0))], Team::Player);
+        bt.set_building_defence(Team::Player, defence);
+        bt.begin();
+        let f = &bt.fighters[0];
+        let start = (
+            f.base[Stat::AttackBlow],
+            f.base[Stat::AttackShot],
+            f.base[Stat::DefenceBlow],
+            f.base[Stat::DefenceShot],
+            f.power,
+        );
+        to_round(&mut bt, 2);
+        (start, bt.fighters[0].base[Stat::AttackBlow])
+    };
+    // The start doubles AB, DB, DS and the power, not AS; the second round keeps it. (The
+    // Life drain touches the power from round 2, so only the attack is read there.)
+    assert_eq!(stats(BETA, 10), ((20, 5, 8, 6, 12), 20));
+    assert_eq!(stats(TWELVE, 10), ((20, 10, 8, 6, 6), 40), "1.2 doubles every turn, the power not");
+    assert_eq!(stats(BETA, 9), ((10, 5, 4, 3, 6), 10), "below 10: nothing doubles");
+}
+
+#[test]
+fn beta_immunity_blocks_every_poison_and_ctr_poison_stops_at_minus_fifteen() {
+    // beta: 0x4790590 (Immunity), 0x47905e1 (the CtrPoison stop at −15).
+    let viper = bonus(71, Bonus::Poison, warrior(71, 30, 0));
+    let cobra = bonus(72, Bonus::PoisonS, warrior(72, 30, 0));
+    let witch = bonus(73, Bonus::Poison, mage(73, 30, MagicSchool::Life, MagicDirection::ToEnemy));
+    let sting = bonus(85, Bonus::PoisonArmorIgnore, warrior(85, 30, 0));
+    // The four poisons of the row-26 test, each landing on one Immunity target (98).
+    let immune = bonus(98, Bonus::Immunity, UnitDef { hits: 300, ..warrior(98, 1, 0) });
+    let poison = |build: Build| {
+        let mut bt = on_build(
+            build,
+            vec![viper.clone(), cobra.clone(), witch.clone(), sting.clone(), immune.clone()],
+            &[(71, f(1)), (72, f(2)), (73, b(1)), (85, f(3))],
+            &[(98, f(1)), (98, f(2)), (98, f(3)), (98, f(4))],
+        );
+        for i in 4..8 {
+            bt.act(i).unwrap();
+        }
+        [4, 5, 6, 7].map(|i| bt.fighters[i].regen)
+    };
+    assert_eq!(poison(BETA), [0, 0, 0, 0], "no poison takes hold on the Immunity");
+    assert_eq!(poison(TWELVE), [-20, -25, -20, -10]);
+    // CtrPoison: the beta's stops at −15 instead of stacking −20; the striker's own
+    // Immunity blocks it on the beta only.
+    let ctr = |build: Build, immune_striker: bool| {
+        let toad = bonus(65, Bonus::CtrPoison, UnitDef { hits: 300, ..warrior(65, 1, 0) });
+        let plain = acts(66, 2, warrior(66, 30, 0));
+        let striker = if immune_striker { UnitDef { bonus: Some(Bonus::Immunity), ..plain } } else { plain };
+        let mut bt = on_build(build, vec![toad, striker], &[(66, f(2)), (11, b(2))], &[(65, f(2))]);
+        bt.act(2).unwrap();
+        bt.act(2).unwrap();
+        bt.fighters[0].regen
+    };
+    assert_eq!(ctr(TWELVE, false), -40, "stacks as before");
+    assert_eq!(ctr(BETA, false), -15, "the beta's stop");
+    assert_eq!(ctr(BETA, true), 0, "the striker's Immunity blocks it");
+    assert_eq!(ctr(TWELVE, true), -40, "the Immunity is the beta's");
+}
+
+#[test]
+fn beta_always_first_units_act_before_the_rest() {
+    // beta: 0x47a4348, before the threshold scan; the key is the beta's own (the loader
+    // test reads it).
+    let fast = || UnitDef { always_first: true, ..warrior(70, 10, 0) };
+    let fast2 = || UnitDef { always_first: true, ..warrior(71, 10, 0) };
+    let order = |build: Build| {
+        let high = UnitDef { initiative: 30, ..warrior(72, 10, 0) };
+        let slow = UnitDef { initiative: 5, ..warrior(73, 10, 0) };
+        let weak = UnitDef { initiative: 1, ..warrior(74, 10, 0) };
+        let mut bt = on_build(
+            build,
+            vec![fast(), fast2(), high, slow, weak],
+            &[(70, f(0)), (72, f(1)), (71, f(2)), (73, f(3))],
+            &[(74, f(5))],
+        );
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(bt.active().expect("someone acts"));
+            bt.skip();
+        }
+        seen
+    };
+    // The two AlwaysFirst act first (the tie to the list order), then the initiative scan.
+    assert_eq!(order(BETA), vec![0, 2, 1, 3, 4]);
+    // TWELVE reads no AlwaysFirst: the highest initiative acts first.
+    let high = UnitDef { initiative: 30, ..warrior(72, 10, 0) };
+    let slow = UnitDef { initiative: 5, ..warrior(73, 10, 0) };
+    let weak = UnitDef { initiative: 1, ..warrior(74, 10, 0) };
+    let bt = on_build(
+        TWELVE,
+        vec![fast(), fast2(), high, slow, weak],
+        &[(70, f(0)), (72, f(1)), (71, f(2)), (73, f(3))],
+        &[(74, f(5))],
+    );
+    assert_eq!(bt.active(), Some(1));
+}
+
 /// A warrior of id `id` with bonus `b` (the battle tests' helper, by value).
 fn bonus_of(id: u32, b: Bonus) -> UnitDef {
     bonus(id, b, warrior(id, 10, 0))
