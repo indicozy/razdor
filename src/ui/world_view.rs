@@ -4478,14 +4478,15 @@ fn base_key(signature: u64, texels: f32, texture: (u32, u32), origin: Vec2, exte
 
 /// The statics' signature: the map's size and grid, and the identity and length of its objects, its buildings and its
 /// surface codes. It changes when a map loads (new buffers) or an object or a building is added or removed (the lengths).
-/// A building's picture is set when the world is built, which is a new map, so no per-frame look at the lists is needed.
+/// A building's picture changes in a game only by the beta's function 30, which raises `World::buildings_rev`, so no
+/// per-frame look at the lists is needed.
 fn statics_signature(game: &Game) -> u64 {
     use std::hash::{Hash, Hasher};
     let map = &game.world.map;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (map.w, map.h, map.grid as u8).hash(&mut h);
     (map.objects.len(), map.objects.as_ptr() as usize).hash(&mut h);
-    (game.world.locations.len(), game.world.locations.as_ptr() as usize).hash(&mut h);
+    (game.world.locations.len(), game.world.locations.as_ptr() as usize, game.world.buildings_rev).hash(&mut h);
     (map.surface_codes().len(), map.surface_codes().as_ptr() as usize).hash(&mut h);
     h.finish()
 }
@@ -8233,15 +8234,15 @@ fn point_lights(game: &Game, art: Option<&DtArt>, cam: &Camera, glow: f32) -> Ve
 
 local! {
     /// Each location's fog test (`location_explored`): the key it was made for (the fog's change key, the location list's
-    /// place and length), and per location 0 (not tested yet), 1 (unexplored) or 2 (explored).
-    static LOC_EXPLORED: std::cell::RefCell<(Option<(u64, usize, usize)>, Vec<u8>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+    /// place, length and `World::buildings_rev`), and per location 0 (not tested yet), 1 (unexplored) or 2 (explored).
+    static LOC_EXPLORED: std::cell::RefCell<(Option<(u64, usize, usize, u32)>, Vec<u8>)> = const { std::cell::RefCell::new((None, Vec::new())) };
 }
 
 /// Whether a cell of location `i`'s footprint is explored near the feather (`minimap::FEATHER`): the fog test the
 /// location passes share. The explored set changes only with a new cell (`Fog::change_key` renews with each), so the
 /// answers are kept until then; the scan of a location's cells is what the per-frame passes used to repeat.
 fn location_explored(game: &Game, i: usize) -> bool {
-    let key = (game.fog.change_key(), game.world.locations.as_ptr() as usize, game.world.locations.len());
+    let key = (game.fog.change_key(), game.world.locations.as_ptr() as usize, game.world.locations.len(), game.world.buildings_rev);
     LOC_EXPLORED.with_borrow_mut(|(k, seen)| {
         if *k != Some(key) {
             *k = Some(key);

@@ -1700,6 +1700,8 @@ impl EventWorld for Game {
             let loc = &mut self.world.locations[l];
             loc.kind = kind;
             loc.changed = true;
+            self.world.buildings_rev += 1;
+            let loc = &mut self.world.locations[l];
             if !loc.garrison_record && kind.garrisoned() {
                 // The garrison from the scenario's slots, as the map load makes it. Once made, the
                 // record stays, also when its units are dead (+0x156, 0x48b2fec).
@@ -1720,6 +1722,7 @@ impl EventWorld for Game {
         let Some((variant, w, h)) = picture else { return };
         let anchor = self.world.locations[l].anchor;
         self.world.locations[l].picture = (pk, variant);
+        self.world.buildings_rev += 1;
         let old_size = self.world.locations[l].size;
         let new_size = (w.min(anchor.0 + 1).max(1), h.min(anchor.1 + 1).max(1));
         if old_size == new_size {
@@ -5612,6 +5615,7 @@ mod tests {
         assert_eq!((l.kind, l.picture, l.size), (LocationKind::Castle, (3, 0), (2, 3)));
         assert_eq!(l.anchor, (8, 6));
         assert_eq!(l.tile, (8, 5), "the footprint's centre");
+        assert!(g.world.buildings_rev > 0, "the drawn map is made again");
         assert_eq!(l.garrison.len(), 2, "the garrison from the slots");
         // The taken cells are the building's, road and all.
         let taken = [(7, 4), (8, 4), (7, 5), (8, 5), (7, 6)];

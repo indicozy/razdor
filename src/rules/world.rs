@@ -1018,6 +1018,10 @@ pub struct World {
     /// that is not a building's footprint.
     #[serde(skip)]
     pub(crate) sea: Vec<bool>,
+    /// Raised when beta function 30 changes a building's kind, picture or size (0x48b6304): the
+    /// map's drawn pictures are keyed by it.
+    #[serde(skip)]
+    pub buildings_rev: u32,
 }
 
 /// How far an army is moved to find a cell of its kind (land, or water for a ship).
@@ -1091,6 +1095,7 @@ impl World {
             regions: Vec::new(),
             footprints: HashMap::new(),
             sea: Vec::new(),
+            buildings_rev: 0,
         }
     }
 
