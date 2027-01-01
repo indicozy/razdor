@@ -124,7 +124,7 @@ pub struct Carry {
     /// The named character of each of `units` (0 none), as an event of an earlier map
     /// added it (an event's unit: no wage).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub named: Vec<u8>,
+    pub named: Vec<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pack: Vec<i32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -171,7 +171,7 @@ impl Carry {
             mana: self.mana,
             fame: false,
             hero,
-            spells: self.hero_level.map(|_| self.book.iter().map(|&s| s as u8).collect()),
+            spells: self.hero_level.map(|_| self.book.iter().map(|&s| s as u16).collect()),
             hero_items: true,
             inventory: (!self.pack.is_empty()).then(|| self.pack.iter().map(|&i| ItemId(i as u32)).collect()),
             army: (!self.units.is_empty()).then_some(army),
@@ -1379,7 +1379,7 @@ impl<'a> Runner<'a> {
                 .armies
                 .iter()
                 .map(|r| {
-                    let id = r.id;
+                    let id = r.id as u16;
                     if let Some(a) = w.armies.iter().find(|a| a.id == id) {
                         army(a, true, true)
                     } else if let Some(a) = w.inactive.iter().find(|a| a.id == id) {

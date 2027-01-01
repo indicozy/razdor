@@ -186,7 +186,7 @@ Reader 48b36a6 (words table 48b7560), rules 48b3809, price 48b4d0e, the text sho
   48a90b9, 48a97b4; 22 and 23: their own hooks below. **code**
 - Limits: the exe's own refusal texts say armies up to 1022 and maps up to 1024 x 1024 (26e02eb,
   26e0339). **data** The real check: more than 1022 armies or a map above 1,081,344 tiles
-  (1024 x 1056) = a message and the game ends (26e01b1). Events are numbered by u16; flags to 4000.
+  (1024 x 1056) = a message and the game ends (26e01b1). Events are numbered by u16; named characters to 4000.
   **code**
 
 ### Selectors: units by kind or by name (gold 1000 and up; 48b6b31, 48b2ea6)
@@ -412,20 +412,22 @@ of the community installs checked here carries a DTWX (grep). **code**
     0x100+ = 16 more bytes, given by offset−0x100 in 0x28-0x2a, 0x65-0x68, 0x6d-0x70 (26e2055).
     Events: value = own byte + 255 × side byte (c2b4dc, c2b476); seen for armies and buildings at
     +0x0f, +0x10, +0x36, +0x37, +0x43, +0x44, +0x4a, +0x4b, +0x79-0x7b, +0x88, +0x8e, +0x90,
-    +0x92, +0x93, and for artefacts and spells at +0x51, +0x5d-0x60, +0x71-0x74. Event flags
-    (+0x28-0x2a, +0x65-0x68, +0x6d-0x70), 26e2000: own byte not 0 = that; else n = side byte + 256 ×
-    the byte from offset 0x100+; n not 0 = flag n + 255.
-  - Kind 6: 66 bytes each, +1 length, +2 name (26e2197).
+    +0x92, +0x93, and for artefacts and spells at +0x51, +0x5d-0x60, +0x71-0x74. Names of
+    characters in events (+0x28-0x2a, +0x65-0x68, +0x6d-0x70), 26e2000, as an army's own (+0x3a,
+    26e2085): own byte not 0 = that; else n = side byte + 256 × the byte from offset 0x100 + the
+    field's (kind 5; an army's: kind 1, 0x13a); n not 0 = named character n + 255.
+  - Kind 6 (26e2197): the named characters 33-4000, past the map's own 32: 66 bytes each, +0 the
+    unit's kind, +1 the name's length, +2 the name.
   - Tile owners: 26e0000, own | side << 8. Tile owners above 255 exist only at run time and in the
     saves (425d000), not in the map file.
   - With side 0 a second step looks the number up in a table (c2b032, c2b062: 17b60c0, 17b62c0; an
     empty entry = the number itself): DTPL fills it (below).
-  **Razdor: in work** — Razdor reads no DTWX today (no "DTWX" in src).
+  **Razdor: implemented** — `src/dt/dtm.rs` reads the block, `src/dt/dtm_wide.rs` applies it.
 - **DTPL** (c2ac18): marker "DTPL" + u16, then three u16 counts (+6, +8, +10), then three word
   lists: [1] artefacts (17b60c0), [2] spells (17b62c0), [3] units (17b64c0). Entry i of a list
   (1-255) = the real number that the map's byte i means; 0 or no entry = the byte itself. Used only
   where the DTWX side byte is 0. Units: the whole unit table is rearranged at the load (c2ad80) with
-  the upgrade links renumbered, so a byte i is unit list[i]. **Razdor: in work**.
+  the upgrade links renumbered, so a byte i is unit list[i]. **Razdor: implemented** (`src/dt/dtm_wide.rs`).
 - **DTEL** (48b6dae): bytes "DTELEL01", a dword count (up to 0x100000), count words = one pool of
   event numbers. A list is long when its marker is there (48b2f3f): word 0x4c45 ("EL"), word length,
   dword start in the pool. A point (record 0x63 bytes): marker at +0x40. A building: marker at
@@ -524,5 +526,5 @@ the unit keys), `src/rules/battle.rs` (the gates and the bonuses), `src/rules/ev
 | Functions 27-33 | the opcodes 27-33 and the world-side rules | Same |
 | Function 31 rules | `reward_rule` and the experience paths | Same |
 | DTEL | `dtm.rs` reads the long-event lists | Same |
-| DTWX, DTPL | not read | In work |
+| DTWX, DTPL | `Scenario::widened` (`src/dt/dtm_wide.rs`): the game plays a copy of the map with the real numbers; the editor and the writer keep the file's bytes | Same; a portrait (+0x52) and the unit numbers in functions 7 and 1001-1999 do not go through the DTPL unit list |
 | The beta's saves (DTA9, DT10) | Razdor's own saves | Not needed |

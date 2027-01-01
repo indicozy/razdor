@@ -89,7 +89,7 @@ pub fn event_dialog(game: &Game, id: EventId, asking: bool) -> Dialog {
     }
     // The spells it teaches are shown even with no meeting (c28604 skips only the learning).
     d.spells = r.spells_learned.iter().filter(|&&s| s != 0).map(|&s| s as u32).filter(|&s| game.content.spells.iter().any(|x| x.id == s)).collect();
-    let known = |u: u8| game.content.try_unit(UnitId(u as u32)).map(|_| UnitId(u as u32));
+    let known = |u: u16| game.content.try_unit(UnitId(u as u32)).map(|_| UnitId(u as u32));
     d.joined = r.units_add.iter().filter_map(|&u| known(u)).collect();
     // The departed row is not built here: it lists the units the event really removed, which
     // the engine reports as `EventOutcome::UnitsLost` right after `Fired` (`show`).

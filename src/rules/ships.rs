@@ -765,7 +765,7 @@ mod tests {
         merchant.ship = kind::MERCHANT;
         s.armies = vec![pirate, merchant];
         let mut g = at_yard(&s);
-        let ids: Vec<u8> = g.world.armies.iter().map(|a| a.id).collect();
+        let ids: Vec<u16> = g.world.armies.iter().map(|a| a.id).collect();
         assert_eq!(ids, [1, 2]);
         assert!(g.world.armies[0].hostile() && g.world.armies[0].sails());
         assert!(g.world.armies[1].hostile(), "a merchant keeps its file's attitude (0x4b2504)");

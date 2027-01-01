@@ -274,7 +274,7 @@ pub struct Unit {
     /// Drunk potions whose effect lasts until the end of the next battle.
     pub potions: Vec<ItemId>,
     /// A named character of the scenario (1-based); 0 for an ordinary unit.
-    pub named: u8,
+    pub named: u16,
     /// Joined through a scenario event (events can take such units away again).
     pub from_event: bool,
     /// Its first `personal` worn slots hold its own items: while it lives they cannot be

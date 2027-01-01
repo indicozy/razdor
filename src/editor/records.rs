@@ -49,7 +49,7 @@ pub fn set_goods(b: &mut Building, k: usize, artefact: u16) {
 /// unit of its troops at their levels (`docs/reference/original-mechanics/experience.md` §1).
 /// Unknown units count 0.
 pub fn army_strength(a: &Army, content: &Content) -> i64 {
-    let cost = |unit: u8, level: u8| {
+    let cost = |unit: u16, level: u8| {
         let id = UnitId(unit as u32);
         if unit == 0 || content.try_unit(id).is_none() {
             0

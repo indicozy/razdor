@@ -1270,7 +1270,7 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             // A book full of the install's spells, to see their pictures. `spells-pages`: 20 of
             // them, with the second page open (Razdor's paged book, the owner's 2026-10-22).
             let (count, page) = if kind == "spells-pages" { (20, 1) } else { (15, 0) };
-            game.spells = game.content.spells.iter().filter_map(|s| u8::try_from(s.id).ok()).take(count).collect();
+            game.spells = game.content.spells.iter().filter_map(|s| u16::try_from(s.id).ok()).take(count).collect();
             // `RAZDOR_SCENE_MANA=<n>` sets the hero's mana (default 500: every card affordable).
             game.mana = std::env::var("RAZDOR_SCENE_MANA").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(500);
             Screen::Spellbook { selected: 0, page, filter: Default::default() }
@@ -1382,7 +1382,7 @@ fn try_stage(app: &mut App, scene: &str) -> Result<(), String> {
             app.dialogs.push_back(d);
             // `RAZDOR_SCENE_MEET=<army id>`: the event as met on that army, through the outcome the
             // engine sends (its window names the army's leader under the picture).
-            if let Some(army) = std::env::var("RAZDOR_SCENE_MEET").ok().and_then(|v| v.trim().parse::<u8>().ok()) {
+            if let Some(army) = std::env::var("RAZDOR_SCENE_MEET").ok().and_then(|v| v.trim().parse::<u16>().ok()) {
                 // `RAZDOR_SCENE_LEADER=<name>`: that army's leader is named so (a long name, to see the
                 // caption fit its picture's column).
                 if let Ok(name) = std::env::var("RAZDOR_SCENE_LEADER") {

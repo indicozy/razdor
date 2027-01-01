@@ -1733,7 +1733,7 @@ fn only_a_bridge_keeps_an_army_on_water_from_being_a_ship() {
     s.buildings = vec![building(BuildingType::Shipyard, 12, 5, (1, 1)), building(BuildingType::WoodenBridge, 17, 5, (1, 1))];
     s.armies = vec![army(1, (12, 5), 4, ENEMY, 0, &[troop(4, 0, 1)]), army(2, (17, 5), 4, ENEMY, 0, &[troop(4, 0, 1)])];
     let g = start(&s);
-    let sails = |id: u8| g.world.armies.iter().find(|a| a.id == id).map(|a| a.sails());
+    let sails = |id: u16| g.world.armies.iter().find(|a| a.id == id).map(|a| a.sails());
     assert_eq!((sails(1), sails(2)), (Some(true), Some(false)));
 }
 
@@ -1868,7 +1868,7 @@ fn an_army_beaten_in_its_own_arrival_goes_on_with_its_record() {
     arrive(&mut g, 1);
     assert_eq!(g.ai_stats.battles, battles + 2, "it fought both");
     assert!(g.world.armies.iter().all(|a| a.id != 1), "off the map at the end");
-    let by_id = |id: u8| g.world.armies.iter().find(|a| a.id == id).unwrap().gold;
+    let by_id = |id: u16| g.world.armies.iter().find(|a| a.id == id).unwrap().gold;
     assert_eq!(by_id(2), gold2 + wages + 20, "the first winner: its wage bill and its gold below 25");
     assert_eq!(by_id(3), gold3, "beaten again with nobody: no gold or wages left");
     assert_eq!(g.world.locations[0].tribute_gold, 0);
@@ -1984,7 +1984,7 @@ fn the_map_load_gives_every_army_its_idle_offset_in_file_order() {
     let mut r = Rng::default();
     r.jitter_plants(s.header.width as i32, &plants);
     let want: Vec<i32> = (0..3).map(|_| r.random(3000)).collect();
-    let mut got: Vec<(u8, i32)> = g.world.armies.iter().map(|a| (a.id, a.mind.idle_offset)).collect();
+    let mut got: Vec<(u16, i32)> = g.world.armies.iter().map(|a| (a.id, a.mind.idle_offset)).collect();
     got.sort();
     assert_eq!(got, vec![(1, want[0]), (2, want[1]), (3, want[2])]);
     assert!(want.iter().all(|o| (0..3000).contains(o)));

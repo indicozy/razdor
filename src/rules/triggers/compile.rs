@@ -204,7 +204,7 @@ struct Builder<'a> {
     /// The package's spawned armies, by name.
     spawns: BTreeMap<String, ArmyId>,
     /// Named characters by name, in order of first mention.
-    named: BTreeMap<String, u8>,
+    named: BTreeMap<String, u16>,
     named_order: Vec<String>,
     /// The scenario's armies and buildings the story names, by id, for the trace.
     army_names: BTreeMap<ArmyId, String>,
@@ -229,7 +229,7 @@ impl Builder<'_> {
         for a in all {
             if let pt::Action::SpawnArmy { army, .. } = a {
                 if !self.spawns.contains_key(army) && self.spawns.len() < PACKAGE_SLOTS {
-                    self.spawns.insert(army.clone(), PACKAGE_BASE + self.spawns.len() as u8);
+                    self.spawns.insert(army.clone(), PACKAGE_BASE as u16 + self.spawns.len() as u16);
                 }
             }
         }
@@ -257,14 +257,14 @@ impl Builder<'_> {
         }
     }
 
-    fn named(&mut self, name: &str) -> Option<u8> {
+    fn named(&mut self, name: &str) -> Option<u16> {
         if let Some(id) = self.named.get(name) {
             return Some(*id);
         }
         if self.named_order.len() >= PACKAGE_SLOTS {
             return self.fail("more named characters than the package can hold (56)");
         }
-        let id = PACKAGE_BASE + self.named_order.len() as u8;
+        let id = u16::from(PACKAGE_BASE) + self.named_order.len() as u16;
         self.named.insert(name.to_string(), id);
         self.named_order.push(name.to_string());
         Some(id)

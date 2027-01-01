@@ -135,7 +135,7 @@ pub(crate) struct Driver {
     pub no_to: BTreeSet<EventId>,
     pub verbose: bool,
     /// Armies met so far, one entry per meeting (their scenario ids).
-    pub met_log: Vec<u8>,
+    pub met_log: Vec<u16>,
 }
 
 impl Driver {
@@ -296,7 +296,7 @@ impl Driver {
     }
 
     /// Chases army `id` until it is met or beaten (a friendly one is met).
-    pub fn reach_army(&mut self, id: u8) -> bool {
+    pub fn reach_army(&mut self, id: u16) -> bool {
         // Success is a new meeting with it, or it beaten, since this call began: the player
         // clicks the army ("click it to talk or fight"), so an army met before talks again.
         let meetings = self.met_log.iter().filter(|&&m| m == id).count();
@@ -643,7 +643,7 @@ fn scan_patterns() {
             if e.results.chained_event != 0 {
                 let t = &s.events[e.results.chained_event as usize - 1];
                 let tc = &t.conditions;
-                let has = tc.buildings_check + tc.units_check + tc.artifacts_check + tc.defeated_check + tc.happened_yes_check + tc.not_happened_check + tc.beaten_check + tc.happened_no_check + tc.stats_check + tc.meet_army + tc.army_active + tc.army_inactive + tc.army_at_home;
+                let has: u16 = u16::from(tc.buildings_check) + u16::from(tc.units_check) + u16::from(tc.artifacts_check) + u16::from(tc.defeated_check) + u16::from(tc.happened_yes_check) + u16::from(tc.not_happened_check) + u16::from(tc.beaten_check) + u16::from(tc.happened_no_check) + u16::from(tc.stats_check) + tc.meet_army + tc.army_active + tc.army_inactive + tc.army_at_home;
                 if has != 0 || t.archetype != 0 || t.flags.as_ref().is_some_and(|f| f.require_set.is_some() || f.require_unset.is_some()) {
                     notes.push(format!("E{id} chains E{} which has conditions (sub={} once={})", e.results.chained_event, t.subordinate, t.once));
                 }
@@ -729,7 +729,7 @@ fn smoke_every_map() {
                     break 'rounds;
                 }
             }
-            let armies: Vec<u8> = d.g.world.armies.iter().map(|a| a.id).filter(|&a| a != 0).collect();
+            let armies: Vec<u16> = d.g.world.armies.iter().map(|a| a.id).filter(|&a| a != 0).collect();
             for a in armies {
                 d.reach_army(a);
                 if d.ended.is_some() || started.elapsed().as_secs() > 240 {

@@ -183,12 +183,12 @@ impl Form {
 
     /// A unit slot: unit picker and two numbers (level/count or start/max).
     #[allow(clippy::too_many_arguments)]
-    pub fn slot(&mut self, k: &str, units: &[(i64, String)], unit: &mut u8, a: &mut u8, a_max: i64, b: &mut u8, b_max: i64) {
+    pub fn slot(&mut self, k: &str, units: &[(i64, String)], unit: &mut u16, a: &mut u8, a_max: i64, b: &mut u8, b_max: i64) {
         if self.shown(ROW) {
             let nw = 74.0;
             let uw = self.w - 2.0 * nw - 8.0;
             if let Some(n) = dropdown(&self.key(&format!("{k}u")), self.x, self.y, uw, *unit as i64, units) {
-                *unit = n as u8;
+                *unit = n as u16;
                 self.mark(&format!("{k}u"));
             }
             if let Some(n) = number_field(&self.key(&format!("{k}a")), self.x + uw + 4.0, self.y, nw, *a as i64, 0, a_max) {

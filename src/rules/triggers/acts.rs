@@ -46,7 +46,7 @@ impl Game {
             Act::Dialog(id) => self.open_dialog(id, story),
             Act::GiveGold(n) => self.add_gold(*n),
             Act::GiveItem(item, who) => self.give_package_item(*item, *who),
-            Act::GiveUnit(unit, named) => self.add_unit(unit.0 as u8, *named, None),
+            Act::GiveUnit(unit, named) => self.add_unit(unit.0 as u16, *named, None),
             Act::GiveXp(n, who) => self.give_package_xp(*n, *who),
             Act::Spawn { army, at, faction, model, troops } => self.spawn_package_army(*army, *at, *faction, *model, troops),
             Act::RemoveArmy(id) => self.deactivate_army(*id),
@@ -75,7 +75,7 @@ impl Game {
                 }
                 self.recount_if_hero(*who);
             }
-            Act::ForgetSpell(s) => self.forget_spell(*s as u8),
+            Act::ForgetSpell(s) => self.forget_spell(*s as u16),
             Act::ArmyGoal { army, goal } => {
                 if self.set_army_goal(*army, goal.clone()) {
                     let name = story.army_names.get(army).cloned().unwrap_or_else(|| army.to_string());
@@ -256,7 +256,7 @@ impl Game {
     }
 
     /// `remove_unit`: the named character leaves the holder; his worn items go to the pack.
-    fn remove_named(&mut self, named: u8, who: Who) {
+    fn remove_named(&mut self, named: u16, who: Who) {
         let mut worn: Vec<ItemId> = Vec::new();
         match who {
             Who::Player | Who::Pack | Who::Named(_) => {
@@ -504,7 +504,7 @@ mod tests {
         g.act(&Act::Cast { spell, who: Who::Player, until: Until::Permanent }, &s, &mut q);
         assert!(g.holds(&Cond::HasSpell { spell, who: Who::Player, all: false }));
         g.act(&Act::ForgetSpell(spell), &s, &mut q);
-        assert!(!g.spells.contains(&(spell as u8)));
+        assert!(!g.spells.contains(&(spell as u16)));
     }
 
     #[test]

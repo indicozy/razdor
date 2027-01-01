@@ -38,8 +38,8 @@ pub const OWNERS: [(u8, &str); 7] =
 pub const ARCHETYPES: [&str; 4] = [n_("Every hero"), n_("Knight"), n_("Archmage"), n_("Ranger")];
 
 /// Special "units removed" entries (bytes 105–108).
-pub const REMOVE_ADDED_UNIT: u8 = 0xFE;
-pub const REMOVE_ANY_UNIT: u8 = 0xFF;
+pub const REMOVE_ADDED_UNIT: u16 = 0xFE;
+pub const REMOVE_ANY_UNIT: u16 = 0xFF;
 
 /// Pictures (byte 82) besides unit portraits.
 pub const PICTURE_DEFEAT: u8 = 200;

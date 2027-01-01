@@ -28,6 +28,7 @@ pub fn dump(s: &Scenario) -> Vec<String> {
         named_characters,
         scenario_picture,
         long_events,
+        wide: _,
     } = s;
     let mut lines = Vec::new();
     dump_header(&mut lines, "header", header);
@@ -1017,6 +1018,7 @@ mod tests {
             named_characters: vec![NamedCharacter { unit: 74, name: "Hero".to_string() }],
             scenario_picture: Some(vec![1, 2, 3]),
             long_events: vec![],
+            wide: Default::default(),
         }
     }
 

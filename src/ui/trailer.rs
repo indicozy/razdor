@@ -605,7 +605,7 @@ fn resolve(game: &Game, t: Target) -> Option<(f32, f32)> {
 
 /// The army a target names, when the map has no such army any more (a clash can remove one without
 /// a report).
-fn gone_army(game: &Game, t: Target) -> Option<u8> {
+fn gone_army(game: &Game, t: Target) -> Option<u16> {
     match t {
         Target::Army(id, _, _) if !game.world.armies.iter().any(|a| a.id == id) => Some(id),
         _ => None,

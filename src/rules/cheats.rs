@@ -482,11 +482,11 @@ fn run_on_game(cheat: &Cheat, game: &mut Game) -> Result<Done, String> {
         }
         Cheat::Spell(q) => {
             let (id, name, hits) = find_spell(&c, q)?;
-            let Ok(byte) = u8::try_from(id) else { return Err(trf!("Nothing has id {id}.", id)) };
+            let Ok(number) = u16::try_from(id) else { return Err(trf!("Nothing has id {id}.", id)) };
             if game.knows_spell(id) {
                 return Err(trf!("{spell} is in the book already.", spell = name));
             }
-            game.spells.push(byte);
+            game.spells.push(number);
             Done::line(trf!("{spell} is written into the book.", spell = among(&name, hits)))
         }
         Cheat::Unit(q, level) => {

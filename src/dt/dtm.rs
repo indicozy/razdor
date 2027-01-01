@@ -7,6 +7,7 @@
 //! [`Scenario::to_payload`] rebuilds the original payload exactly.
 
 use super::{container, text, DtError};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// First bytes of the uncompressed payload.
@@ -19,6 +20,10 @@ pub const TEXT_MARKER: &[u8; 8] = b"\x08>-Text-";
 pub const CONTAINER_VERSION: u16 = 19;
 /// Signature of the beta's long event list block (beta fix97: 0x48b6dae).
 pub const LONG_EVENTS_MARK: &[u8; 8] = b"DTELEL01";
+/// Signature of the beta's wide-map side block (beta 1.2.1: 0xc2aebd).
+pub const DTWX_MARK: &[u8; 4] = b"DTWX";
+/// Signature of the beta's wide-map pick block (beta 1.2.1: 0xc2ac18).
+pub const DTPL_MARK: &[u8; 4] = b"DTPL";
 
 pub const OBJECT_SIZE: usize = 6;
 pub const BUILDING_SIZE: usize = 358;
@@ -66,7 +71,7 @@ impl Rec<'_> {
     fn troops(&self, o: usize) -> [Troop; 6] {
         std::array::from_fn(|k| {
             let [unit, level, count] = self.arr(o + 3 * k);
-            Troop { unit, level, count }
+            Troop { unit: u16::from(unit), level, count }
         })
     }
 }
@@ -105,8 +110,19 @@ impl Put<'_> {
     }
     fn troops(&mut self, o: usize, v: &[Troop; 6]) {
         for (k, t) in v.iter().enumerate() {
-            self.bytes(o + 3 * k, &[t.unit, t.level, t.count]);
+            self.bytes(o + 3 * k, &[byte(t.unit), t.level, t.count]);
         }
+    }
+}
+
+/// A wide map field kept in one byte: `v` when it fits, else 255 with a debug assert. A
+/// parsed Scenario never holds more here; only the copy the game plays is widened (part 3).
+fn byte(v: u16) -> u8 {
+    if v <= 255 {
+        v as u8
+    } else {
+        debug_assert!(false, "wide map field {} does not fit in a byte", v);
+        255
     }
 }
 
@@ -176,7 +192,7 @@ impl GameDate {
 /// A unit slot: type, level and number of units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Troop {
-    pub unit: u8,
+    pub unit: u16,
     /// Level (L: the format doc is not sure which of level/count is which).
     pub level: u8,
     pub count: u8,
@@ -191,7 +207,7 @@ impl Troop {
 /// A barracks slot: unit type, stock at start, maximum stock (stored like a [`Troop`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RecruitSlot {
-    pub unit: u8,
+    pub unit: u16,
     pub start_count: u8,
     pub max_count: u8,
 }
@@ -209,7 +225,7 @@ pub struct HeroPreset {
     /// 12: starting mana, differing by class (C: signed 16-bit).
     pub mana: u32,
     /// 16: starting building (1-based, 0 = none).
-    pub start_building: u8,
+    pub start_building: u16,
     /// 17: always 0 (U).
     pub unknown_17: [u8; 2],
     /// 19: starting troops.
@@ -218,9 +234,9 @@ pub struct HeroPreset {
     pub x: u16,
     pub y: u16,
     /// 41: starting artifacts (GlobalIndex, 0 = none) (L).
-    pub artifacts: [u8; 3],
+    pub artifacts: [u16; 3],
     /// 44: starting spells (1-based spell index, 0 = none) (L).
-    pub spells: [u8; 6],
+    pub spells: [u16; 6],
 }
 
 impl HeroPreset {
@@ -240,13 +256,13 @@ impl HeroPreset {
             unknown_4: r.u32(4),
             gold: r.u32(8),
             mana: r.u32(12),
-            start_building: r.u8(16),
+            start_building: r.u8(16) as u16,
             unknown_17: r.arr(17),
             troops: r.troops(19),
             x: r.u16(37),
             y: r.u16(39),
-            artifacts: r.arr(41),
-            spells: r.arr(44),
+            artifacts: r.arr(41).map(u16::from),
+            spells: r.arr(44).map(u16::from),
         }
     }
 
@@ -255,13 +271,13 @@ impl HeroPreset {
         p.u32(4, self.unknown_4);
         p.u32(8, self.gold);
         p.u32(12, self.mana);
-        p.u8(16, self.start_building);
+        p.u8(16, byte(self.start_building));
         p.bytes(17, &self.unknown_17);
         p.troops(19, &self.troops);
         p.u16(37, self.x);
         p.u16(39, self.y);
-        p.bytes(41, &self.artifacts);
-        p.bytes(44, &self.spells);
+        p.bytes(41, &self.artifacts.map(byte));
+        p.bytes(44, &self.spells.map(byte));
     }
 }
 
@@ -538,7 +554,7 @@ pub struct Building {
     /// 291: always 0 (U).
     pub unknown_291: u8,
     /// 292: owner army id; 0xFF = none (the neutral owner applies).
-    pub owner_army: u8,
+    pub owner_army: u16,
     /// 293: linked building (1-based): a village's castle; a dungeon entrance's target (L).
     pub linked_building: u8,
     /// 294: has barracks.
@@ -550,7 +566,7 @@ pub struct Building {
     /// 302: always 0 (U).
     pub unknown_302: [u8; 6],
     /// 308: spells for sale (1-based spell index, 0 = none).
-    pub spells_for_sale: [u8; 6],
+    pub spells_for_sale: [u16; 6],
     /// 314: garrison.
     pub garrison: [Troop; 6],
     /// 332: extra garrison defence.
@@ -609,13 +625,13 @@ impl Building {
             size_x: r.u8(289),
             size_y: r.u8(290),
             unknown_291: r.u8(291),
-            owner_army: r.u8(292),
+            owner_army: r.u8(292) as u16,
             linked_building: r.u8(293),
             has_barracks: r.u8(294),
             random_artifacts_for_sale: r.u8(295),
             stale_artifacts: r.arr(296),
             unknown_302: r.arr(302),
-            spells_for_sale: r.arr(308),
+            spells_for_sale: r.arr(308).map(u16::from),
             garrison: r.troops(314),
             garrison_extra_defence: r.u8(332),
             price_min: r.u16(333),
@@ -652,13 +668,13 @@ impl Building {
         p.u8(289, self.size_x);
         p.u8(290, self.size_y);
         p.u8(291, self.unknown_291);
-        p.u8(292, self.owner_army);
+        p.u8(292, byte(self.owner_army));
         p.u8(293, self.linked_building);
         p.u8(294, self.has_barracks);
         p.u8(295, self.random_artifacts_for_sale);
         p.bytes(296, &self.stale_artifacts);
         p.bytes(302, &self.unknown_302);
-        p.bytes(308, &self.spells_for_sale);
+        p.bytes(308, &self.spells_for_sale.map(byte));
         p.troops(314, &self.garrison);
         p.u8(332, self.garrison_extra_defence);
         p.u16(333, self.price_min);
@@ -705,7 +721,7 @@ impl Building {
     }
 
     /// Owner army id, `None` for the neutral owner.
-    pub fn owner(&self) -> Option<u8> {
+    pub fn owner(&self) -> Option<u16> {
         (self.owner_army != 0xFF).then_some(self.owner_army)
     }
 }
@@ -781,9 +797,9 @@ pub struct Army {
     /// 21: always 0 (U).
     pub unknown_21: [u8; 4],
     /// 25: home building (1-based, 0 = none).
-    pub home_building: u8,
+    pub home_building: u16,
     /// 26: leader unit id.
-    pub leader_unit: u8,
+    pub leader_unit: u16,
     /// 27: leader level (L).
     pub leader_level: u8,
     /// 28: troops.
@@ -791,11 +807,11 @@ pub struct Army {
     /// 46: always 0 (U).
     pub unknown_46: [u8; 4],
     /// 50: artifacts carried (GlobalIndex, 0 = none).
-    pub artifacts: [u8; 3],
+    pub artifacts: [u16; 3],
     /// 53: always 0 (U).
     pub unknown_53: [u8; 5],
     /// 58: named character (1-based index into the named characters, 0 = none).
-    pub named_character: u8,
+    pub named_character: u16,
     /// 59: behaviour style: 0 feudal, 1 rogue, 2 peasant (L: it matches the map model of every
     /// model 4, 5 and 6 army of the shipped maps, and model-7 armies carry it too).
     pub behaviour: u8,
@@ -841,7 +857,7 @@ pub struct Army {
     /// 83: respawn the whole army, not only the leader.
     pub respawn_all: u8,
     /// 84: spell cast on the army (1-based spell index).
-    pub spell: u8,
+    pub spell: u16,
     /// 85: target model: 0 standard, 1 aggressive, 2 passive, 3 hoarding, 4 trading.
     pub target_model: u8,
     /// 86: always 0 (U).
@@ -868,14 +884,14 @@ impl Army {
             gold_income: r.u16(17),
             hire_bonus_exp: r.u16(19),
             unknown_21: r.arr(21),
-            home_building: r.u8(25),
-            leader_unit: r.u8(26),
+            home_building: r.u8(25) as u16,
+            leader_unit: r.u8(26) as u16,
             leader_level: r.u8(27),
             troops: r.troops(28),
             unknown_46: r.arr(46),
-            artifacts: r.arr(50),
+            artifacts: r.arr(50).map(u16::from),
             unknown_53: r.arr(53),
-            named_character: r.u8(58),
+            named_character: r.u8(58) as u16,
             behaviour: r.u8(59),
             patrols: r.u8(60),
             patrol_radius: r.u8(61),
@@ -897,7 +913,7 @@ impl Army {
             no_building_interest: r.u8(81),
             garrison_strength: r.u8(82),
             respawn_all: r.u8(83),
-            spell: r.u8(84),
+            spell: r.u8(84) as u16,
             target_model: r.u8(85),
             unknown_86: r.arr(86),
             ..Army::default()
@@ -918,14 +934,14 @@ impl Army {
         p.u16(17, self.gold_income);
         p.u16(19, self.hire_bonus_exp);
         p.bytes(21, &self.unknown_21);
-        p.u8(25, self.home_building);
-        p.u8(26, self.leader_unit);
+        p.u8(25, byte(self.home_building));
+        p.u8(26, byte(self.leader_unit));
         p.u8(27, self.leader_level);
         p.troops(28, &self.troops);
         p.bytes(46, &self.unknown_46);
-        p.bytes(50, &self.artifacts);
+        p.bytes(50, &self.artifacts.map(byte));
         p.bytes(53, &self.unknown_53);
-        p.u8(58, self.named_character);
+        p.u8(58, byte(self.named_character));
         p.u8(59, self.behaviour);
         p.u8(60, self.patrols);
         p.u8(61, self.patrol_radius);
@@ -947,7 +963,7 @@ impl Army {
         p.u8(81, self.no_building_interest);
         p.u8(82, self.garrison_strength);
         p.u8(83, self.respawn_all);
-        p.u8(84, self.spell);
+        p.u8(84, byte(self.spell));
         p.u8(85, self.target_model);
         p.bytes(86, &self.unknown_86);
     }
@@ -1074,7 +1090,7 @@ pub struct EventConditions {
     /// 13: army strength.
     pub army_strength: i16,
     /// 15: army must be inactive.
-    pub army_inactive: u8,
+    pub army_inactive: u16,
     /// 18: check "current stats".
     pub stats_check: u8,
     /// 19: level.
@@ -1085,21 +1101,21 @@ pub struct EventConditions {
     pub holiness_mana: i16,
     /// 29..36: building ownership.
     pub buildings_check: u8,
-    pub buildings: [u8; 3],
+    pub buildings: [u16; 3],
     /// 1 player, 2–5 green, blue, yellow, red, 6 "not the player" (L).
     pub buildings_owner: [u8; 3],
     /// 36..46: named squads in some army.
     pub units_check: u8,
-    pub units: [u8; 3],
-    pub units_named: [u8; 3],
+    pub units: [u16; 3],
+    pub units_named: [u16; 3],
     pub units_owner: [u8; 3],
     /// 46..53: artifacts.
     pub artifacts_check: u8,
-    pub artifacts: [u8; 3],
+    pub artifacts: [u16; 3],
     pub artifacts_owner: [u8; 3],
     /// 53..56: player defeated armies.
     pub defeated_check: u8,
-    pub defeated_armies: [u8; 2],
+    pub defeated_armies: [u16; 2],
     /// 56..61: events happened with answer yes.
     pub happened_yes_check: u8,
     pub happened_yes: [u16; 2],
@@ -1108,25 +1124,25 @@ pub struct EventConditions {
     pub not_happened: [u16; 2],
     /// 66..69: armies beaten by anyone.
     pub beaten_check: u8,
-    pub beaten_armies: [u8; 2],
+    pub beaten_armies: [u16; 2],
     /// 69..74: events happened with answer no.
     pub happened_no_check: u8,
     pub happened_no: [u16; 2],
     /// 74: meet army.
-    pub meet_army: u8,
+    pub meet_army: u16,
     /// 75: army is active.
-    pub army_active: u8,
+    pub army_active: u16,
     /// 76: ask a yes/no question.
     pub confirm_question: u8,
     /// 146: army is in its home building.
-    pub army_at_home: u8,
+    pub army_at_home: u16,
 }
 
 /// Event results.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventResults {
     /// 16: army whose patrol changes.
-    pub patrol_army: u8,
+    pub patrol_army: u16,
     /// 17: patrol delta (a community opcode selector as well).
     pub patrol_delta: i8,
     /// 77: relative event.
@@ -1134,7 +1150,7 @@ pub struct EventResults {
     /// 79: relative event delay in hours.
     pub relative_delay_hours: u16,
     /// 81: spell to activate on the player.
-    pub cast_spell: u8,
+    pub cast_spell: u16,
     /// 82: picture: 200 defeat, 201 victory, otherwise a unit id.
     pub picture: u8,
     /// 83: experience change.
@@ -1144,23 +1160,23 @@ pub struct EventResults {
     /// 89: mana change.
     pub mana: i16,
     /// 93: spells learned.
-    pub spells_learned: [u8; 4],
+    pub spells_learned: [u16; 4],
     /// 97: units added.
-    pub units_add: [u8; 4],
+    pub units_add: [u16; 4],
     /// 101: named characters for the added units.
-    pub units_add_named: [u8; 4],
+    pub units_add_named: [u16; 4],
     /// 105: units removed (0xFE "added by an event", 0xFF "any unit").
-    pub units_remove: [u8; 4],
+    pub units_remove: [u16; 4],
     /// 109: named characters for the removed units.
-    pub units_remove_named: [u8; 4],
+    pub units_remove_named: [u16; 4],
     /// 113: artifacts gained.
-    pub artifacts_add: [u8; 4],
+    pub artifacts_add: [u16; 4],
     /// 117: artifacts lost.
-    pub artifacts_remove: [u8; 4],
+    pub artifacts_remove: [u16; 4],
     /// 121: armies activated.
-    pub activate_armies: [u8; 2],
+    pub activate_armies: [u16; 2],
     /// 123: army deactivated.
-    pub deactivate_army: u8,
+    pub deactivate_army: u16,
     /// 124: quest completed (event id).
     pub completes_quest: u16,
     /// 126: delay in hours.
@@ -1168,21 +1184,21 @@ pub struct EventResults {
     /// 128: lanterns lit (point ids).
     pub light_lanterns: [u16; 4],
     /// 136: army that removed units go to.
-    pub removed_units_to_army: u8,
+    pub removed_units_to_army: u16,
     /// 137: new hero class (unit id).
-    pub new_hero_class: u8,
+    pub new_hero_class: u16,
     /// 138: chained (subordinate) event, run at once.
     pub chained_event: u16,
     /// 142: army that added units are taken from.
-    pub units_from_army: u8,
+    pub units_from_army: u16,
     /// 143: move that army to the hero.
     pub move_to_hero: u8,
     /// 144: show army.
-    pub show_army: u8,
+    pub show_army: u16,
     /// 145: a condition: the hero has exactly 1 HP (the original never sets HP from it).
     pub hero_one_hp: u8,
     /// 147: start a battle with this army.
-    pub start_battle_with: u8,
+    pub start_battle_with: u16,
     /// 148: "no meeting with army" (also a community opcode switch).
     pub no_meeting: u8,
     /// 149: repeat after a yes answer.
@@ -1330,66 +1346,66 @@ impl Event {
         let conditions = EventConditions {
             squad_count: r.i16(11),
             army_strength: r.i16(13),
-            army_inactive: r.u8(15),
+            army_inactive: r.u8(15) as u16,
             stats_check: r.u8(18),
             level: r.i16(19),
             gold: r.i16(21),
             holiness_mana: r.i16(25),
             buildings_check: r.u8(29),
-            buildings: r.arr(30),
+            buildings: r.arr(30).map(u16::from),
             buildings_owner: r.arr(33),
             units_check: r.u8(36),
-            units: r.arr(37),
-            units_named: r.arr(40),
+            units: r.arr(37).map(u16::from),
+            units_named: r.arr(40).map(u16::from),
             units_owner: r.arr(43),
             artifacts_check: r.u8(46),
-            artifacts: r.arr(47),
+            artifacts: r.arr(47).map(u16::from),
             artifacts_owner: r.arr(50),
             defeated_check: r.u8(53),
-            defeated_armies: r.arr(54),
+            defeated_armies: r.arr(54).map(u16::from),
             happened_yes_check: r.u8(56),
             happened_yes: r.u16s(57),
             not_happened_check: r.u8(61),
             not_happened: r.u16s(62),
             beaten_check: r.u8(66),
-            beaten_armies: r.arr(67),
+            beaten_armies: r.arr(67).map(u16::from),
             happened_no_check: r.u8(69),
             happened_no: r.u16s(70),
-            meet_army: r.u8(74),
-            army_active: r.u8(75),
+            meet_army: r.u8(74) as u16,
+            army_active: r.u8(75) as u16,
             confirm_question: r.u8(76),
-            army_at_home: r.u8(146),
+            army_at_home: r.u8(146) as u16,
         };
         let results = EventResults {
-            patrol_army: r.u8(16),
+            patrol_army: r.u8(16) as u16,
             patrol_delta: r.i8(17),
             relative_event: r.u16(77),
             relative_delay_hours: r.u16(79),
-            cast_spell: r.u8(81),
+            cast_spell: r.u8(81) as u16,
             picture: r.u8(82),
             experience: r.i16(83),
             gold: r.i16(85),
             mana: r.i16(89),
-            spells_learned: r.arr(93),
-            units_add: r.arr(97),
-            units_add_named: r.arr(101),
-            units_remove: r.arr(105),
-            units_remove_named: r.arr(109),
-            artifacts_add: r.arr(113),
-            artifacts_remove: r.arr(117),
-            activate_armies: r.arr(121),
-            deactivate_army: r.u8(123),
+            spells_learned: r.arr(93).map(u16::from),
+            units_add: r.arr(97).map(u16::from),
+            units_add_named: r.arr(101).map(u16::from),
+            units_remove: r.arr(105).map(u16::from),
+            units_remove_named: r.arr(109).map(u16::from),
+            artifacts_add: r.arr(113).map(u16::from),
+            artifacts_remove: r.arr(117).map(u16::from),
+            activate_armies: r.arr(121).map(u16::from),
+            deactivate_army: r.u8(123) as u16,
             completes_quest: r.u16(124),
             delay_hours: r.u16(126),
             light_lanterns: r.u16s(128),
-            removed_units_to_army: r.u8(136),
-            new_hero_class: r.u8(137),
+            removed_units_to_army: r.u8(136) as u16,
+            new_hero_class: r.u8(137) as u16,
             chained_event: r.u16(138),
-            units_from_army: r.u8(142),
+            units_from_army: r.u8(142) as u16,
             move_to_hero: r.u8(143),
-            show_army: r.u8(144),
+            show_army: r.u8(144) as u16,
             hero_one_hp: r.u8(145),
-            start_battle_with: r.u8(147),
+            start_battle_with: r.u8(147) as u16,
             no_meeting: r.u8(148),
             repeat_after_yes: r.u8(149),
         };
@@ -1427,8 +1443,8 @@ impl Event {
         p.u8(10, self.archetype);
         p.i16(11, c.squad_count);
         p.i16(13, c.army_strength);
-        p.u8(15, c.army_inactive);
-        p.u8(16, s.patrol_army);
+        p.u8(15, byte(c.army_inactive));
+        p.u8(16, byte(s.patrol_army));
         p.i8(17, s.patrol_delta);
         p.u8(18, c.stats_check);
         p.i16(19, c.level);
@@ -1437,60 +1453,60 @@ impl Event {
         p.i16(25, c.holiness_mana);
         p.bytes(27, &self.unknown_27);
         p.u8(29, c.buildings_check);
-        p.bytes(30, &c.buildings);
+        p.bytes(30, &c.buildings.map(byte));
         p.bytes(33, &c.buildings_owner);
         p.u8(36, c.units_check);
-        p.bytes(37, &c.units);
-        p.bytes(40, &c.units_named);
+        p.bytes(37, &c.units.map(byte));
+        p.bytes(40, &c.units_named.map(byte));
         p.bytes(43, &c.units_owner);
         p.u8(46, c.artifacts_check);
-        p.bytes(47, &c.artifacts);
+        p.bytes(47, &c.artifacts.map(byte));
         p.bytes(50, &c.artifacts_owner);
         p.u8(53, c.defeated_check);
-        p.bytes(54, &c.defeated_armies);
+        p.bytes(54, &c.defeated_armies.map(byte));
         p.u8(56, c.happened_yes_check);
         p.u16s(57, &c.happened_yes);
         p.u8(61, c.not_happened_check);
         p.u16s(62, &c.not_happened);
         p.u8(66, c.beaten_check);
-        p.bytes(67, &c.beaten_armies);
+        p.bytes(67, &c.beaten_armies.map(byte));
         p.u8(69, c.happened_no_check);
         p.u16s(70, &c.happened_no);
-        p.u8(74, c.meet_army);
-        p.u8(75, c.army_active);
+        p.u8(74, byte(c.meet_army));
+        p.u8(75, byte(c.army_active));
         p.u8(76, c.confirm_question);
         p.u16(77, s.relative_event);
         p.u16(79, s.relative_delay_hours);
-        p.u8(81, s.cast_spell);
+        p.u8(81, byte(s.cast_spell));
         p.u8(82, s.picture);
         p.i16(83, s.experience);
         p.i16(85, s.gold);
         p.bytes(87, &self.unknown_87);
         p.i16(89, s.mana);
         p.bytes(91, &self.unknown_91);
-        p.bytes(93, &s.spells_learned);
-        p.bytes(97, &s.units_add);
-        p.bytes(101, &s.units_add_named);
-        p.bytes(105, &s.units_remove);
-        p.bytes(109, &s.units_remove_named);
-        p.bytes(113, &s.artifacts_add);
-        p.bytes(117, &s.artifacts_remove);
-        p.bytes(121, &s.activate_armies);
-        p.u8(123, s.deactivate_army);
+        p.bytes(93, &s.spells_learned.map(byte));
+        p.bytes(97, &s.units_add.map(byte));
+        p.bytes(101, &s.units_add_named.map(byte));
+        p.bytes(105, &s.units_remove.map(byte));
+        p.bytes(109, &s.units_remove_named.map(byte));
+        p.bytes(113, &s.artifacts_add.map(byte));
+        p.bytes(117, &s.artifacts_remove.map(byte));
+        p.bytes(121, &s.activate_armies.map(byte));
+        p.u8(123, byte(s.deactivate_army));
         p.u16(124, s.completes_quest);
         p.u16(126, s.delay_hours);
         p.u16s(128, &s.light_lanterns);
-        p.u8(136, s.removed_units_to_army);
-        p.u8(137, s.new_hero_class);
+        p.u8(136, byte(s.removed_units_to_army));
+        p.u8(137, byte(s.new_hero_class));
         p.u16(138, s.chained_event);
         p.u8(140, self.subordinate);
         p.u8(141, self.once);
-        p.u8(142, s.units_from_army);
+        p.u8(142, byte(s.units_from_army));
         p.u8(143, s.move_to_hero);
-        p.u8(144, s.show_army);
+        p.u8(144, byte(s.show_army));
         p.u8(145, s.hero_one_hp);
-        p.u8(146, c.army_at_home);
-        p.u8(147, s.start_battle_with);
+        p.u8(146, byte(c.army_at_home));
+        p.u8(147, byte(s.start_battle_with));
         p.u8(148, s.no_meeting);
         p.u8(149, s.repeat_after_yes);
         p.u8(150, self.generate_battle_army);
@@ -1555,7 +1571,7 @@ impl Event {
 /// A named character (именной персонаж): its class and name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedCharacter {
-    pub unit: u8,
+    pub unit: u16,
     pub name: String,
 }
 
@@ -1581,6 +1597,81 @@ pub struct Scenario {
     /// The beta's long event pool (beta fix97: 0x48b6dae): the "DTELEL01" block after the
     /// pictures, empty when the map has none.
     pub long_events: Vec<u16>,
+    /// The beta's wide-map blocks (beta 1.2.1: 0xc2aebd, 0xc2ac18): side flags and the
+    /// artefact, spell and unit lists, empty when the map has none. Nothing reads them yet
+    /// and the writer does not write them back.
+    pub wide: WideBlocks,
+}
+
+/// The beta's wide-map blocks (beta 1.2.1: 0xc2aebd, 0xc2ac18), read from the tail after
+/// the pictures: the side flags of the "DTWX" records and the three word lists of "DTPL".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WideBlocks {
+    sides: BTreeMap<(u8, u16, u16), u8>,
+    artefacts: Vec<u16>,
+    spells: Vec<u16>,
+    units: Vec<u16>,
+}
+
+impl WideBlocks {
+    /// Kinds 3 and 5 share one table for the offsets of the event record itself (0xc2afe9).
+    fn key(kind: u8, index: u16, offset: u16) -> (u8, u16, u16) {
+        (if kind == 5 && offset < 0xab { 3 } else { kind }, index, offset)
+    }
+
+    /// The side of one record, 0 when the block has none (beta 1.2.1: 0xc2aebd).
+    pub fn side(&self, kind: u8, index: u16, offset: u16) -> u8 {
+        self.sides.get(&Self::key(kind, index, offset)).copied().unwrap_or(0)
+    }
+
+    /// The side of a record whose offset is not looked at (the presets' start buildings).
+    pub(super) fn any_side(&self, kind: u8, index: u16) -> u8 {
+        self.sides.range((kind, index, 0)..=(kind, index, u16::MAX)).next_back().map_or(0, |(_, &s)| s)
+    }
+
+    /// The highest number of a `kind` record within `first..=last`.
+    pub(super) fn last_index(&self, kind: u8, first: u16, last: u16) -> Option<u16> {
+        self.sides.range((kind, first, 0)..=(kind, last, u16::MAX)).next_back().map(|(&(_, n, _), _)| n)
+    }
+
+    pub(super) fn artefact_list(&self) -> &[u16] {
+        &self.artefacts
+    }
+
+    pub(super) fn spell_list(&self) -> &[u16] {
+        &self.spells
+    }
+
+    pub(super) fn unit_list(&self) -> &[u16] {
+        &self.units
+    }
+
+    /// A list value: `b` 0 is nothing; a side above 0 adds 255 per side; on side 0 the list
+    /// entry `b` (entries count from 1), or `b` itself when the list has no such entry or
+    /// that entry is 0 (beta 1.2.1: 0xc2ac18).
+    pub fn value(&self, list: &[u16], b: u16, side: u8) -> u16 {
+        if b == 0 {
+            return 0;
+        }
+        if side != 0 {
+            return b.wrapping_add(255 * u16::from(side));
+        }
+        match list.get(b as usize - 1) {
+            Some(&entry) if entry != 0 => entry,
+            _ => b,
+        }
+    }
+
+    /// The same without a list (beta 1.2.1: 0xc2ac18).
+    pub fn plain(&self, b: u16, side: u8) -> u16 {
+        if b == 0 {
+            return 0;
+        }
+        if side != 0 {
+            return b.wrapping_add(255 * u16::from(side));
+        }
+        b
+    }
 }
 
 /// Sequential reader over the payload.
@@ -1639,6 +1730,66 @@ fn read_long_events(rest: &[u8]) -> Vec<u16> {
         return rest[entries..end].chunks_exact(2).map(|e| u16::from_le_bytes(e.try_into().unwrap())).collect();
     }
     Vec::new()
+}
+
+/// The beta's wide-map blocks (beta 1.2.1: 0xc2aebd, 0xc2ac18) in the same tail after the
+/// pictures: a "DTWX" block and a "DTPL" block, in any order, each searched one byte at a
+/// time from the same start. Only the first signature of each counts: when its count is above
+/// the cap or it runs past the end of the data, the map has no such block (0xc2af3f, 0xc2af4f,
+/// 0xc2ac84). Never an error, never a big allocation.
+fn read_wide_blocks(rest: &[u8]) -> WideBlocks {
+    let mut wide = WideBlocks::default();
+    read_dtwx(rest, &mut wide);
+    read_dtpl(rest, &mut wide);
+    wide
+}
+
+/// The bytes after the first `mark` in `rest`.
+fn after_mark<'a>(rest: &'a [u8], mark: &[u8; 4]) -> Option<&'a [u8]> {
+    rest.windows(4).position(|w| w == mark).map(|i| &rest[i + 4..])
+}
+
+/// The "DTWX" block (beta 1.2.1: 0xc2aebd): the signature, a u32 ignored, a u32 count and
+/// `count` records of 6 bytes (kind u8, index u16, offset u16, side u8). A record written
+/// twice: the later one wins, a side of 0 too (0xc2b001).
+fn read_dtwx(rest: &[u8], wide: &mut WideBlocks) {
+    let Some(block) = after_mark(rest, DTWX_MARK) else { return };
+    let Some(count) = block.get(4..8) else { return };
+    let count = u32::from_le_bytes(count.try_into().unwrap()) as usize;
+    if count > 0x20_0000 {
+        return;
+    }
+    let Some(records) = block.get(8..8 + count * 6) else { return };
+    for r in records.chunks_exact(6) {
+        let index = u16::from_le_bytes([r[1], r[2]]);
+        let offset = u16::from_le_bytes([r[3], r[4]]);
+        let key = WideBlocks::key(r[0], index, offset);
+        if r[5] == 0 {
+            wide.sides.remove(&key);
+        } else {
+            wide.sides.insert(key, r[5]);
+        }
+    }
+}
+
+/// The "DTPL" block (beta 1.2.1: 0xc2ac18): the signature, a u16 ignored, u16 a, b and c,
+/// then a words (artefacts), b words (spells) and c words (units). The original keeps the
+/// first 255 of each; a map's byte names no later one.
+fn read_dtpl(rest: &[u8], wide: &mut WideBlocks) {
+    let Some(block) = after_mark(rest, DTPL_MARK) else { return };
+    if block.len() < 8 {
+        return;
+    }
+    let word = |at: usize| u16::from_le_bytes([block[at], block[at + 1]]);
+    let counts = [2, 4, 6].map(|at| word(at) as usize);
+    if 8 + counts.iter().sum::<usize>() * 2 > block.len() {
+        return;
+    }
+    let mut at = 8;
+    for (list, n) in [&mut wide.artefacts, &mut wide.spells, &mut wide.units].into_iter().zip(counts) {
+        *list = (0..n.min(255)).map(|k| word(at + 2 * k)).collect();
+        at += 2 * n;
+    }
 }
 
 impl Scenario {
@@ -1741,7 +1892,7 @@ impl Scenario {
         }
         let mut named_characters = Vec::with_capacity(named_count as usize);
         for &unit in &header.named_character_slots[..named_count as usize] {
-            named_characters.push(NamedCharacter { unit, name: c.cstr() });
+            named_characters.push(NamedCharacter { unit: u16::from(unit), name: c.cstr() });
         }
 
         let scenario_picture = match picture_size {
@@ -1764,6 +1915,9 @@ impl Scenario {
             long_events.clear();
         }
 
+        // The beta's wide-map blocks in the same tail (beta 1.2.1: 0xc2aebd, 0xc2ac18).
+        let wide = read_wide_blocks(data.get(c.pos..).unwrap_or_default());
+
         Ok(Scenario {
             header,
             terrain,
@@ -1779,6 +1933,7 @@ impl Scenario {
             named_characters,
             scenario_picture,
             long_events,
+            wide,
         })
     }
 
@@ -1832,7 +1987,7 @@ impl Scenario {
         }
         let mut slots = hd.named_character_slots;
         for (slot, nc) in slots.iter_mut().zip(&self.named_characters) {
-            *slot = nc.unit;
+            *slot = byte(nc.unit);
         }
         p.u8(0xEE, self.named_characters.len() as u8);
         p.bytes(0xEF, &slots);
@@ -1881,7 +2036,9 @@ impl Scenario {
                 out.extend_from_slice(pic);
             }
         }
-        // The pool's block after the pictures (beta fix97: 0x48b6dae).
+        // The pool's block after the pictures (beta fix97: 0x48b6dae). The wide-map blocks
+        // are not written back yet (beta 1.2.1: 0xc2aebd, 0xc2ac18): a map that has them
+        // loses them on a write; a map without them keeps today's bytes.
         if !self.long_events.is_empty() {
             out.extend_from_slice(LONG_EVENTS_MARK);
             out.extend_from_slice(&(self.long_events.len() as u32).to_le_bytes());
@@ -2162,6 +2319,211 @@ mod tests {
         s.long_events = vec![7, 0, 9, 12];
         let bytes = s.to_payload();
         assert_eq!(Scenario::parse_payload(&bytes).unwrap(), s);
+    }
+
+    /// One "DTWX" record: kind u8, index u16, offset u16, side u8 (beta 1.2.1: 0xc2aebd).
+    fn wide_rec(kind: u8, index: u16, offset: u16, side: u8) -> [u8; 6] {
+        let mut r = [0u8; 6];
+        r[0] = kind;
+        r[1..3].copy_from_slice(&index.to_le_bytes());
+        r[3..5].copy_from_slice(&offset.to_le_bytes());
+        r[5] = side;
+        r
+    }
+
+    fn dtwx_block(records: &[[u8; 6]]) -> Vec<u8> {
+        let mut out = DTWX_MARK.to_vec();
+        out.extend_from_slice(&0u32.to_le_bytes()); // ignored
+        out.extend_from_slice(&(records.len() as u32).to_le_bytes());
+        for r in records {
+            out.extend_from_slice(r);
+        }
+        out
+    }
+
+    fn dtpl_block(artefacts: &[u16], spells: &[u16], units: &[u16]) -> Vec<u8> {
+        let mut out = DTPL_MARK.to_vec();
+        out.extend_from_slice(&0u16.to_le_bytes()); // ignored
+        for n in [artefacts.len(), spells.len(), units.len()] {
+            out.extend_from_slice(&(n as u16).to_le_bytes());
+        }
+        for w in artefacts.iter().chain(spells.iter()).chain(units.iter()) {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn wide_blocks_read_from_the_tail() {
+        // No block: the wide data stays empty.
+        assert_eq!(Scenario::parse_payload(&sample_payload()).unwrap().wide, WideBlocks::default());
+        // "DTWX" alone.
+        let mut bytes = sample_payload();
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4), wide_rec(5, 6, 7, 8)]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!((s.wide.side(1, 2, 3), s.wide.side(5, 6, 7), s.wide.side(9, 9, 9)), (4, 8, 0));
+        assert!(s.wide.artefacts.is_empty() && s.wide.spells.is_empty() && s.wide.units.is_empty());
+        // "DTPL" alone.
+        let mut bytes = sample_payload();
+        bytes.extend(dtpl_block(&[11, 12], &[13], &[14, 15, 16]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!(s.wide.artefacts, [11, 12]);
+        assert_eq!(s.wide.spells, [13]);
+        assert_eq!(s.wide.units, [14, 15, 16]);
+        assert!(s.wide.sides.is_empty());
+        // Both, one after the other.
+        let mut bytes = sample_payload();
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4)]));
+        bytes.extend(dtpl_block(&[11], &[12], &[13]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!(s.wide.side(1, 2, 3), 4);
+        assert_eq!(s.wide.artefacts, [11]);
+        assert_eq!(s.wide.spells, [12]);
+        assert_eq!(s.wide.units, [13]);
+    }
+
+    #[test]
+    fn wide_later_records_win_and_events_share_a_table() {
+        // A record written twice: the later one wins, a side of 0 too.
+        let mut bytes = sample_payload();
+        bytes.extend(dtwx_block(&[
+            wide_rec(1, 2, 3, 0),
+            wide_rec(7, 8, 9, 0),
+            wide_rec(1, 2, 3, 4),
+            wide_rec(1, 2, 3, 5),
+        ]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!(s.wide.side(1, 2, 3), 5);
+        assert_eq!(s.wide.side(7, 8, 9), 0);
+        assert_eq!(s.wide.sides.len(), 1);
+        // Kinds 3 and 5 are one table below offset 0xab, two above it.
+        let mut bytes = sample_payload();
+        bytes.extend(dtpl_block(&[11], &[], &[]));
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4), wide_rec(1, 2, 3, 0), wide_rec(5, 1, 0xaa, 6), wide_rec(5, 1, 0xab, 7)]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!(s.wide.side(1, 2, 3), 0);
+        assert_eq!((s.wide.side(3, 1, 0xaa), s.wide.side(5, 1, 0xaa)), (6, 6));
+        assert_eq!((s.wide.side(3, 1, 0xab), s.wide.side(5, 1, 0xab)), (0, 7));
+        // "DTPL" before "DTWX" is read too.
+        assert_eq!(s.wide.artefacts, [11]);
+    }
+
+    #[test]
+    fn wide_blocks_cut_or_broken_are_not_blocks() {
+        // "DTWX" with its last record cut in half.
+        let mut bytes = sample_payload();
+        let mut block = dtwx_block(&[wide_rec(1, 2, 3, 4), wide_rec(5, 6, 7, 8)]);
+        block.truncate(block.len() - 3);
+        bytes.extend(block);
+        let cut_sides = bytes;
+        // "DTPL" with its last word cut off.
+        let mut bytes = sample_payload();
+        let mut block = dtpl_block(&[11], &[12], &[13, 14]);
+        block.truncate(block.len() - 1);
+        bytes.extend(block);
+        // A signature with no room for its counts.
+        let mut bare = sample_payload();
+        bare.extend(b"DTWX");
+        bare.extend(b"DTPL");
+        for b in [cut_sides, bytes, bare] {
+            assert_eq!(Scenario::parse_payload(&b).unwrap().wide, WideBlocks::default());
+        }
+    }
+
+    #[test]
+    fn wide_blocks_with_a_bad_count_are_not_blocks() {
+        // A count above 0x200000: no block, a good one behind it is not looked for (0xc2af3f).
+        let mut bytes = sample_payload();
+        bytes.extend(b"DTWX");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0x200_001u32.to_le_bytes());
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4)]));
+        assert_eq!(Scenario::parse_payload(&bytes).unwrap().wide, WideBlocks::default());
+        // A count bigger than the file: the block never fits.
+        let mut bytes = sample_payload();
+        bytes.extend(b"DTWX");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&1000u32.to_le_bytes());
+        bytes.extend(wide_rec(1, 2, 3, 4));
+        bytes.extend(wide_rec(5, 6, 7, 8));
+        assert_eq!(Scenario::parse_payload(&bytes).unwrap().wide, WideBlocks::default());
+        // "DTPL" with more words than the file holds.
+        let mut bytes = sample_payload();
+        bytes.extend(b"DTPL");
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&65000u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&7u16.to_le_bytes());
+        assert_eq!(Scenario::parse_payload(&bytes).unwrap().wide, WideBlocks::default());
+    }
+
+    #[test]
+    fn wide_value_and_plain() {
+        let wide = WideBlocks::default();
+        // b 0 is nothing, on any side.
+        assert_eq!((wide.value(&[7], 0, 0), wide.value(&[7], 0, 1), wide.plain(0, 2)), (0, 0, 0));
+        // A side above 0 adds 255 per side, with a list or without.
+        assert_eq!(wide.value(&[50], 3, 1), 258);
+        assert_eq!(wide.value(&[50], 3, 2), 513);
+        assert_eq!(wide.plain(3, 1), 258);
+        assert_eq!(wide.plain(3, 2), 513);
+        // On side 0 with a list: entry b, counting from 1; a missing entry or a 0 entry: b.
+        let list = [7, 0, 9];
+        assert_eq!(wide.value(&list, 1, 0), 7);
+        assert_eq!(wide.value(&list, 2, 0), 2);
+        assert_eq!(wide.value(&list, 3, 0), 9);
+        assert_eq!(wide.value(&list, 4, 0), 4);
+        // On side 0 without a list: b itself.
+        assert_eq!(wide.plain(9, 0), 9);
+    }
+
+    /// The fields a beta map widens are single bytes in the file: 255 in every one of them is
+    /// read and written back to the same bytes.
+    #[test]
+    fn the_widened_fields_keep_their_byte_in_the_file() {
+        let mut s = Scenario::parse_payload(&sample_payload()).unwrap();
+        let p = &mut s.header.heroes[0];
+        (p.start_building, p.artifacts, p.spells) = (255, [255; 3], p.spells.map(|_| 255));
+        p.troops.iter_mut().for_each(|t| t.unit = 255);
+        let b = &mut s.buildings[0];
+        (b.owner_army, b.spells_for_sale) = (255, [255; 6]);
+        b.barracks.iter_mut().for_each(|r| r.unit = 255);
+        b.garrison.iter_mut().for_each(|t| t.unit = 255);
+        let a = &mut s.armies[0];
+        (a.home_building, a.leader_unit, a.artifacts, a.named_character) = (255, 255, [255; 3], 255);
+        a.troops.iter_mut().for_each(|t| t.unit = 255);
+        let c = &mut s.events[0].conditions;
+        (c.buildings, c.units, c.units_named, c.artifacts) = ([255; 3], [255; 3], [255; 3], [255; 3]);
+        (c.defeated_armies, c.beaten_armies) = ([255; 2], [255; 2]);
+        (c.meet_army, c.army_active, c.army_inactive, c.army_at_home) = (255, 255, 255, 255);
+        let r = &mut s.events[0].results;
+        (r.patrol_army, r.cast_spell, r.spells_learned) = (255, 255, [255; 4]);
+        (r.units_add, r.units_add_named, r.units_remove, r.units_remove_named) = ([255; 4], [255; 4], [255; 4], [255; 4]);
+        (r.artifacts_add, r.artifacts_remove, r.activate_armies) = ([255; 4], [255; 4], [255; 2]);
+        (r.deactivate_army, r.removed_units_to_army, r.new_hero_class) = (255, 255, 255);
+        (r.units_from_army, r.show_army, r.start_battle_with) = (255, 255, 255);
+        let bytes = s.to_payload();
+        assert_eq!(bytes.len(), sample_payload().len());
+        let back = Scenario::parse_payload(&bytes).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.to_payload(), bytes);
+    }
+
+    #[test]
+    fn wide_blocks_are_not_written_back() {
+        // A map without the blocks keeps today's bytes.
+        let plain = sample_payload();
+        assert_eq!(Scenario::parse_payload(&plain).unwrap().to_payload(), plain);
+        // A map with them: the writer drops the blocks, the rest of the map is kept.
+        let mut bytes = plain.clone();
+        bytes.extend(dtwx_block(&[wide_rec(1, 2, 3, 4)]));
+        bytes.extend(dtpl_block(&[11], &[12], &[13]));
+        let s = Scenario::parse_payload(&bytes).unwrap();
+        assert_ne!(s.wide, WideBlocks::default());
+        let back = Scenario::parse_payload(&s.to_payload()).unwrap();
+        assert_eq!(back.wide, WideBlocks::default());
+        assert_eq!(s.to_payload(), plain);
     }
 
     #[test]

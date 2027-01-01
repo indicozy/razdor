@@ -39,7 +39,7 @@ impl Unknown {
 
 /// The unit types and items of `s` that `content` does not have. An empty slot (0) names nothing.
 pub fn unknown(s: &Scenario, content: &Content) -> Unknown {
-    let (units, items) = references(s);
+    let (units, items) = references(&s.played(content.options.build));
     collect(units, items, content)
 }
 

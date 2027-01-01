@@ -418,4 +418,23 @@ mod tests {
         *bad.last_mut().unwrap() = 99;
         assert!(decode(&bad).is_err(), "an unknown action");
     }
+
+    #[test]
+    fn an_army_uid_past_255_reads_from_the_stored_bytes() {
+        // A beta 1.2.1 map's recording: a cast at an army whose uid is 300, two varint bytes.
+        // The version, one entry, a stamp of 0 and 0, a player's input, the cast (14) of spell
+        // 1 at an army (target kind 1) with the uid.
+        let bytes = [
+            STREAM_VERSION, // the version
+            0x01,          // one entry
+            0x00, 0x00,    // the stamp: stretch 0, ask 0
+            0x00,          // a player's input
+            0x0e,          // the cast
+            0x01,          // spell 1
+            0x01,          // the target: an army
+            0xac, 0x02,    // the uid 300
+        ];
+        let entry = Entry { at: Stamp { stretch: 0, ask: 0 }, input: Input::Player(PlayerAction::Cast { spell: 1, target: CastTarget::Army(300) }) };
+        assert_eq!(decode(&bytes), Ok(vec![entry]), "a uid past a byte reads as it is stored");
+    }
 }

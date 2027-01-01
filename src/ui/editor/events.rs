@@ -124,18 +124,18 @@ fn event_pair(f: &mut Form, k: &str, label: &str, check: &mut u8, ids: &mut [u16
     *ids = [a as u16, b as u16];
 }
 
-fn army_pair(f: &mut Form, k: &str, ids: &mut [u8; 2], armies: &Options) {
+fn army_pair(f: &mut Form, k: &str, ids: &mut [u16; 2], armies: &Options) {
     let (mut a, mut b) = (ids[0] as i64, ids[1] as i64);
     f.pick_row(k, &mut [(&mut a, armies, 1.0), (&mut b, armies, 1.0)]);
-    *ids = [a as u8, b as u8];
+    *ids = [a as u16, b as u16];
 }
 
-fn four_picks(f: &mut Form, k: &str, v: &mut [u8; 4], options: &Options) {
+fn four_picks(f: &mut Form, k: &str, v: &mut [u16; 4], options: &Options) {
     let mut x = v.map(|b| b as i64);
     let [a, b, c, d] = &mut x;
     f.pick_row(k, &mut [(a, options, 1.0), (b, options, 1.0)]);
     f.pick_row(&format!("{k}b"), &mut [(c, options, 1.0), (d, options, 1.0)]);
-    *v = x.map(|b| b as u8);
+    *v = x.map(|b| b as u16);
 }
 
 pub fn window(state: &mut EventsState, s: &Scenario, names: &Names) -> EventsAction {
@@ -396,7 +396,7 @@ fn tab_heroes(f: &mut Form, s: &Scenario, names: &Names, e: &mut Event) {
     for k in 0..3 {
         let (mut b, mut o) = (c.buildings[k] as i64, c.buildings_owner[k] as i64);
         f.pick_row(&format!("bld{k}"), &mut [(&mut b, &buildings, 2.0), (&mut o, &owners, 1.0)]);
-        (c.buildings[k], c.buildings_owner[k]) = (b as u8, o as u8);
+        (c.buildings[k], c.buildings_owner[k]) = (b as u16, o as u8);
     }
     f.heading(tr("Artefacts"));
     f.flag("art_c", tr("These artefacts are held by"), &mut c.artifacts_check);
@@ -404,7 +404,7 @@ fn tab_heroes(f: &mut Form, s: &Scenario, names: &Names, e: &mut Event) {
     for k in 0..3 {
         let (mut a, mut o) = (c.artifacts[k] as i64, c.artifacts_owner[k] as i64);
         f.pick_row(&format!("art{k}"), &mut [(&mut a, &arts, 2.0), (&mut o, &owners, 1.0)]);
-        (c.artifacts[k], c.artifacts_owner[k]) = (a as u8, o as u8);
+        (c.artifacts[k], c.artifacts_owner[k]) = (a as u16, o as u8);
     }
     f.heading(tr("Named squads"));
     f.flag("unit_c", tr("Squads of this unit and name are in the army of"), &mut c.units_check);
@@ -413,7 +413,7 @@ fn tab_heroes(f: &mut Form, s: &Scenario, names: &Names, e: &mut Event) {
     for k in 0..3 {
         let (mut u, mut n, mut o) = (c.units[k] as i64, c.units_named[k] as i64, c.units_owner[k] as i64);
         f.pick_row(&format!("unit{k}"), &mut [(&mut u, &units, 1.4), (&mut n, &named, 1.2), (&mut o, &owners, 1.0)]);
-        (c.units[k], c.units_named[k], c.units_owner[k]) = (u as u8, n as u8, o as u8);
+        (c.units[k], c.units_named[k], c.units_owner[k]) = (u as u16, n as u16, o as u8);
     }
     f.heading(tr("Armies"));
     let armies = army_options(s);
@@ -461,7 +461,7 @@ fn tab_result1(f: &mut Form, s: &Scenario, names: &Names, e: &mut Event) {
     for k in 0..4 {
         let (mut u, mut n) = (r.units_add[k] as i64, r.units_add_named[k] as i64);
         f.pick_row(&format!("add{k}"), &mut [(&mut u, &units, 1.0), (&mut n, &named, 1.0)]);
-        (r.units_add[k], r.units_add_named[k]) = (u as u8, n as u8);
+        (r.units_add[k], r.units_add_named[k]) = (u as u16, n as u16);
     }
     f.pick("from_army", tr("Taken from army"), &mut r.units_from_army, &army_options(s));
     f.heading(tr("Spells learned"));
@@ -482,7 +482,7 @@ fn tab_result2(f: &mut Form, s: &Scenario, names: &Names, e: &mut Event, picture
     for k in 0..4 {
         let (mut u, mut n) = (r.units_remove[k] as i64, r.units_remove_named[k] as i64);
         f.pick_row(&format!("rem{k}"), &mut [(&mut u, &removed, 1.0), (&mut n, &named, 1.0)]);
-        (r.units_remove[k], r.units_remove_named[k]) = (u as u8, n as u8);
+        (r.units_remove[k], r.units_remove_named[k]) = (u as u16, n as u16);
     }
     f.pick("to_army", tr("They go to army"), &mut r.removed_units_to_army, &armies);
     f.flag("to_hero", tr("Move that army to the hero"), &mut r.move_to_hero);

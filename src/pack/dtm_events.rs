@@ -53,7 +53,7 @@ pub struct ConditionsSpec {
     /// 13: army strength.
     pub army_strength: i16,
     /// 15: army must be inactive.
-    pub army_inactive: u8,
+    pub army_inactive: u16,
     /// 18: check "current stats".
     pub stats_check: u8,
     /// 19: level.
@@ -64,20 +64,20 @@ pub struct ConditionsSpec {
     pub holiness_mana: i16,
     /// 29..36: building ownership.
     pub buildings_check: u8,
-    pub buildings: [u8; 3],
+    pub buildings: [u16; 3],
     pub buildings_owner: [u8; 3],
     /// 36..46: named squads in some army.
     pub units_check: u8,
-    pub units: [u8; 3],
-    pub units_named: [u8; 3],
+    pub units: [u16; 3],
+    pub units_named: [u16; 3],
     pub units_owner: [u8; 3],
     /// 46..53: artifacts.
     pub artifacts_check: u8,
-    pub artifacts: [u8; 3],
+    pub artifacts: [u16; 3],
     pub artifacts_owner: [u8; 3],
     /// 53..56: player defeated armies.
     pub defeated_check: u8,
-    pub defeated_armies: [u8; 2],
+    pub defeated_armies: [u16; 2],
     /// 56..61: events happened with answer yes.
     pub happened_yes_check: u8,
     pub happened_yes: [u16; 2],
@@ -86,18 +86,18 @@ pub struct ConditionsSpec {
     pub not_happened: [u16; 2],
     /// 66..69: armies beaten by anyone.
     pub beaten_check: u8,
-    pub beaten_armies: [u8; 2],
+    pub beaten_armies: [u16; 2],
     /// 69..74: events happened with answer no.
     pub happened_no_check: u8,
     pub happened_no: [u16; 2],
     /// 74: meet army.
-    pub meet_army: u8,
+    pub meet_army: u16,
     /// 75: army is active.
-    pub army_active: u8,
+    pub army_active: u16,
     /// 76: ask a yes/no question.
     pub confirm_question: u8,
     /// 146: army is in its home building.
-    pub army_at_home: u8,
+    pub army_at_home: u16,
 }
 
 /// The results of an event (`EventResults`, as a table).
@@ -105,7 +105,7 @@ pub struct ConditionsSpec {
 #[serde(deny_unknown_fields, default)]
 pub struct ResultsSpec {
     /// 16: army whose patrol changes.
-    pub patrol_army: u8,
+    pub patrol_army: u16,
     /// 17: patrol delta.
     pub patrol_delta: i8,
     /// 77: relative event.
@@ -113,7 +113,7 @@ pub struct ResultsSpec {
     /// 79: relative event delay in hours.
     pub relative_delay_hours: u16,
     /// 81: spell to activate on the player.
-    pub cast_spell: u8,
+    pub cast_spell: u16,
     /// 82: picture: 200 defeat, 201 victory, otherwise a unit id.
     pub picture: u8,
     /// 83: experience change.
@@ -123,23 +123,23 @@ pub struct ResultsSpec {
     /// 89: mana change.
     pub mana: i16,
     /// 93: spells learned.
-    pub spells_learned: [u8; 4],
+    pub spells_learned: [u16; 4],
     /// 97: units added.
-    pub units_add: [u8; 4],
+    pub units_add: [u16; 4],
     /// 101: named characters for the added units.
-    pub units_add_named: [u8; 4],
+    pub units_add_named: [u16; 4],
     /// 105: units removed.
-    pub units_remove: [u8; 4],
+    pub units_remove: [u16; 4],
     /// 109: named characters for the removed units.
-    pub units_remove_named: [u8; 4],
+    pub units_remove_named: [u16; 4],
     /// 113: artifacts gained.
-    pub artifacts_add: [u8; 4],
+    pub artifacts_add: [u16; 4],
     /// 117: artifacts lost.
-    pub artifacts_remove: [u8; 4],
+    pub artifacts_remove: [u16; 4],
     /// 121: armies activated.
-    pub activate_armies: [u8; 2],
+    pub activate_armies: [u16; 2],
     /// 123: army deactivated.
-    pub deactivate_army: u8,
+    pub deactivate_army: u16,
     /// 124: quest completed (event id).
     pub completes_quest: u16,
     /// 126: delay in hours.
@@ -147,21 +147,21 @@ pub struct ResultsSpec {
     /// 128: lanterns lit (point ids).
     pub light_lanterns: [u16; 4],
     /// 136: army that removed units go to.
-    pub removed_units_to_army: u8,
+    pub removed_units_to_army: u16,
     /// 137: new hero class (unit id).
-    pub new_hero_class: u8,
+    pub new_hero_class: u16,
     /// 138: chained (subordinate) event, run at once.
     pub chained_event: u16,
     /// 142: army that added units are taken from.
-    pub units_from_army: u8,
+    pub units_from_army: u16,
     /// 143: move that army to the hero.
     pub move_to_hero: u8,
     /// 144: show army.
-    pub show_army: u8,
+    pub show_army: u16,
     /// 145: a condition: the hero has exactly 1 HP.
     pub hero_one_hp: u8,
     /// 147: start a battle with this army.
-    pub start_battle_with: u8,
+    pub start_battle_with: u16,
     /// 148: "no meeting with army" (also a community opcode switch).
     pub no_meeting: u8,
     /// 149: repeat after a yes answer.
@@ -377,23 +377,23 @@ fn write_conditions(out: &mut String, c: &EventConditions) {
     if c.gold != 0 { line("gold", c.gold.to_string()); }
     if c.holiness_mana != 0 { line("holiness_mana", c.holiness_mana.to_string()); }
     if c.buildings_check != 0 { line("buildings_check", c.buildings_check.to_string()); }
-    if c.buildings != [0; 3] { line("buildings", int_array_u8(&c.buildings)); }
+    if c.buildings != [0; 3] { line("buildings", int_array_u16(&c.buildings)); }
     if c.buildings_owner != [0; 3] { line("buildings_owner", int_array_u8(&c.buildings_owner)); }
     if c.units_check != 0 { line("units_check", c.units_check.to_string()); }
-    if c.units != [0; 3] { line("units", int_array_u8(&c.units)); }
-    if c.units_named != [0; 3] { line("units_named", int_array_u8(&c.units_named)); }
+    if c.units != [0; 3] { line("units", int_array_u16(&c.units)); }
+    if c.units_named != [0; 3] { line("units_named", int_array_u16(&c.units_named)); }
     if c.units_owner != [0; 3] { line("units_owner", int_array_u8(&c.units_owner)); }
     if c.artifacts_check != 0 { line("artifacts_check", c.artifacts_check.to_string()); }
-    if c.artifacts != [0; 3] { line("artifacts", int_array_u8(&c.artifacts)); }
+    if c.artifacts != [0; 3] { line("artifacts", int_array_u16(&c.artifacts)); }
     if c.artifacts_owner != [0; 3] { line("artifacts_owner", int_array_u8(&c.artifacts_owner)); }
     if c.defeated_check != 0 { line("defeated_check", c.defeated_check.to_string()); }
-    if c.defeated_armies != [0; 2] { line("defeated_armies", int_array_u8(&c.defeated_armies)); }
+    if c.defeated_armies != [0; 2] { line("defeated_armies", int_array_u16(&c.defeated_armies)); }
     if c.happened_yes_check != 0 { line("happened_yes_check", c.happened_yes_check.to_string()); }
     if c.happened_yes != [0; 2] { line("happened_yes", int_array_u16(&c.happened_yes)); }
     if c.not_happened_check != 0 { line("not_happened_check", c.not_happened_check.to_string()); }
     if c.not_happened != [0; 2] { line("not_happened", int_array_u16(&c.not_happened)); }
     if c.beaten_check != 0 { line("beaten_check", c.beaten_check.to_string()); }
-    if c.beaten_armies != [0; 2] { line("beaten_armies", int_array_u8(&c.beaten_armies)); }
+    if c.beaten_armies != [0; 2] { line("beaten_armies", int_array_u16(&c.beaten_armies)); }
     if c.happened_no_check != 0 { line("happened_no_check", c.happened_no_check.to_string()); }
     if c.happened_no != [0; 2] { line("happened_no", int_array_u16(&c.happened_no)); }
     if c.meet_army != 0 { line("meet_army", c.meet_army.to_string()); }
@@ -416,14 +416,14 @@ fn write_results(out: &mut String, r: &EventResults) {
     if r.experience != 0 { line("experience", r.experience.to_string()); }
     if r.gold != 0 { line("gold", r.gold.to_string()); }
     if r.mana != 0 { line("mana", r.mana.to_string()); }
-    if r.spells_learned != [0; 4] { line("spells_learned", int_array_u8(&r.spells_learned)); }
-    if r.units_add != [0; 4] { line("units_add", int_array_u8(&r.units_add)); }
-    if r.units_add_named != [0; 4] { line("units_add_named", int_array_u8(&r.units_add_named)); }
-    if r.units_remove != [0; 4] { line("units_remove", int_array_u8(&r.units_remove)); }
-    if r.units_remove_named != [0; 4] { line("units_remove_named", int_array_u8(&r.units_remove_named)); }
-    if r.artifacts_add != [0; 4] { line("artifacts_add", int_array_u8(&r.artifacts_add)); }
-    if r.artifacts_remove != [0; 4] { line("artifacts_remove", int_array_u8(&r.artifacts_remove)); }
-    if r.activate_armies != [0; 2] { line("activate_armies", int_array_u8(&r.activate_armies)); }
+    if r.spells_learned != [0; 4] { line("spells_learned", int_array_u16(&r.spells_learned)); }
+    if r.units_add != [0; 4] { line("units_add", int_array_u16(&r.units_add)); }
+    if r.units_add_named != [0; 4] { line("units_add_named", int_array_u16(&r.units_add_named)); }
+    if r.units_remove != [0; 4] { line("units_remove", int_array_u16(&r.units_remove)); }
+    if r.units_remove_named != [0; 4] { line("units_remove_named", int_array_u16(&r.units_remove_named)); }
+    if r.artifacts_add != [0; 4] { line("artifacts_add", int_array_u16(&r.artifacts_add)); }
+    if r.artifacts_remove != [0; 4] { line("artifacts_remove", int_array_u16(&r.artifacts_remove)); }
+    if r.activate_armies != [0; 2] { line("activate_armies", int_array_u16(&r.activate_armies)); }
     if r.deactivate_army != 0 { line("deactivate_army", r.deactivate_army.to_string()); }
     if r.completes_quest != 0 { line("completes_quest", r.completes_quest.to_string()); }
     if r.delay_hours != 0 { line("delay_hours", r.delay_hours.to_string()); }

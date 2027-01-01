@@ -43,11 +43,11 @@ fn start(s: &Scenario) -> Game {
     g
 }
 
-fn idx(g: &Game, id: u8) -> usize {
+fn idx(g: &Game, id: u16) -> usize {
     g.world.armies.iter().position(|a| a.id == id).expect("the army is on the map")
 }
 
-fn tile_of(g: &Game, id: u8) -> Tile {
+fn tile_of(g: &Game, id: u16) -> Tile {
     g.world.armies[idx(g, id)].tile(&g.world.map)
 }
 
@@ -69,7 +69,7 @@ fn count(g: &Game) -> i64 {
     }
 }
 
-fn set(g: &mut Game, id: u8, goal: Goal) {
+fn set(g: &mut Game, id: u16, goal: Goal) {
     assert!(g.set_army_goal(id, Some(goal)));
 }
 

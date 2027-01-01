@@ -115,7 +115,7 @@ pub enum Who {
     /// An army of the package, by id.
     Army(ArmyId),
     /// A named character of the package (`PACKAGE_BASE + k`).
-    Named(u8),
+    Named(u16),
     /// A garrison of a building, by its scenario id.
     Garrison(u16),
 }
@@ -143,7 +143,7 @@ pub enum Cond {
     HeroAt(Place),
     ArmyAt(ArmyId, Place),
     /// `present`: false for the absence of the named character (`value = false`).
-    HasNamed { named: u8, unit: UnitId, who: Who, present: bool },
+    HasNamed { named: u16, unit: UnitId, who: Who, present: bool },
     HasItem(ItemId, Who),
     Gold(i64, Cmp),
     /// `alive`: false for an army that is gone (`value = false`).
@@ -163,7 +163,7 @@ pub enum Act {
     GiveGold(i64),
     GiveItem(ItemId, Who),
     /// A unit of the hero's army (`named` 0: an ordinary one; else a named character's id).
-    GiveUnit(UnitId, u8),
+    GiveUnit(UnitId, u16),
     GiveXp(i64, Who),
     Spawn { army: ArmyId, at: Tile, faction: u8, model: u8, troops: Vec<UnitId> },
     RemoveArmy(ArmyId),
@@ -183,7 +183,7 @@ pub enum Act {
     ArmyGoal { army: ArmyId, goal: Option<crate::rules::ai::goals::Goal> },
     ArmySpeed { army: ArmyId, percent: u32 },
     /// A named character leaves the holder (the hero's army, an army or a garrison).
-    RemoveUnit { named: u8, who: Who },
+    RemoveUnit { named: u16, who: Who },
     /// A diary entry of the package's quest `id` (its texts are keys), added or updated.
     Quest { id: String, title: String, text: String },
     /// The diary entry of the package's quest `id` is completed.

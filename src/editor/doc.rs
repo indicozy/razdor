@@ -625,7 +625,7 @@ impl EditorDoc {
                 }
                 let k = self.scenario.named_characters.len();
                 self.scenario.header.named_character_slots[k] = unit;
-                self.scenario.named_characters.push(crate::dt::dtm::NamedCharacter { unit, name });
+                self.scenario.named_characters.push(crate::dt::dtm::NamedCharacter { unit: u16::from(unit), name });
                 out.new_id = Some(k as u32 + 1);
             }
             Command::RemoveNamedCharacter { index } => {
