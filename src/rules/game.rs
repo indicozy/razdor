@@ -426,6 +426,12 @@ pub struct Game {
     /// g == 0 with m == -1 removes all rules (x == 0) or the rules of that x.
     #[serde(default)]
     pub(crate) reward_rules: Vec<(i16, i16, i16)>,
+    /// Beta function 27 (0x48b5a56): opcode 27 with x == 0 and g == 0 holds the hero — no walk
+    /// step of any way (a click, the route that goes on) starts until any other g frees him;
+    /// the waits, the windows and the events go on, and function 20 still moves him. `false`
+    /// on every new map.
+    #[serde(default)]
+    pub(crate) hero_held: bool,
     /// The minutes of the hero's next orthogonal step as the original works them out when he
     /// comes onto his cell (0x497c68: the cell's cost × his speed, ×1.5 at the step if it is
     /// diagonal), on the map his at-sea flag chose *before* that arrival updated it: coming
@@ -896,6 +902,7 @@ impl Game {
             defeat_off: false,
             free_pay: false,
             reward_rules: Vec::new(),
+            hero_held: false,
             step_base: None,
             step_from: None,
             step_flag: false,
@@ -2152,6 +2159,15 @@ impl Game {
     }
 
     fn begin_walk(&mut self, it: &mut Vec<Event>) -> Option<bool> {
+        // The beta's function 27 (0x48b5a56): a held hero takes no step — every way a walk
+        // begins goes through here, and a route under way stops with it. No game time passes
+        // on the refusal; the waits and the windows go on.
+        if self.hero_held {
+            self.path.clear();
+            self.goal = None;
+            self.talk_to = None;
+            return Some(false);
+        }
         if !frame_probe::time(Stage::Route, || self.follow_army()) {
             return Some(false);
         }

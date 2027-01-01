@@ -432,6 +432,15 @@ pub struct Location {
     pub owner_name: String,
     #[serde(skip)]
     pub description: String,
+    /// Beta function 33 (0x48b5c92): the name, the owner's name and the description opcode 33
+    /// changed, saved beside the scenario's texts (`name`, `owner_name`, `description` are
+    /// skipped): [`World::restore_statics`] puts them back over the scenario's on load.
+    #[serde(default)]
+    pub name_set: Option<String>,
+    #[serde(default)]
+    pub owner_set: Option<String>,
+    #[serde(default)]
+    pub description_set: Option<String>,
     pub kind: LocationKind,
     /// Centre of the footprint `(x0 + sx/2, y0 + sy/2)`, where AI armies stand (world.md §7).
     /// There is no entry cell: stepping onto any footprint cell enters the building.
@@ -514,6 +523,9 @@ impl Location {
             name: name.to_string(),
             owner_name: String::new(),
             description: String::new(),
+            name_set: None,
+            owner_set: None,
+            description_set: None,
             kind,
             tile,
             anchor: tile,
@@ -782,6 +794,15 @@ pub struct Army {
     /// `false` on every new army.
     #[serde(default)]
     pub free_pay: bool,
+    /// Beta function 33 (0x48b5c92): the name, the leader's name and the description opcode 33
+    /// changed, saved beside the scenario's texts (`name`, `leader_name`, `description` are
+    /// skipped): [`World::restore_statics`] puts them back over the scenario's on load.
+    #[serde(default)]
+    pub name_set: Option<String>,
+    #[serde(default)]
+    pub leader_set: Option<String>,
+    #[serde(default)]
+    pub description_set: Option<String>,
 }
 
 /// The leader byte of the ship-summoning marker army (`.DTm` army byte 26).
@@ -1268,6 +1289,9 @@ impl World {
                 ai: AiProfile::from_dt(a),
                 mind: AiMind::default(),
                 free_pay: false,
+                name_set: None,
+                leader_set: None,
+                description_set: None,
             };
             let mut army = army;
             if let Some(leader) = army.troops.first_mut().filter(|_| a.leader_unit != 0) {
@@ -1459,6 +1483,16 @@ impl World {
             l.name.clone_from(&f.name);
             l.owner_name.clone_from(&f.owner_name);
             l.description.clone_from(&f.description);
+            // Beta function 33 (0x48b5c92): the texts opcode 33 changed go back over the scenario's.
+            if let Some(t) = &l.name_set {
+                l.name.clone_from(t);
+            }
+            if let Some(t) = &l.owner_set {
+                l.owner_name.clone_from(t);
+            }
+            if let Some(t) = &l.description_set {
+                l.description.clone_from(t);
+            }
             l.services = f.services;
             l.map_goods.clone_from(&f.map_goods);
             for (r, fr) in l.recruits.iter_mut().zip(&f.recruits) {
@@ -1491,6 +1525,16 @@ impl World {
                     a.name.clone_from(&f.name);
                     a.leader_name.clone_from(&f.leader_name);
                     a.description.clone_from(&f.description);
+                    // Beta function 33 (0x48b5c92): the texts opcode 33 changed go back over the scenario's.
+                    if let Some(t) = &a.name_set {
+                        a.name.clone_from(t);
+                    }
+                    if let Some(t) = &a.leader_set {
+                        a.leader_name.clone_from(t);
+                    }
+                    if let Some(t) = &a.description_set {
+                        a.description.clone_from(t);
+                    }
                     // Saves from before the AI kept no profile: the scenario's.
                     if !a.ai.enabled {
                         a.ai = f.ai.clone();
@@ -1511,6 +1555,14 @@ impl World {
         self.points = fresh.points;
         self.named_characters = fresh.named_characters;
         self.army_leaders = fresh.army_leaders;
+        // Beta function 33 (0x48b5c92): a renamed leader goes back into the tooltips' table.
+        for a in self.armies.iter().chain(self.inactive.iter()).chain(self.respawns.iter().map(|r| &r.army)) {
+            if let (Some(t), Some(k)) = (&a.leader_set, (a.id as usize).checked_sub(1)) {
+                if let Some(slot) = self.army_leaders.get_mut(k) {
+                    slot.clone_from(t);
+                }
+            }
+        }
         self.footprints = fresh.footprints;
         self.sea = fresh.sea;
         self.regions = fresh.regions;
@@ -1606,6 +1658,9 @@ impl World {
             ai: AiProfile { exp_correction: 100, ..AiProfile::default() },
             mind: AiMind::default(),
             free_pay: false,
+            name_set: None,
+            leader_set: None,
+            description_set: None,
         });
     }
 
@@ -1652,6 +1707,9 @@ impl World {
             ai: AiProfile::package_army(model, (faction as usize).checked_sub(1).and_then(|f| self.relations.get(f)).copied().unwrap_or([0; 4])),
             mind: AiMind::default(),
             free_pay: false,
+            name_set: None,
+            leader_set: None,
+            description_set: None,
         });
     }
 

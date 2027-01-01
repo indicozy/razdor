@@ -1639,7 +1639,7 @@ pub(crate) mod tests {
     }
 
     /// A save from before format 13 (no beta map-function state) loads with the defeat on, no
-    /// free pay and no reward rules.
+    /// free pay, no reward rules, the hero not held and no text overrides.
     #[test]
     fn a_save_without_the_beta_fields_loads_with_the_defaults() {
         let g = Game::new(demo(), HeroClass::Knight);
@@ -1648,23 +1648,39 @@ pub(crate) mod tests {
         root.remove("defeat_off");
         root.remove("free_pay");
         root.remove("reward_rules");
+        root.remove("hero_held");
         for key in ["armies", "inactive"] {
             for a in old["world"][key].as_array_mut().into_iter().flatten() {
-                a.as_object_mut().map(|o| o.remove("free_pay"));
+                if let Some(o) = a.as_object_mut() {
+                    o.remove("free_pay");
+                    o.remove("name_set");
+                    o.remove("leader_set");
+                    o.remove("description_set");
+                }
             }
         }
         for r in old["world"]["respawns"].as_array_mut().into_iter().flatten() {
             r["army"].as_object_mut().map(|o| o.remove("free_pay"));
+        }
+        for l in old["world"]["locations"].as_array_mut().into_iter().flatten() {
+            if let Some(o) = l.as_object_mut() {
+                o.remove("name_set");
+                o.remove("owner_set");
+                o.remove("description_set");
+            }
         }
         let loaded: Game = serde_json::from_value(old).unwrap();
         assert!(!loaded.defeat_off, "the defeat is on");
         assert!(!loaded.free_pay);
         assert!(loaded.reward_rules.is_empty());
         assert!(loaded.world.armies.iter().all(|a| !a.free_pay));
+        assert!(!loaded.hero_held, "the hero is not held");
+        assert!(loaded.world.locations.iter().all(|l| l.name_set.is_none() && l.owner_set.is_none() && l.description_set.is_none()));
     }
 
-    /// The beta's map-function state — the defeat switch, the free-pay marks and the reward
-    /// rules — survives a save and its load (format 13).
+    /// The beta's map-function state — the defeat switch, the free-pay marks, the reward
+    /// rules, the hero's hold (function 27) and the texts opcode 33 changed (function 33) —
+    /// survives a save and its load (format 13).
     #[test]
     fn the_beta_map_functions_survive_a_save() {
         let c = demo();
@@ -1673,14 +1689,27 @@ pub(crate) mod tests {
         g.defeat_off = true;
         g.free_pay = true;
         g.reward_rules = vec![(2, 1, 30), (-1, 3, 50), (0, 2, 20)];
+        g.hero_held = true;
         for a in g.world.armies.iter_mut() {
             a.free_pay = true;
         }
+        // A building's changed name and description (function 33), saved as overrides beside
+        // the demo's texts.
+        let l = &mut g.world.locations[0];
+        l.name = "Held Castle".into();
+        l.name_set = Some("Held Castle".into());
+        l.description = "as written".into();
+        l.description_set = Some("as written".into());
         let loaded = roundtrip(&g, c, None);
         assert!(loaded.defeat_off);
         assert!(loaded.free_pay);
         assert_eq!(loaded.reward_rules, vec![(2, 1, 30), (-1, 3, 50), (0, 2, 20)]);
         assert!(loaded.world.armies.iter().all(|a| a.free_pay));
+        assert!(loaded.hero_held, "the hero's hold is saved");
+        let l = &loaded.world.locations[0];
+        assert_eq!(l.name, "Held Castle", "the changed name is put back over the scenario's");
+        assert_eq!(l.description, "as written");
+        assert_eq!(l.name_set.as_deref(), Some("Held Castle"), "the override is saved too");
     }
 
     /// The run's mark is saved with the run (1532): a save and its load keep it, and a load keeps

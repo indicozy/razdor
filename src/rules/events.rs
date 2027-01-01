@@ -524,6 +524,20 @@ pub trait EventWorld {
     /// The beta's opcode 31 (0x48b2b4b): g == 0 with m == −1 removes the rules — x == 0
     /// removes all of them, else the rules of that x.
     fn clear_reward_rules(&mut self, _x: i16) {}
+    /// The beta's function 27 (0x48b5a56): x == 0 the hero — `hold` holds him (no walk step
+    /// starts until any other g frees him); x == 1..=255 an army's patrol, see
+    /// [`EventWorld::set_army_patrol`].
+    fn set_hero_hold(&mut self, _hold: bool) {}
+    /// The beta's function 27 (0x48b5a56): the army's patrol — a radius below 0 switches it
+    /// off, any other one switches it on at that radius (0: it stands still but stays
+    /// attackable) around its centre, the scenario start place when `from_start` (m == 1) or
+    /// the army is not active yet, else the cell it stands on now. Its present goal and route
+    /// are dropped.
+    fn set_army_patrol(&mut self, _army: ArmyId, _radius: i32, _from_start: bool) {}
+    /// The beta's function 33 (0x48b5c92): the target's text changes — an army x > 0, a
+    /// building |x|; g == 0 its name, 1 the army leader or the building owner's name, 2 its
+    /// description. x == 0, no such target or another g: nothing.
+    fn set_object_text(&mut self, _x: i16, _g: i16, _text: &str) {}
     /// The map's size in cells, for the clamping of opcode 20 (0xc28807); None: unknown.
     fn map_size(&self) -> Option<(i32, i32)> {
         None
@@ -757,6 +771,20 @@ fn beta_field_width(off: i16) -> usize {
 /// The opcode of an event in opcode mode, read signed.
 fn opcode(e: &Event) -> Option<i8> {
     extension(e).map(|Extension::Opcode(op)| op as i8)
+}
+
+/// The text of the beta's function 33 (0x48b5c92) for g == 0 and 1: every run of blanks and
+/// control characters becomes one space, the ends are trimmed, and the text is cut at 80
+/// characters (a Cyrillic letter one).
+fn beta_object_text(message: &str) -> String {
+    message
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect()
 }
 
 /// A condition that failed, and whether it comes after the meet-army test (only those leave
@@ -1622,8 +1650,11 @@ impl EventEngine {
     fn show(&mut self, id: EventId, w: &mut dyn EventWorld, out: &mut Vec<EventOutcome>) -> bool {
         self.st_mut(id).set_answer_byte(0);
         let e = self.ev(id).clone();
-        out.push(EventOutcome::Fired { event: id, message: !e.message.is_empty() });
-        if !e.message.is_empty() {
+        // The beta's function 33 (0x48b5c92) shows no window of its own: its text goes to the
+        // object instead, and the event finishes at once.
+        let silent = w.build().has_beta_features() && opcode(&e) == Some(33);
+        out.push(EventOutcome::Fired { event: id, message: !e.message.is_empty() && !silent });
+        if !e.message.is_empty() && !silent {
             out.extend(self.met_army_window(id));
             self.window = Some(id);
         }
@@ -1688,7 +1719,7 @@ impl EventEngine {
                 w.learn_spell(s);
             }
         }
-        !e.message.is_empty()
+        !e.message.is_empty() && !silent
     }
 
     /// Deactivate `army` (0x496900): it also stops being the army met, so the meet-army
@@ -2069,8 +2100,38 @@ impl EventEngine {
                     }
                 }
             }
+            // The beta's function 27 (0x48b5a56): x == 0 the hero — g == 0 holds him, any
+            // other g frees him; x == 1..=255 an army — g < 0 its patrol off, g >= 0 on at
+            // radius g (m == 1 around the scenario start place); any other x: nothing.
+            27 => {
+                if beta {
+                    match x {
+                        0 => w.set_hero_hold(g == 0),
+                        1..=255 => w.set_army_patrol(x as u8, g as i32, m == 1),
+                        _ => {}
+                    }
+                }
+            }
+            // The beta's function 33 (0x48b5c92): the event's own text goes to the target —
+            // g == 0 its name, 1 its leader's or owner's name, 2 its description; g 0 and 1
+            // collapse the blank runs, trim the ends and cut at 80 characters, an empty text
+            // does nothing; g 2 takes the text as it is. Any other g: nothing.
+            33 => {
+                if beta {
+                    match g {
+                        0 | 1 => {
+                            let text = beta_object_text(&e.message);
+                            if !text.is_empty() {
+                                w.set_object_text(x, g, &text);
+                            }
+                        }
+                        2 => w.set_object_text(x, g, &e.message),
+                        _ => {}
+                    }
+                }
+            }
             // The beta's own functions: later.
-            24..=27 | 30 | 32 | 33 => {}
+            24..=26 | 30 | 32 => {}
             // 14 is a condition, 18 draws its digit at the finish, 21 is a condition.
             _ => {}
         }
@@ -2459,6 +2520,9 @@ pub(crate) mod mock {
         FreePay(i16, bool),
         RewardRule(i16, i16, i16),
         ClearRewardRules(i16),
+        HeroHold(bool),
+        ArmyPatrol(ArmyId, i32, bool),
+        ObjectText(i16, i16, String),
     }
 
     #[derive(Clone, Debug, Default)]
@@ -2760,6 +2824,15 @@ pub(crate) mod mock {
         }
         fn clear_reward_rules(&mut self, x: i16) {
             self.log.push(Fx::ClearRewardRules(x));
+        }
+        fn set_hero_hold(&mut self, hold: bool) {
+            self.log.push(Fx::HeroHold(hold));
+        }
+        fn set_army_patrol(&mut self, army: ArmyId, radius: i32, from_start: bool) {
+            self.log.push(Fx::ArmyPatrol(army, radius, from_start));
+        }
+        fn set_object_text(&mut self, x: i16, g: i16, text: &str) {
+            self.log.push(Fx::ObjectText(x, g, text.to_string()));
         }
         fn map_size(&self) -> Option<(i32, i32)> {
             self.map_size
@@ -4685,6 +4758,34 @@ mod tests {
         assert!(run(Build::Community12, 5).is_empty());
     }
 
+    /// The beta's function 27 (0x48b5a56): opcode 27 passes the hero's hold (x == 0: g == 0
+    /// holds him, any other g frees him) and an army's patrol (x == 1..=255: g the radius, m
+    /// == 1 from the scenario start place) as they are; any other x does nothing. Community
+    /// 1.2 does none of it.
+    #[test]
+    fn beta_opcode_27_holds_the_hero_and_patrols_the_armies() {
+        let run = |build: Build, x: i16, g: i16, m: i16| {
+            let mut g = engine(vec![op(27, x, g, m)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        // x == 0: g == 0 holds the hero, any other g frees him.
+        assert_eq!(run(Build::CommunityBeta121, 0, 0, 0), vec![Fx::HeroHold(true)]);
+        assert_eq!(run(Build::CommunityBeta121, 0, -1, 0), vec![Fx::HeroHold(false)]);
+        assert_eq!(run(Build::CommunityBeta121, 0, 7, 0), vec![Fx::HeroHold(false)]);
+        // x == 1..=255: an army, g the radius (m == 1 from the scenario start place).
+        assert_eq!(run(Build::CommunityBeta121, 7, 3, 0), vec![Fx::ArmyPatrol(7, 3, false)]);
+        assert_eq!(run(Build::CommunityBeta121, 7, 0, 1), vec![Fx::ArmyPatrol(7, 0, true)]);
+        assert_eq!(run(Build::CommunityBeta121, 7, -1, 0), vec![Fx::ArmyPatrol(7, -1, false)]);
+        // Any other x: nothing.
+        assert!(run(Build::CommunityBeta121, -3, 0, 0).is_empty());
+        assert!(run(Build::CommunityBeta121, 300, 0, 0).is_empty());
+        // On 1.2 none of it happens.
+        assert!(run(Build::Community12, 0, 0, 0).is_empty());
+        assert!(run(Build::Community12, 7, 3, 0).is_empty());
+    }
+
     /// The beta's function 28 (0x48b5b3d): opcode 28 passes the building (x) and the new
     /// owner (g) as they are. Community 1.2 does none of it.
     #[test]
@@ -4741,6 +4842,45 @@ mod tests {
         assert!(run(Build::CommunityBeta121, -3, 0, 50).is_empty());
         assert!(run(Build::Community12, -3, 2, 50).is_empty());
         assert!(run(Build::Community12, 0, 0, -1).is_empty());
+    }
+
+    /// The beta's function 33 (0x48b5c92): opcode 33 passes the event's own text to the
+    /// target — g 0 and 1 collapse the blank runs, trim the ends and cut at 80 characters, an
+    /// empty text does nothing; g 2 passes the text as it is, empty included. The event opens
+    /// no window of its own. Community 1.2 does none of it: its event opens its window as
+    /// usual and the text changes nothing.
+    #[test]
+    fn beta_opcode_33_writes_the_object_texts() {
+        let run = |build: Build, x: i16, g: i16, message: &str| {
+            let mut e = op(33, x, g, 0);
+            e.message = message.into();
+            let mut g = engine(vec![e]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            let out = g.tick(&mut w);
+            let held = g.holds_window();
+            let out = read(&mut g, &mut w, out);
+            let window = out.iter().any(|o| matches!(o, EventOutcome::Fired { message: true, .. }));
+            (w.log, held, window)
+        };
+        // g 0 and 1: the blank runs collapse to one space, the ends trim.
+        assert_eq!(run(Build::CommunityBeta121, 5, 0, "  Sir \t Bo\n ild  ").0, vec![Fx::ObjectText(5, 0, "Sir Bo ild".into())]);
+        assert_eq!(run(Build::CommunityBeta121, -2, 1, "Ivan  V ").0, vec![Fx::ObjectText(-2, 1, "Ivan V".into())]);
+        // Cut at 80 characters, a Cyrillic letter one; g 2 takes the text as it is.
+        let long = "Я".repeat(100);
+        assert_eq!(run(Build::CommunityBeta121, 5, 0, &long).0, vec![Fx::ObjectText(5, 0, "Я".repeat(80))]);
+        assert_eq!(run(Build::CommunityBeta121, 5, 2, &long).0, vec![Fx::ObjectText(5, 2, long)]);
+        assert_eq!(run(Build::CommunityBeta121, 5, 2, "  a  b \n").0, vec![Fx::ObjectText(5, 2, "  a  b \n".into())]);
+        // An empty text does nothing for g 0 and 1.
+        assert!(run(Build::CommunityBeta121, 5, 0, "").0.is_empty());
+        assert!(run(Build::CommunityBeta121, 5, 1, "  \n\t ").0.is_empty());
+        // x == 0 passes as it is (the world refuses it), any other g does nothing.
+        assert_eq!(run(Build::CommunityBeta121, 0, 0, "text").0, vec![Fx::ObjectText(0, 0, "text".into())]);
+        assert!(run(Build::CommunityBeta121, 5, 5, "text").0.is_empty());
+        // The event opens no window of its own; on 1.2 it opens one as usual.
+        let (log, held, window) = run(Build::CommunityBeta121, 5, 0, "text");
+        assert!(!held && !window, "{log:?}");
+        let (log, held, window) = run(Build::Community12, 5, 0, "text");
+        assert!(log.is_empty() && held && window);
     }
 
     /// The beta's function 22 (0x47a261c): byte 145's condition also holds at 0 HP on the

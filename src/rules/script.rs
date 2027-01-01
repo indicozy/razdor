@@ -362,6 +362,13 @@ impl Game {
         w.armies.iter_mut().chain(w.inactive.iter_mut()).find(|a| a.id == id)
     }
 
+    /// An army's record by id wherever it is, a beaten one waiting for its respawn too: the
+    /// beta's functions 27 (0x48b5a56), 28 and 33 write it without asking whether it is there.
+    fn army_record_mut(&mut self, id: ArmyId) -> Option<&mut Army> {
+        let w = &mut self.world;
+        w.armies.iter_mut().chain(w.inactive.iter_mut()).chain(w.respawns.iter_mut().map(|r| &mut r.army)).find(|a| a.id == id)
+    }
+
     /// Every army record: on the map, waiting, and beaten waiting for a respawn.
     fn army_records(&self) -> impl Iterator<Item = &Army> {
         let w = &self.world;
@@ -1521,14 +1528,7 @@ impl EventWorld for Game {
                 loc.take_sides(faction, relations);
                 loc.owner = super::world::Owner::Army(aid);
                 loc.cleared = false;
-                let w = &mut self.world;
-                let army = w
-                    .armies
-                    .iter_mut()
-                    .chain(w.inactive.iter_mut())
-                    .chain(w.respawns.iter_mut().map(|r| &mut r.army))
-                    .find(|a| a.id == aid);
-                if let Some(a) = army.filter(|a| a.home.is_none()) {
+                if let Some(a) = self.army_record_mut(aid).filter(|a| a.home.is_none()) {
                     a.home = Some(l);
                 }
             }
@@ -1542,7 +1542,7 @@ impl EventWorld for Game {
         match x {
             0 => self.free_pay = on,
             1..=255 => {
-                if let Some(a) = self.army_mut(x as u8) {
+                if let Some(a) = self.army_record_mut(x as u8) {
                     a.free_pay = on;
                 }
             }
@@ -1566,6 +1566,89 @@ impl EventWorld for Game {
             self.reward_rules.clear();
         } else {
             self.reward_rules.retain(|(tx, _, _)| *tx != x);
+        }
+    }
+
+    /// The beta's function 27 (0x48b5a56): the hero's hold — `Game::hero_held`: a held hero
+    /// takes no walk step (`Game::begin_walk` refuses every way a walk begins) until freed.
+    fn set_hero_hold(&mut self, hold: bool) {
+        self.hero_held = hold;
+    }
+
+    /// The beta's function 27 (0x48b5a56): the army's patrol — a radius below 0 switches it
+    /// off; any other one switches it on at that radius (0: it stands still but stays
+    /// attackable) around its centre, the post (the scenario start place, moved along by
+    /// function 20) when `from_start` (m == 1) or the army is not active yet, else the cell
+    /// it stands on now. Its present goal and route are dropped. The post is left as it is:
+    /// a centre that differs from it goes to `box_centre` (`Army::patrol_centre`).
+    fn set_army_patrol(&mut self, army: ArmyId, radius: i32, from_start: bool) {
+        // The cell it stands on, read before `army_mut` borrows the world.
+        let here = self.army_index(army).map(|i| self.world.armies[i].tile(&self.world.map));
+        let Some(a) = self.army_record_mut(army) else { return };
+        if radius < 0 {
+            a.patrols = false;
+        } else {
+            let centre = if from_start { a.post } else { here.unwrap_or(a.post) };
+            a.patrols = true;
+            a.patrol_radius = radius;
+            a.box_centre = (centre != a.post).then_some(centre);
+        }
+        a.mind.goal = None;
+        a.path.clear();
+    }
+
+    /// The beta's function 33 (0x48b5c92): the target's text changes — an army x == 1..=255,
+    /// a building x < 0 (its id is |x|); g == 0 the name, 1 the army leader or the building
+    /// owner's name, 2 the description. x == 0, no such army or building, another g: nothing.
+    /// The new texts are saved as overrides beside the scenario's texts and put back after a
+    /// load (`World::restore_statics`).
+    fn set_object_text(&mut self, x: i16, g: i16, text: &str) {
+        if x > 0 {
+            // Armies are numbered 1..=255: an x past that names none (a u8 would truncate).
+            let Ok(id) = u8::try_from(x) else { return };
+            // The buildings' tooltips name an army's leader from the table beside the armies.
+            let leader_at = (id as usize).checked_sub(1).filter(|&k| k < self.world.army_leaders.len());
+            if let Some(a) = self.army_record_mut(id) {
+                match g {
+                    0 => {
+                        a.name = text.to_string();
+                        a.name_set = Some(text.to_string());
+                    }
+                    1 => {
+                        a.leader_name = text.to_string();
+                        a.leader_set = Some(text.to_string());
+                        if let Some(k) = leader_at {
+                            self.world.army_leaders[k] = text.to_string();
+                        }
+                    }
+                    2 => {
+                        a.description = text.to_string();
+                        a.description_set = Some(text.to_string());
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if x < 0 {
+            let id = x.unsigned_abs();
+            let Some(l) = self.world.locations.iter().position(|b| b.id == id) else { return };
+            let loc = &mut self.world.locations[l];
+            match g {
+                0 => {
+                    loc.name = text.to_string();
+                    loc.name_set = Some(text.to_string());
+                }
+                1 => {
+                    loc.owner_name = text.to_string();
+                    loc.owner_set = Some(text.to_string());
+                }
+                2 => {
+                    loc.description = text.to_string();
+                    loc.description_set = Some(text.to_string());
+                }
+                _ => {}
+            }
         }
     }
 
@@ -4856,6 +4939,271 @@ mod tests {
         // has none and no general stands behind it.
         assert_eq!(g.reward_rule(5, 4), Some(60));
         assert_eq!(g.reward_rule(6, 4), None);
+    }
+
+    /// The beta's function 27 (0x48b5a56): opcode 27 with x == 0 — g == 0 holds the hero,
+    /// any other g frees him. A held hero takes no step of any way (a click, the route that
+    /// goes on) until freed; no game time passes on the refusal, the waits go on, and
+    /// function 20 still moves him. On 1.2 the opcode does none of it.
+    #[test]
+    fn beta_function_27_holds_the_hero_until_a_freeing_g() {
+        // The event holds him at the load: x == 0, g == 0.
+        let s = world(vec![op(27, 0, 0, 0)]);
+        let mut g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert!(g.hero_held);
+        // A held hero takes no step: a click's route never begins, the tile stays, no game
+        // time passes on the refusal and the route is dropped.
+        let at = g.tile();
+        let before = g.clock.total_minutes();
+        assert!(g.set_destination((6, 6)));
+        walk(&mut g);
+        assert_eq!(g.tile(), at, "a held hero does not step");
+        assert_eq!(g.clock.total_minutes(), before, "no game time passes on the refusal");
+        assert!(g.path.is_empty() && g.goal.is_none(), "the route is dropped");
+        // The waits go on under the hold.
+        g.wait(1);
+        assert!(g.clock.total_minutes() > before, "the wait runs under the hold");
+        // Any other g frees him: the same click walks now.
+        g.set_hero_hold(false);
+        assert!(g.set_destination((6, 6)));
+        walk(&mut g);
+        assert_eq!(g.tile(), (6, 6), "freed, he walks to the click");
+        // The hold survives a save: held, he is still held after a load; freed, he steps.
+        g.set_hero_hold(true);
+        let json = serde_json::to_string(&g).unwrap();
+        let mut h: Game = serde_json::from_str(&json).unwrap();
+        h.content = g.content.clone();
+        h.world.restore_statics(crate::rules::world::World::from_scenario(&s, &g.content)).unwrap();
+        assert!(h.hero_held, "the hold is saved");
+        let at = h.tile();
+        assert!(h.set_destination((10, 6)));
+        walk(&mut h);
+        assert_eq!(h.tile(), at, "a held hero does not step after a load either");
+        h.set_hero_hold(false);
+        assert!(h.set_destination((10, 6)));
+        walk(&mut h);
+        assert_eq!(h.tile(), (10, 6), "freed after the load, he steps");
+        // Function 20 still moves him while held.
+        let s = world(vec![op(27, 0, 0, 0), op(20, 5, 5, 0)]);
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert!(g.hero_held);
+        assert_eq!(g.tile(), (5, 5), "function 20 moves a held hero");
+        // On 1.2 the opcode does none of it: he walks.
+        let s = world(vec![op(27, 0, 0, 0)]);
+        let mut g = fire(Build::Community12, &s, |_| {});
+        assert!(!g.hero_held);
+        assert!(g.set_destination((6, 6)));
+        walk(&mut g);
+        assert_eq!(g.tile(), (6, 6));
+    }
+
+    /// The beta's function 27 (0x48b5a56): opcode 27 with x == 1..=255 sets the army's
+    /// patrol — g < 0 switches it off, g >= 0 switches it on at radius g (0: it stands
+    /// still but stays attackable). Its present goal and route drop either way. On 1.2 the
+    /// opcode does none of it.
+    #[test]
+    fn beta_function_27_patrols_an_army_within_its_radius() {
+        // A friendly army at (8, 6) on the 16×12 grass, the hero far away at (2, 2).
+        let patrol = |radius: i16, m: i16| {
+            let mut s = world(vec![op(27, 1, radius, m)]);
+            s.armies = vec![army(1, 8, 6, 1, &[troop(4, 0, 1)])];
+            fire(Build::CommunityBeta121, &s, |_| {})
+        };
+        // Radius 0: it stands still on its cell, for five days.
+        let mut g = patrol(0, 0);
+        let mut events = Vec::new();
+        for _ in 0..5 {
+            g.pass_time(1440.0, &mut events);
+        }
+        assert_eq!(g.world.armies[0].tile(&g.world.map), (8, 6), "radius 0 stands still");
+        // Radius 3: it roams around (8, 6) and never leaves the box, for five days.
+        let mut g = patrol(3, 0);
+        for _ in 0..5 {
+            g.pass_time(1440.0, &mut events);
+            let a = &g.world.armies[0];
+            assert!(crate::rules::ai::in_patrol(a, a.tile(&g.world.map)), "the army leaves its box");
+        }
+        // g < 0 switches the patrol off; the present goal and route drop, as they do for
+        // g >= 0.
+        let dropped = |radius: i16| {
+            let mut s = world(vec![op(27, 1, radius, 0)]);
+            s.armies = vec![army(1, 8, 6, 1, &[troop(4, 0, 1)])];
+            fire(Build::CommunityBeta121, &s, |g| {
+                let a = &mut g.world.armies[0];
+                (a.patrols, a.patrol_radius) = (true, 5);
+                a.path = vec![(9, 6), (10, 6)];
+                a.mind.goal = Some(crate::rules::ai::goals::ArmyGoal {
+                    goal: crate::rules::ai::goals::Goal::GoTo((12, 9)),
+                    leg: 0,
+                    done: false,
+                });
+            })
+        };
+        let g = dropped(-1);
+        let a = &g.world.armies[0];
+        assert!(!a.patrols, "g < 0 switches the patrol off");
+        assert!(a.path.is_empty() && a.mind.goal.is_none(), "the route and the goal are dropped");
+        let g = dropped(2);
+        let a = &g.world.armies[0];
+        assert!(a.patrols && a.patrol_radius == 2);
+        assert!(a.path.is_empty() && a.mind.goal.is_none(), "the route and the goal are dropped");
+        // On 1.2 the opcode does none of it.
+        let mut s = world(vec![op(27, 1, 3, 0)]);
+        s.armies = vec![army(1, 8, 6, 1, &[troop(4, 0, 1)])];
+        let g = fire(Build::Community12, &s, |_| {});
+        assert!(!g.world.armies[0].patrols);
+    }
+
+    /// The beta's function 27 (0x48b5a56): the patrol's centre — the post (the scenario
+    /// start place, moved along by function 20) when m == 1 or the army is not active yet,
+    /// else the cell it stands on now. A centre that differs from the post goes to
+    /// `box_centre`; the post is left as it is.
+    #[test]
+    fn beta_function_27_centres_the_patrol_on_the_start_place_or_the_cell() {
+        // The army stands away from its scenario start place (8, 6): m == 1 centres on the
+        // start place, m == 0 (or any other m) on the cell it stands on now.
+        let away = |m: i16| {
+            let mut s = world(vec![op(27, 1, 3, m)]);
+            s.armies = vec![army(1, 8, 6, 1, &[troop(4, 0, 1)])];
+            fire(Build::CommunityBeta121, &s, |g| {
+                g.world.armies[0].pos = g.world.map.center((12, 9));
+            })
+        };
+        let g = away(1);
+        let a = &g.world.armies[0];
+        assert_eq!(a.tile(&g.world.map), (12, 9), "the army stands at (12, 9)");
+        assert_eq!(a.patrol_centre(), (8, 6), "m == 1 centres on the scenario start place");
+        assert_eq!(a.box_centre, None, "the centre equals the post: nothing to save");
+        let g = away(0);
+        let a = &g.world.armies[0];
+        assert_eq!(a.patrol_centre(), (12, 9), "m == 0 centres on the cell it stands on");
+        assert_eq!(a.box_centre, Some((12, 9)), "the centre away from the post goes to box_centre");
+        // Function 20 moves the post along with the army: m == 1 then centres on the place
+        // it was moved to, and the post stays reachable.
+        let mut s = world(vec![op(20, 12, 9, 1), op(27, 1, 3, 1)]);
+        s.armies = vec![army(1, 8, 6, 1, &[troop(4, 0, 1)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        let a = &g.world.armies[0];
+        assert_eq!(a.tile(&g.world.map), (12, 9), "function 20 moved it");
+        assert_eq!(a.post, (12, 9), "the post moved along");
+        assert!(a.patrols && a.patrol_radius == 3);
+        assert_eq!(a.patrol_centre(), (12, 9), "m == 1 centres on the post");
+        // An army not active yet centres on its start place whatever m is.
+        let mut s = world(vec![op(27, 1, 3, 0)]);
+        s.armies = vec![army(1, 8, 6, 1, &[troop(4, 0, 1)])];
+        s.armies[0].inactive = 1;
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        let a = &g.world.inactive[0];
+        assert!(a.patrols && a.patrol_radius == 3);
+        assert_eq!(a.patrol_centre(), (8, 6), "an army not active yet centres on its start place");
+    }
+
+    /// The beta's function 33 (0x48b5c92): opcode 33 writes the event's own message to its
+    /// target — an army x == 1..=255, a building x < 0 (its id is |x|); g == 0 its name,
+    /// 1 the army leader or the building owner's name, 2 its description. g 0 and 1 collapse
+    /// the blank runs, trim the ends and cut at 80 characters, an empty text does nothing;
+    /// g 2 takes the text as it is. The event opens no window of its own. On 1.2 the opcode
+    /// does none of it: its event opens its window as usual.
+    #[test]
+    fn beta_function_33_writes_the_object_texts() {
+        // An opcode-33 event with its own message (the `op` helper clears it).
+        let text_op = |x: i16, g: i16, message: &str| {
+            let mut e = op(33, x, g, 0);
+            e.message = message.into();
+            e
+        };
+        // A scenario army with its leader and a building (id 1) of it.
+        let scenario = || {
+            let mut s = world(vec![]);
+            s.armies = vec![army(1, 8, 6, 1, &[troop(4, 0, 1)])];
+            s.buildings = vec![building(BuildingType::Castle, 12, 2, (1, 1))];
+            s
+        };
+        let mut s = scenario();
+        s.events = vec![
+            text_op(1, 0, "  Sir \t Bo\n ild  "),
+            text_op(1, 1, "Ivan  V "),
+            text_op(1, 2, "  as written  \n"),
+            text_op(-1, 0, "  The  Castle "),
+            text_op(-1, 1, "Ivan  V "),
+            text_op(-1, 2, "  as written  \n"),
+        ];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        let a = &g.world.armies[0];
+        // g 0 and 1: the blank runs collapse to one space, the ends trim.
+        assert_eq!(a.name, "Sir Bo ild");
+        assert_eq!(a.name_set.as_deref(), Some("Sir Bo ild"));
+        assert_eq!(a.leader_name, "Ivan V");
+        // The leader table beside the armies follows the rename (the tooltips read it).
+        assert_eq!(g.world.army_leaders[0], "Ivan V");
+        // g 2: the text as it is — the game's load collapses the runs of spaces in every
+        // event text (0x4b2aa1), and opcode 33 adds nothing to it.
+        assert_eq!(a.description, " as written \n");
+        let l = &g.world.locations[0];
+        assert_eq!(l.name, "The Castle");
+        assert_eq!(l.owner_name, "Ivan V");
+        assert_eq!(l.description, " as written \n");
+        // Cut at 80 characters, a Cyrillic letter one; g 2 keeps the text as it is.
+        let long = "Я".repeat(100);
+        let mut s = scenario();
+        s.events = vec![text_op(1, 0, &long), text_op(1, 2, &long)];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.armies[0].name, "Я".repeat(80));
+        assert_eq!(g.world.armies[0].description, long, "g 2 keeps the text as it is");
+        // An empty text does nothing for g 0 and 1; g 2 takes it as it is.
+        let mut s = scenario();
+        s.events = vec![text_op(1, 0, ""), text_op(1, 1, "  \n\t ")];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.armies[0].name, "Army 1", "an empty text does nothing");
+        assert_eq!(g.world.armies[0].leader_name, "");
+        // x == 0, an army number past 255, a building the map has none of, another g: nothing.
+        let mut s = scenario();
+        s.events = vec![text_op(0, 0, "x"), text_op(300, 0, "x"), text_op(-300, 0, "x"), text_op(1, 5, "x")];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.armies[0].name, "Army 1");
+        assert_eq!(g.world.locations[0].name, "Castle");
+        // The event opens no window of its own: it fires silently, text and all.
+        let mut s = scenario();
+        s.events = vec![text_op(1, 0, "Renamed")];
+        let mut g = unstarted_on(Build::CommunityBeta121, &s);
+        g.start_script();
+        let fired = g.drain_events();
+        assert!(fired.iter().all(|e| !matches!(e, Event::Script(EventOutcome::Fired { message: true, .. }))), "{fired:?}");
+        assert!(!g.script().unwrap().holds_window());
+        assert_eq!(g.world.armies[0].name, "Renamed");
+        // On 1.2 the event opens its window as usual and the text changes nothing.
+        let mut h = unstarted_on(Build::Community12, &s);
+        h.start_script();
+        h.drain_events();
+        assert!(h.script().unwrap().holds_window(), "1.2 opens the event's window");
+        assert_eq!(h.world.armies[0].name, "Army 1", "1.2 does none of it");
+    }
+
+    /// The beta's function 33 (0x48b5c92): the changed texts survive a save — they are saved
+    /// as overrides beside the scenario's texts and put back over them on load, the leader's
+    /// into the tooltips' table too.
+    #[test]
+    fn beta_function_33_survives_a_save() {
+        let mut e = op(33, 1, 0, 0);
+        e.message = "  Sir  Bo ".into();
+        let mut leader = op(33, 1, 1, 0);
+        leader.message = "Ivan  V".into();
+        let mut desc = op(33, 1, 2, 0);
+        desc.message = "  as written  \n".into();
+        let mut s = world(vec![e, leader, desc]);
+        s.armies = vec![army(1, 8, 6, 1, &[troop(4, 0, 1)])];
+        let g = fire(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(g.world.armies[0].name, "Sir Bo");
+        let json = serde_json::to_string(&g).unwrap();
+        let mut h: Game = serde_json::from_str(&json).unwrap();
+        h.content = g.content.clone();
+        h.world.restore_statics(crate::rules::world::World::from_scenario(&s, &g.content)).unwrap();
+        let a = &h.world.armies[0];
+        assert_eq!(a.name, "Sir Bo", "the name is put back over the scenario's");
+        assert_eq!(a.leader_name, "Ivan V");
+        assert_eq!(h.world.army_leaders[0], "Ivan V", "the leader table follows");
+        assert_eq!(a.description, " as written \n", "the description is kept as written");
+        assert_eq!(a.name_set.as_deref(), Some("Sir Bo"), "the override is saved too");
     }
 }
 
