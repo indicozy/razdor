@@ -17,6 +17,8 @@ pub const HEADER_SIZE: usize = 0x12F;
 pub const TEXT_MARKER: &[u8; 8] = b"\x08>-Text-";
 /// Container version of all shipped maps.
 pub const CONTAINER_VERSION: u16 = 19;
+/// Signature of the beta's long event list block (beta fix97: 0x48b6dae).
+pub const LONG_EVENTS_MARK: &[u8; 8] = b"DTELEL01";
 
 pub const OBJECT_SIZE: usize = 6;
 pub const BUILDING_SIZE: usize = 358;
@@ -111,6 +113,23 @@ impl Put<'_> {
 /// Non-zero ids of a slot list.
 fn nonzero<T: Copy + Default + PartialEq>(v: &[T]) -> impl Iterator<Item = T> + '_ {
     v.iter().copied().filter(|x| *x != T::default())
+}
+
+/// The events a place's list marker names (beta fix97: 0x48b2f3f): the marker is 8 bytes —
+/// u16 0x4C45, u16 length, i32 start — and valid when start >= 0 and start + length is
+/// inside the pool; the place's events are then pool[start .. start + length], zero entries
+/// skipped as [`nonzero`] does. `m` is the marker's 8 bytes at the place's record offset.
+fn marker_events(m: &[u8], pool: &[u16]) -> Option<Vec<u16>> {
+    if u16::from_le_bytes(m[..2].try_into().unwrap()) != 0x4C45 {
+        return None;
+    }
+    let length = u16::from_le_bytes(m[2..4].try_into().unwrap()) as usize;
+    let start = usize::try_from(i32::from_le_bytes(m[4..8].try_into().unwrap())).ok()?;
+    let end = start.checked_add(length)?;
+    if pool.is_empty() || end > pool.len() {
+        return None;
+    }
+    Some(nonzero(&pool[start..end]).collect())
 }
 
 // ------------------------------------------------------------------------------------------
@@ -661,6 +680,22 @@ impl Building {
         nonzero(&self.event_slots[..(self.event_count as usize).min(64)])
     }
 
+    /// The local event ids for play (beta fix97: 0x48b2f3f): the long pool's slice when the
+    /// marker at record offset 0x80 — `event_slots[60..64]`, read only with event_count 60 —
+    /// is valid, else the slots as [`Building::events`] gives them.
+    pub fn event_list(&self, pool: &[u16]) -> Vec<u16> {
+        if self.event_count == 60 {
+            let mut m = [0u8; 8];
+            for (slot, chunk) in self.event_slots[60..64].iter().zip(m.chunks_exact_mut(2)) {
+                chunk.copy_from_slice(&slot.to_le_bytes());
+            }
+            if let Some(list) = marker_events(&m, pool) {
+                return list;
+            }
+        }
+        self.events().collect()
+    }
+
     /// Fixed artifact ids (market goods or ruin treasure).
     pub fn artifacts(&self) -> impl Iterator<Item = u16> + '_ {
         nonzero(&self.artifact_slots)
@@ -1005,6 +1040,13 @@ impl Point {
     /// Attached event ids.
     pub fn events(&self) -> impl Iterator<Item = u16> + '_ {
         nonzero(&self.event_slots)
+    }
+
+    /// The attached event ids for play (beta fix97: 0x48b2f3f): the long pool's slice when
+    /// the marker at record offset 0x40 — inside `unknown_41`, index 23 — is valid, else
+    /// the slots as [`Point::events`] gives them.
+    pub fn event_list(&self, pool: &[u16]) -> Vec<u16> {
+        marker_events(&self.unknown_41[23..31], pool).unwrap_or_else(|| self.events().collect())
     }
 }
 
@@ -1533,6 +1575,9 @@ pub struct Scenario {
     pub named_characters: Vec<NamedCharacter>,
     /// Embedded scenario picture (a LIT image), raw.
     pub scenario_picture: Option<Vec<u8>>,
+    /// The beta's long event pool (beta fix97: 0x48b6dae): the "DTELEL01" block after the
+    /// pictures, empty when the map has none.
+    pub long_events: Vec<u16>,
 }
 
 /// Sequential reader over the payload.
@@ -1564,6 +1609,33 @@ impl<'a> Cursor<'a> {
         self.pos += (n + 1).min(rest.len());
         s
     }
+}
+
+/// The beta's long event pool (beta fix97: 0x48b6dae): after everything else the map may
+/// hold a block — the signature, a u32 count and `count` u16 event numbers, one shared
+/// pool. The bytes are searched for the signature one byte at a time; a count above
+/// 0x100000, or a block running past the end of the data, is not a block and the search
+/// goes on one byte later. A broken or missing block is never an error: the pool stays
+/// empty.
+fn read_long_events(rest: &[u8]) -> Vec<u16> {
+    for i in 0..rest.len() {
+        if !rest[i..].starts_with(LONG_EVENTS_MARK) {
+            continue;
+        }
+        let count_at = i + LONG_EVENTS_MARK.len();
+        let Some(count) = rest.get(count_at..count_at + 4) else { continue };
+        let count = u32::from_le_bytes(count.try_into().unwrap()) as usize;
+        if count > 0x100_000 {
+            continue;
+        }
+        let entries = count_at + 4;
+        let end = entries + count * 2;
+        if end > rest.len() {
+            continue;
+        }
+        return rest[entries..end].chunks_exact(2).map(|e| u16::from_le_bytes(e.try_into().unwrap())).collect();
+    }
+    Vec::new()
 }
 
 impl Scenario {
@@ -1679,6 +1751,9 @@ impl Scenario {
             }
         }
 
+        // The beta's pool: the bytes left after the pictures (beta fix97: 0x48b6dae).
+        let long_events = read_long_events(&data[c.pos..]);
+
         Ok(Scenario {
             header,
             terrain,
@@ -1693,6 +1768,7 @@ impl Scenario {
             next_map,
             named_characters,
             scenario_picture,
+            long_events,
         })
     }
 
@@ -1793,6 +1869,14 @@ impl Scenario {
         for e in &self.events {
             if let Some(pic) = &e.custom_picture {
                 out.extend_from_slice(pic);
+            }
+        }
+        // The pool's block after the pictures (beta fix97: 0x48b6dae).
+        if !self.long_events.is_empty() {
+            out.extend_from_slice(LONG_EVENTS_MARK);
+            out.extend_from_slice(&(self.long_events.len() as u32).to_le_bytes());
+            for e in &self.long_events {
+                out.extend_from_slice(&e.to_le_bytes());
             }
         }
         out
@@ -2005,6 +2089,93 @@ mod tests {
         let bytes = sample_payload();
         let s = Scenario::parse_payload(&bytes).unwrap();
         assert_eq!(s.to_payload(), bytes);
+    }
+
+    /// The beta's long event pool block (beta fix97: 0x48b6dae): signature, u32 count,
+    /// u16 entries.
+    fn long_block(pool: &[u16]) -> Vec<u8> {
+        let mut out = LONG_EVENTS_MARK.to_vec();
+        out.extend_from_slice(&(pool.len() as u32).to_le_bytes());
+        for e in pool {
+            out.extend_from_slice(&e.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn long_events_block_after_the_pictures() {
+        // No block: the pool stays empty.
+        assert!(Scenario::parse_payload(&sample_payload()).unwrap().long_events.is_empty());
+        // The block after the pictures: the pool.
+        let mut bytes = sample_payload();
+        bytes.extend(long_block(&[7, 0, 9]));
+        assert_eq!(Scenario::parse_payload(&bytes).unwrap().long_events, [7, 0, 9]);
+        // A count above 0x100000 is not a block: the search goes on one byte later and finds
+        // the block behind it.
+        let mut big = sample_payload();
+        big.extend(b"DTELEL01");
+        big.extend_from_slice(&0x100_001u32.to_le_bytes());
+        big.extend(long_block(&[4]));
+        assert_eq!(Scenario::parse_payload(&big).unwrap().long_events, [4]);
+        // A truncated block runs past the end of the data: not a block either.
+        let mut cut = sample_payload();
+        cut.extend(b"DTELEL01");
+        cut.extend_from_slice(&3u32.to_le_bytes());
+        cut.extend_from_slice(&7u16.to_le_bytes());
+        assert!(Scenario::parse_payload(&cut).unwrap().long_events.is_empty());
+        // A signature with no room for its count: also not a block.
+        let mut bare = sample_payload();
+        bare.extend(b"DTELEL0");
+        assert!(Scenario::parse_payload(&bare).unwrap().long_events.is_empty());
+    }
+
+    #[test]
+    fn writing_appends_the_pool_block() {
+        // The writer appends the block after the pictures when the pool is not empty, so
+        // parse(write(s)) == s.
+        let mut s = Scenario::parse_payload(&sample_payload()).unwrap();
+        s.long_events = vec![7, 0, 9, 12];
+        let bytes = s.to_payload();
+        assert_eq!(Scenario::parse_payload(&bytes).unwrap(), s);
+    }
+
+    #[test]
+    fn event_lists_take_the_pool_when_the_marker_is_valid() {
+        // beta fix97: 0x48b2f3f: the marker is u16 0x4C45, u16 length, i32 start; valid when
+        // start >= 0 and start + length is inside the pool; zero entries skipped.
+        let pool = [0u16, 3, 4, 0, 5, 2];
+        // A building: the marker at record offset 0x80 is event_slots[60..64], read only with
+        // event_count 60. Here start 2, length 3: pool[2..5], the zero skipped.
+        let mut b = Building { event_count: 60, ..Default::default() };
+        b.event_slots[0] = 1;
+        b.event_slots[1] = 2;
+        b.event_slots[60] = 0x4C45;
+        b.event_slots[61] = 3;
+        b.event_slots[62] = 2;
+        assert_eq!(b.event_list(&pool), [4, 5]);
+        // start + length one past the pool: the slots.
+        b.event_slots[61] = 5;
+        assert_eq!(b.event_list(&pool), [1, 2]);
+        // A negative start: the slots.
+        b.event_slots[61] = 3;
+        b.event_slots[62] = u16::MAX;
+        b.event_slots[63] = u16::MAX;
+        assert_eq!(b.event_list(&pool), [1, 2]);
+        // The marker with event_count 59: the slots.
+        b.event_count = 59;
+        b.event_slots[62] = 2;
+        b.event_slots[63] = 0;
+        assert_eq!(b.event_list(&pool), [1, 2]);
+        // A point: the marker at record offset 0x40 is inside unknown_41, index 23. Here
+        // start 4, length 2: pool[4..6].
+        let mut p = Point::default();
+        p.event_slots[0] = 6;
+        p.unknown_41[23..25].copy_from_slice(&0x4C45u16.to_le_bytes());
+        p.unknown_41[25..27].copy_from_slice(&2u16.to_le_bytes());
+        p.unknown_41[27..31].copy_from_slice(&4i32.to_le_bytes());
+        assert_eq!(p.event_list(&pool), [5, 2]);
+        // Without a marker: the slots.
+        assert_eq!(Point::default().event_list(&pool), Vec::<u16>::new());
     }
 
     #[test]

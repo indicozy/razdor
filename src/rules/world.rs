@@ -1100,6 +1100,8 @@ impl World {
         let text = crate::dt::dtm::collapse_spaces;
         world.named_characters = s.named_characters.iter().map(|n| n.name.clone()).collect();
         world.army_leaders = s.armies.iter().map(|a| text(&a.leader_name)).collect();
+        // The long event lists only on the beta build (beta fix97: 0x48b6dae).
+        let pool: &[u16] = if content.options.build.has_beta_features() { &s.long_events } else { &[] };
 
         for (i, b) in s.buildings.iter().enumerate() {
             let kind = b.building_type().map_or(LocationKind::Smithy, LocationKind::from_building);
@@ -1176,7 +1178,7 @@ impl World {
                 l.shop = Some(Shop::from_map(places, b.random_artifacts_for_sale as usize, (b.price_min as i32, b.price_max as i32), content.dearest_item()));
             }
             l.spells = b.spells_for_sale.iter().copied().filter(|&x| x != 0).collect();
-            l.events = b.events().collect();
+            l.events = b.event_list(pool);
             l.linked = (b.linked_building as usize).checked_sub(1).filter(|&j| j < s.buildings.len());
             world.locations.push(l);
         }

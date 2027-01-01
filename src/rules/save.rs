@@ -1405,7 +1405,7 @@ pub fn restore(meta: &SaveMeta, mut game: Game, demo: Arc<Content>, install: Opt
             let world = World::from_scenario(&scenario, &install.content);
             let (w, h) = (scenario.header.width as i32, scenario.header.height as i32);
             let plants = rng::plant_layer(w, h, scenario.objects.iter().map(|o| (o.x as i32, o.y as i32, o.class, o.sprite)));
-            (install.content.clone(), world, Some(EventEngine::new(&scenario)), plants, scenario.armies.len())
+            (install.content.clone(), world, Some(EventEngine::new(&scenario, install.content.options.build)), plants, scenario.armies.len())
         }
         ScenarioRef::Pack { id, version, .. } => {
             let install = install.ok_or(SaveError::NoInstall)?;
@@ -1421,7 +1421,8 @@ pub fn restore(meta: &SaveMeta, mut game: Game, demo: Arc<Content>, install: Opt
             let (w, h) = (scenario.header.width as i32, scenario.header.height as i32);
             let plants = rng::plant_layer(w, h, scenario.objects.iter().map(|o| (o.x as i32, o.y as i32, o.class, o.sprite)));
             story = Some(opened.story.clone());
-            (content, world, Some(EventEngine::new(scenario)), plants, scenario.armies.len())
+            let build = content.options.build;
+            (content, world, Some(EventEngine::new(scenario, build)), plants, scenario.armies.len())
         }
     };
     // Razdor's crash guard (not the original's): the save's own state names units or items the

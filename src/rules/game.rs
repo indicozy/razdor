@@ -1050,7 +1050,7 @@ impl Game {
         g.spells = start.spells;
         g.archetype = archetype_of(hero);
         g.hero_figure = Some(hero_figure_of(hero));
-        g.script = Some(Box::new(EventEngine::new(scenario)));
+        g.script = Some(Box::new(EventEngine::new(scenario, g.content.options.build)));
         // The armies' idle offsets of the map load (0x4b4b43), drawn after the plant jitter
         // from a generator the load then resets to 1 (engine.md §3.2).
         let (w, h) = (scenario.header.width as i32, scenario.header.height as i32);

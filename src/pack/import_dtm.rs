@@ -1596,6 +1596,7 @@ pub(crate) mod tests {
             next_map: "next.DTm".into(),
             named_characters,
             scenario_picture: Some(vec![0xde, 0xad, 0xbe, 0xef]),
+            long_events: vec![],
         };
         scenario.events[0].start_time = scenario.header.start_time;
         scenario

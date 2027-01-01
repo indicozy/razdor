@@ -243,7 +243,7 @@ impl Snapshot {
                 };
                 let scenario = Scenario::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
                 let world = World::from_scenario(&scenario, &install.content);
-                (install.content.clone(), world, Some(EventEngine::new(&scenario)), Some(bytes))
+                (install.content.clone(), world, Some(EventEngine::new(&scenario, install.content.options.build)), Some(bytes))
             }
             _ => (demo.clone(), World::standard(&demo), None, None),
         };

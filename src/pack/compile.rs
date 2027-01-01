@@ -1195,6 +1195,7 @@ fn scenario_of(pkg: &Package, ids: &BTreeMap<&str, u32>, texts: &Texts, file: &s
         next_map,
         named_characters: named,
         scenario_picture: None,
+        long_events: vec![],
     };
     Ok((scenario, rows))
 }

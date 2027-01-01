@@ -27,6 +27,7 @@ pub fn dump(s: &Scenario) -> Vec<String> {
         next_map,
         named_characters,
         scenario_picture,
+        long_events,
     } = s;
     let mut lines = Vec::new();
     dump_header(&mut lines, "header", header);
@@ -60,6 +61,9 @@ pub fn dump(s: &Scenario) -> Vec<String> {
         lines.push(format!("{p}.name = {name:?}"));
     }
     lines.push(format!("scenario_picture = {}", opt_blob(scenario_picture)));
+    for (i, v) in long_events.iter().enumerate() {
+        lines.push(format!("long_events[{i}] = {v}"));
+    }
     lines
 }
 
@@ -1012,6 +1016,7 @@ mod tests {
             next_map: "next.DTm".to_string(),
             named_characters: vec![NamedCharacter { unit: 74, name: "Hero".to_string() }],
             scenario_picture: Some(vec![1, 2, 3]),
+            long_events: vec![],
         }
     }
 

@@ -718,14 +718,16 @@ struct Queued {
 
 impl EventEngine {
     /// The engine for a scenario: its events (texts as the game loads them), the events of
-    /// its buildings and points, and its victory and defeat events.
-    pub fn new(s: &Scenario) -> EventEngine {
+    /// its buildings and points, and its victory and defeat events. The long event lists of
+    /// the beta's pool only on the beta build (beta fix97: 0x48b6dae).
+    pub fn new(s: &Scenario, build: Build) -> EventEngine {
+        let pool: &[u16] = if build.has_beta_features() { &s.long_events } else { &[] };
         let mut places = Vec::new();
         for (i, b) in s.buildings.iter().enumerate() {
-            places.push((Place::Building(i as u16 + 1), b.events().collect()));
+            places.push((Place::Building(i as u16 + 1), b.event_list(pool)));
         }
         for p in &s.points {
-            places.push((Place::Point(p.id), p.events().collect()));
+            places.push((Place::Point(p.id), p.event_list(pool)));
         }
         let events = s.events.iter().map(Event::for_play).collect();
         let mut g = EventEngine::from_parts(events, places, s.header.victory_event, s.header.defeat_event);
@@ -2503,6 +2505,40 @@ mod tests {
         out
     }
 
+    /// The beta's long event lists (beta fix97: 0x48b6dae): the same map gives the pool's
+    /// lists on Build::CommunityBeta121 and the slots on Build::Community12.
+    #[test]
+    fn long_event_lists_need_the_beta_build() {
+        use crate::dt::dtm::{Building, Point};
+        let mut s = Scenario {
+            events: vec![Event::default(); 6],
+            long_events: vec![0, 3, 4, 0, 5, 2],
+            ..Scenario::default()
+        };
+        // Building 1: 60 slots, the marker at event_slots[60..64] names pool[2..5].
+        let mut b = Building { event_count: 60, ..Default::default() };
+        b.event_slots[0] = 1;
+        b.event_slots[1] = 2;
+        b.event_slots[60] = 0x4C45;
+        b.event_slots[61] = 3;
+        b.event_slots[62] = 2;
+        s.buildings.push(b);
+        // Point 1: the marker at record offset 0x40 (unknown_41, index 23) names pool[4..6].
+        let mut p = Point { id: 1, ..Default::default() };
+        p.event_slots[0] = 6;
+        p.unknown_41[23..25].copy_from_slice(&0x4C45u16.to_le_bytes());
+        p.unknown_41[25..27].copy_from_slice(&2u16.to_le_bytes());
+        p.unknown_41[27..31].copy_from_slice(&4i32.to_le_bytes());
+        s.points.push(p);
+
+        let beta = EventEngine::new(&s, Build::CommunityBeta121);
+        let twelve = EventEngine::new(&s, Build::Community12);
+        assert_eq!(beta.events_at(Place::Building(1)), [4, 5], "the pool, zero skipped");
+        assert_eq!(twelve.events_at(Place::Building(1)), [1, 2], "1.2 keeps the slots");
+        assert_eq!(beta.events_at(Place::Point(1)), [5, 2]);
+        assert_eq!(twelve.events_at(Place::Point(1)), [6]);
+    }
+
     #[test]
     fn time_window_and_repeat() {
         // Daily from minute 1000, open for 1 hour: a many-event fires on every later scan.
@@ -4245,7 +4281,7 @@ mod real_maps {
     /// active army a day, meets every active army, hears every rumour and answers questions
     /// Yes and No in turn.
     fn play(s: &Scenario, days: u64) -> Run {
-        let mut g = EventEngine::new(s);
+        let mut g = EventEngine::new(s, Build::Community12);
         let mut w =
             MockWorld { archetype: 1, level: 5, gold: 1000, mana: 100, squads: 6, strength: 3000, ..MockWorld::new() };
         w.active.extend(s.armies.iter().filter(|a| a.is_active()).map(|a| a.id));
@@ -4361,7 +4397,7 @@ mod real_maps {
         let e = &s.events[220];
         assert_eq!(e.conditions, crate::dt::dtm::EventConditions::default(), "no condition");
         assert_eq!(e.results.completes_quest, 220);
-        let mut g = EventEngine::new(&s);
+        let mut g = EventEngine::new(&s, Build::Community12);
         let mut w = MockWorld { now: s.header.start_time as u64, place: Some(Place::Point(71)), ..MockWorld::new() };
         let mut out = g.tick(&mut w);
         for _ in 0..200 {
@@ -4394,7 +4430,7 @@ mod real_maps {
         assert_eq!(s.events[53].results.artifacts_remove, [3, 0, 0, 0]);
         // The event sits on a point: the hero stands on it.
         let place = s.points.iter().find(|p| p.events().any(|e| e == 54)).map(|p| Place::Point(p.id)).expect("event 54 on a point");
-        let mut g = EventEngine::new(&s);
+        let mut g = EventEngine::new(&s, Build::Community12);
         // Event 53 asks after the player beat army 22 (the cursed knight); he says No, and 54 follows.
         let mut w = MockWorld { now: s.header.start_time as u64, place: Some(place), pack: vec![3], ..MockWorld::new() };
         w.defeated.insert(22);
