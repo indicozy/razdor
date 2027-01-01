@@ -440,6 +440,9 @@ pub struct App {
     map_music: MapMusic,
     /// The screen of the last frame, to hear windows open and battles begin.
     last_screen: Option<std::mem::Discriminant<Screen>>,
+    /// Whether the last frame was a battle: the beta's function 25 picks the map's battle
+    /// music at a battle's start and stops it at its end (0x48b59c0).
+    in_battle: bool,
     /// The minimap's picture is made ahead once per game (see [`minimap::prebuild`]).
     minimap_prebuilt: bool,
     /// The texture uploads' pacing across frames, shared by `chrome::warm` and `DtArt::warm` ([`razdor::dt::preload::WarmPacer`]).
@@ -736,6 +739,7 @@ impl App {
             audio,
             map_music: MapMusic::default(),
             last_screen: None,
+            in_battle: false,
             minimap_prebuilt: false,
             warm_pacer: Default::default(),
             tap_press: None,
@@ -1090,6 +1094,7 @@ impl App {
         self.message = None;
         self.map_view.reset();
         self.map_view.forget_map();
+        self.audio.forget_map_sounds();
         self.map_view.open_around_hero(&game);
         razdor::diag::play(&game.clock.label(), &play_game_line(&game, "package play"));
         self.game = Some(game);
@@ -1233,6 +1238,7 @@ impl App {
                 self.message = Some(tr("Test play: Esc > Main menu returns to the editor.").to_string());
                 self.map_view.reset();
                 self.map_view.forget_map();
+                self.audio.forget_map_sounds();
                 self.map_view.open_around_hero(&game);
                 razdor::diag::play(&game.clock.label(), &play_game_line(&game, "editor test play"));
                 self.game = Some(game);
@@ -1322,6 +1328,10 @@ impl App {
                 self.map_view.reset();
                 self.map_view.forget_map();
                 self.map_view.forget_shows();
+                // The loaded game's map brings its own sounds: the old map's stop, and the
+                // looped map sound does not go on by itself after a load (0x48a90b9).
+                self.audio.forget_map_sounds();
+                self.in_battle = false;
                 items_view::reset_pack_view();
                 razdor::diag::play(&game.clock.label(), &play_game_line(&game, "loaded"));
                 self.dt_content = saves::session_content(self.dt_content.take(), &game);
@@ -1417,6 +1427,7 @@ impl App {
         self.message = None;
         self.map_view.reset();
         self.map_view.forget_map();
+        self.audio.forget_map_sounds();
         self.screen = Screen::WorldMap;
     }
 
@@ -1524,6 +1535,25 @@ impl App {
             }
         }
         self.last_screen = Some(now);
+        // The beta's function 25 (0x48b59c0, 0x48a90b9): the battle music the map set plays
+        // from a battle's start and stops at its end; -1 leaves the game's own theme to it.
+        let in_battle = matches!(self.screen, Screen::Battle(_));
+        if in_battle != self.in_battle {
+            if in_battle {
+                if let Some(g) = &self.game {
+                    self.audio.battle_started(g.battle_tracks());
+                }
+            } else {
+                self.audio.battle_over();
+            }
+            self.in_battle = in_battle;
+        }
+        // The map's sound folder follows the map being played.
+        let stem = self.game.as_ref().and_then(|g| match &g.origin {
+            Some(save::ScenarioRef::Map { file, .. }) => Some(file.as_str()),
+            _ => None,
+        });
+        self.audio.set_map_stem(stem);
         // A window waits while the camera flies to the places of the event before it.
         let held = matches!(self.screen, Screen::WorldMap) && self.map_view.holds_dialogs(&self.dialogs);
         if let Some(d) = self.dialogs.front_mut().filter(|d| !d.cued && !held && !d.waiting(clock)) {
@@ -2006,6 +2036,7 @@ impl App {
             Some(g) => {
                 self.map_view.reset();
                 self.map_view.forget_map();
+                self.audio.forget_map_sounds();
                 self.map_view.open_around_hero(&g);
                 items_view::reset_pack_view();
                 self.message = None;

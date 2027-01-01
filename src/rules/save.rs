@@ -1639,7 +1639,7 @@ pub(crate) mod tests {
     }
 
     /// A save from before format 13 (no beta map-function state) loads with the defeat on, no
-    /// free pay, no reward rules, the hero not held and no text overrides.
+    /// free pay, no reward rules, the hero not held, no battle music and no text overrides.
     #[test]
     fn a_save_without_the_beta_fields_loads_with_the_defaults() {
         let g = Game::new(demo(), HeroClass::Knight);
@@ -1649,6 +1649,7 @@ pub(crate) mod tests {
         root.remove("free_pay");
         root.remove("reward_rules");
         root.remove("hero_held");
+        root.remove("battle_music");
         for key in ["armies", "inactive"] {
             for a in old["world"][key].as_array_mut().into_iter().flatten() {
                 if let Some(o) = a.as_object_mut() {
@@ -1675,12 +1676,13 @@ pub(crate) mod tests {
         assert!(loaded.reward_rules.is_empty());
         assert!(loaded.world.armies.iter().all(|a| !a.free_pay));
         assert!(!loaded.hero_held, "the hero is not held");
+        assert!(loaded.battle_music.is_empty(), "no battle music is set");
         assert!(loaded.world.locations.iter().all(|l| l.name_set.is_none() && l.owner_set.is_none() && l.description_set.is_none()));
     }
 
     /// The beta's map-function state — the defeat switch, the free-pay marks, the reward
-    /// rules, the hero's hold (function 27) and the texts opcode 33 changed (function 33) —
-    /// survives a save and its load (format 13).
+    /// rules, the hero's hold (function 27), the battle music (function 25) and the texts
+    /// opcode 33 changed (function 33) — survives a save and its load (format 13).
     #[test]
     fn the_beta_map_functions_survive_a_save() {
         let c = demo();
@@ -1690,6 +1692,7 @@ pub(crate) mod tests {
         g.free_pay = true;
         g.reward_rules = vec![(2, 1, 30), (-1, 3, 50), (0, 2, 20)];
         g.hero_held = true;
+        g.battle_music = vec![(4, 5, 80), (5, -1, 100), (1002, 3, 60), (-2, 7, 40)];
         for a in g.world.armies.iter_mut() {
             a.free_pay = true;
         }
@@ -1706,6 +1709,7 @@ pub(crate) mod tests {
         assert_eq!(loaded.reward_rules, vec![(2, 1, 30), (-1, 3, 50), (0, 2, 20)]);
         assert!(loaded.world.armies.iter().all(|a| a.free_pay));
         assert!(loaded.hero_held, "the hero's hold is saved");
+        assert_eq!(loaded.battle_music, vec![(4, 5, 80), (5, -1, 100), (1002, 3, 60), (-2, 7, 40)], "the battle music is saved");
         let l = &loaded.world.locations[0];
         assert_eq!(l.name, "Held Castle", "the changed name is put back over the scenario's");
         assert_eq!(l.description, "as written");

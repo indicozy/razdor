@@ -516,6 +516,26 @@ impl Game {
         let cells: Vec<(i32, i32)> = dark.into_iter().filter(|&t| self.fog.explored(t)).collect();
         self.shown.push(super::game::Shown { at, cells, radius: r, event: None });
     }
+
+    /// The battle music the beta's function 25 set for the battle now starting (0x48b2d78), as
+    /// (file, volume percent), file −1 the game's own battle theme: the entry of the foe's own
+    /// key (1000 + the army's id, − the building's id), else the key 5, else the key 4. The key
+    /// 5 is used up when it is the one picked (0x48b51be), and only then; the next best entry
+    /// follows it, for when its file is missing (0x48b50af). Empty: the game's own music.
+    pub(super) fn pick_battle_music(&mut self) -> Vec<(i16, i16)> {
+        let own = match self.foe {
+            Some(Foe::Army(i)) => self.world.armies.get(i).map(|a| 1000 + a.id as i16),
+            Some(Foe::Garrison(l)) => self.world.locations.get(l).and_then(|b| i16::try_from(b.id).ok()).map(|id| -id),
+            None => None,
+        };
+        let entry = |g: &Game, key: i16| g.battle_music.iter().find(|(k, _, _)| *k == key).map(|&(_, file, volume)| (file, volume));
+        if let Some(track) = own.and_then(|key| entry(self, key)) {
+            return vec![track];
+        }
+        let next = entry(self, 5);
+        self.battle_music.retain(|(k, _, _)| *k != 5);
+        next.into_iter().chain(entry(self, 4)).collect()
+    }
 }
 
 impl EventWorld for Game {
@@ -1649,6 +1669,90 @@ impl EventWorld for Game {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The beta's function 24 (0x47a2aa0, 0x47a2d17): the event's spell shows on the map —
+    /// the interface flies the camera to the target's cell, plays the spell's animation
+    /// there with its sound, and (unless the gold says the camera stays) flies it back to
+    /// the hero. The spell itself acts only on a hero or an army and only at mana 0, as a
+    /// world spell landing on it ([`Game::apply_event_spell`], no mana, no reach, no
+    /// friend/foe check); an army the spell empties leaves the map beaten, as function 23's
+    /// does. The cast byte 0, an army off the map and no such building show nothing.
+    fn show_spell(&mut self, spell: u8, x: i16, g: i16, m: i16) {
+        // Only a spell the game knows shows (0x47a2aa0: 1 to their count).
+        let Some(def) = self.spell(spell as u32).cloned() else { return };
+        // The target's cell and the army it may act on (an index into `world.armies`).
+        let (at, aim) = match x {
+            0 => (self.tile(), None),
+            1..=255 => match self.army_index(x as u8) {
+                Some(i) => (self.world.armies[i].tile(&self.world.map), Some(i)),
+                None => return,
+            },
+            _ => {
+                let id = x.unsigned_abs();
+                match self.world.locations.iter().position(|b| b.id == id) {
+                    Some(l) => {
+                        let (anchor, size) = (self.world.locations[l].anchor, self.world.locations[l].size);
+                        ((anchor.0 - size.0 + 1, anchor.1 - size.1 + 1), None)
+                    }
+                    None => return,
+                }
+            }
+        };
+        // The cells around an army or a building open as `show_army` opens them; the hero's
+        // own cell stays as it is.
+        if x != 0 {
+            self.reveal_area(at, SHOW_ARMY_RADIUS);
+        }
+        // The spell acts on a hero or an army and only at mana 0.
+        let mut acts = false;
+        if m == 0 {
+            match (aim, x) {
+                (None, 0) => {
+                    // Cast by an event (0x47a2d3a sets 0x68eca4 = 1): the longer duration.
+                    self.apply_spell_to_army_ext(&def, true);
+                    acts = true;
+                }
+                (Some(i), _) => {
+                    self.apply_event_spell(&def, i);
+                    acts = true;
+                }
+                _ => {}
+            }
+        }
+        self.effect_events.push(Event::EventShowSpell { spell: spell as u32, at, stays: g != 0, acts });
+    }
+
+    /// The beta's function 25 (0x48b59c0, 0x48a90b9): the sounds and music. The keys 4, 5,
+    /// 1000 + n and −n set the battle music: x 1..=255 or −1 replaces the entry of the same
+    /// key with (file, volume), any other x removes it; the interface picks the winner at
+    /// every battle's start ([`Game::battle_tracks`]). Any other gold is a sound of its
+    /// own: x <= 0 stops the function's sounds (the looped and the single), x past 255 does
+    /// nothing, else map file x plays in mode gold (0..=3, any other 0) at volume mana
+    /// (below 1 or above 100: 100).
+    fn set_sounds(&mut self, x: i16, g: i16, m: i16) {
+        if g == 4 || g == 5 || !(0..=1000).contains(&g) {
+            if x == -1 || (1..=255).contains(&x) {
+                let volume = if m <= 0 || m > 100 { 100 } else { m };
+                match self.battle_music.iter_mut().find(|(k, _, _)| *k == g) {
+                    Some((_, fx, vm)) => {
+                        *fx = x;
+                        *vm = volume;
+                    }
+                    None => self.battle_music.push((g, x, volume)),
+                }
+            } else {
+                self.battle_music.retain(|(k, _, _)| *k != g);
+            }
+            return;
+        }
+        let mode = if g <= 3 { g as u8 } else { 0 };
+        let volume = (if m <= 0 || m > 100 { 100 } else { m }) as u8;
+        if x <= 0 {
+            self.effect_events.push(Event::EventSound { file: None, mode, volume });
+        } else if x <= 255 {
+            self.effect_events.push(Event::EventSound { file: Some(x as u32), mode, volume });
         }
     }
 
@@ -5204,6 +5308,229 @@ mod tests {
         assert_eq!(h.world.army_leaders[0], "Ivan V", "the leader table follows");
         assert_eq!(a.description, " as written \n", "the description is kept as written");
         assert_eq!(a.name_set.as_deref(), Some("Sir Bo"), "the override is saved too");
+    }
+
+    // --- Community Update beta 1.2.1, part 4: functions 24 and 25 on the game side ----------
+
+    /// The content the beta's function 24 casts from: the testkit's units and items with a
+    /// heal (1, +30 hits at once) and a bolt (2, −100 hits at once, enough to empty an army).
+    fn spelled(build: Build) -> crate::rules::content::Content {
+        use crate::rules::content::testkit as ck;
+        let mut c = content();
+        c.options.build = build;
+        c.options.drain_rule = build.drain_rule();
+        let heal = crate::rules::content::SpellDef { delta_fixed_hits: Some(30), ..ck::spell(1, 0) };
+        let bolt = crate::rules::content::SpellDef { delta_fixed_hits: Some(-100), ..ck::spell(2, 0) };
+        c.spells = vec![heal, bolt];
+        c
+    }
+
+    /// [`fire`] over a content carrying the function 24's spells, returning the game and the
+    /// events the opening scan drained — functions 24 and 25 push theirs there.
+    fn fire_shown(build: Build, s: &Scenario, pre: impl FnOnce(&mut Game)) -> (Game, Vec<Event>) {
+        let mut g = Game::unstarted(Arc::new(spelled(build)), s, HeroClass::Knight);
+        pre(&mut g);
+        g.start_script();
+        g.auto_promote_squad();
+        let events = read(&mut g);
+        (g, events)
+    }
+
+    /// The shows and the sound requests among `events`, in order.
+    fn shows(events: &[Event]) -> Vec<(u32, (i32, i32), bool, bool)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::EventShowSpell { spell, at, stays, acts } => Some((*spell, *at, *stays, *acts)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn sounds(events: &[Event]) -> Vec<(Option<u32>, u8, u8)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::EventSound { file, mode, volume } => Some((*file, *mode, *volume)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The beta's function 24 (0x47a2aa0, 0x47a2d17) on the hero (x 0): the show lands on the
+    /// hero's own cell, the gold says whether the camera stays, the hero's cells are not
+    /// opened, and at mana 0 the spell acts on his army as a world spell would.
+    #[test]
+    fn beta_function_24_shows_the_spell_on_the_hero() {
+        let mut e = op(24, 0, 1, 0);
+        e.results.cast_spell = 1; // the heal
+        let s = world(vec![e]);
+        let (g, events) = fire_shown(Build::CommunityBeta121, &s, |g| {
+            g.squad[1].hp = 10;
+        });
+        assert_eq!(shows(&events), vec![(1, (2, 2), true, true)], "the hero's cell, the camera stays (g 1), the spell acted");
+        assert_eq!(g.squad[1].hp, 40, "the heal (+30) landed on the hurt warrior");
+        assert!(g.pending_reveals.is_empty(), "the hero's own cell stays as it is");
+    }
+
+    /// The beta's function 24 on an army on the map (x 1..=255): the show lands on the
+    /// army's cell, the cells around it open as `show_army` opens them, and at mana 0 the
+    /// spell acts on the army — one the spell empties leaves the map beaten, as function
+    /// 23's does.
+    #[test]
+    fn beta_function_24_opens_the_cells_around_an_army_and_a_bolt_empties_it() {
+        let mut e = op(24, 3, 0, 0);
+        e.results.cast_spell = 2; // the bolt (−100)
+        let mut s = world(vec![e]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 1)])];
+        let (g, events) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(shows(&events), vec![(2, (5, 2), false, true)], "the army's cell, the camera goes back (g 0), the spell acted");
+        assert_eq!(g.pending_reveals, vec![(5, 2, SHOW_ARMY_RADIUS)], "the cells around the army open");
+        assert!(g.world.armies.iter().all(|a| a.id != 3), "the emptied army leaves the map");
+        assert!(g.beaten_armies.contains(&3));
+    }
+
+    /// The beta's function 24 on a building (x below 0): the show lands on the building's
+    /// top-left cell and the cells around it open; a building never acts, whatever the mana.
+    #[test]
+    fn beta_function_24_shows_on_a_building_without_acting() {
+        let mut e = op(24, -1, 1, 0);
+        e.results.cast_spell = 1;
+        let mut s = world(vec![e]);
+        s.buildings = vec![building(BuildingType::Fort, 9, 2, (2, 2))];
+        let (g, events) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(shows(&events), vec![(1, (8, 1), true, false)], "the top-left cell, the camera stays (g 1), a building never acts");
+        assert_eq!(g.pending_reveals, vec![(8, 1, SHOW_ARMY_RADIUS)], "the cells around the building open");
+    }
+
+    /// The beta's function 24 shows nothing for an army off the map, for no such building and
+    /// for a spell the game does not know.
+    #[test]
+    fn beta_function_24_shows_nothing_for_a_target_that_is_not_there() {
+        // An army not on the map (x 9, only army 3 is): nothing.
+        let mut e = op(24, 9, 0, 0);
+        e.results.cast_spell = 1;
+        let mut s = world(vec![e]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 1)])];
+        let (g, events) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert!(shows(&events).is_empty() && g.pending_reveals.is_empty());
+        // No such building (x −77): nothing.
+        let mut e = op(24, -77, 0, 0);
+        e.results.cast_spell = 1;
+        let mut s = world(vec![e]);
+        s.buildings = vec![building(BuildingType::Fort, 9, 2, (1, 1))];
+        let (g, events) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert!(shows(&events).is_empty() && g.pending_reveals.is_empty());
+        // An unknown spell (99) on the hero: nothing.
+        let mut e = op(24, 0, 0, 0);
+        e.results.cast_spell = 99;
+        let s = world(vec![e]);
+        let (_, events) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert!(shows(&events).is_empty());
+    }
+
+    /// The beta's function 24 acts only at mana 0: with mana the spell shows but does not
+    /// act, and the hero's army is left as it is.
+    #[test]
+    fn beta_function_24_acts_only_at_mana_zero() {
+        let mut e = op(24, 0, 0, 5); // the mana 5
+        e.results.cast_spell = 1;
+        let s = world(vec![e]);
+        let (g, events) = fire_shown(Build::CommunityBeta121, &s, |g| {
+            g.squad[1].hp = 10;
+        });
+        assert_eq!(shows(&events), vec![(1, (2, 2), false, false)], "the show, no act at mana 5");
+        assert_eq!(g.squad[1].hp, 10, "the hurt warrior is left");
+    }
+
+    /// The beta's function 25 (0x48b59c0, 0x48a90b9) on the battle-music keys (4 every
+    /// battle, 5 the next one, 1000 + n the battles with army n, −n the storm of building
+    /// n): x 1..=255 or −1 replaces the entry of the same key with (file, volume), any
+    /// other x removes it, the volume clamps to 1..=100, and the keys push no sound.
+    #[test]
+    fn beta_function_25_sets_the_battle_music() {
+        let s = world(vec![
+            op(25, 5, 4, 80), // key 4: file 5, volume 80
+            op(25, 7, 4, 0),  // key 4 replaced: file 7, volume 100 (m 0 clamps)
+            op(25, 3, 5, 150), // key 5: file 3, volume 100 (m past 100 clamps)
+            op(25, -1, -2, 60), // key −2 (building 2): the game's own theme, volume 60
+            op(25, 9, 1002, 0), // key 1002 (army 2): file 9, volume 100
+        ]);
+        let (g, events) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert!(sounds(&events).is_empty(), "the battle-music keys push no sound");
+        assert_eq!(g.battle_music, vec![(4, 7, 100), (5, 3, 100), (-2, -1, 60), (1002, 9, 100)]);
+        // Any other x removes the key's entry: x 0 and x past 255 alike.
+        let s = world(vec![op(25, 5, 4, 80), op(25, 0, 4, 0)]);
+        let (g, _) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert!(g.battle_music.is_empty(), "x 0 removes the entry");
+        let s = world(vec![op(25, 5, 5, 80), op(25, 256, 5, 0)]);
+        let (g, _) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert!(g.battle_music.is_empty(), "x past 255 removes the entry");
+    }
+
+    /// The beta's function 25 on any other gold: map file x plays in mode gold (0..=3, any
+    /// other 0) at volume mana (below 1 or above 100: 100); x 0 and below stops the
+    /// function's sounds; x past 255 does nothing. The request goes to the interface as an
+    /// event.
+    #[test]
+    fn beta_function_25_plays_and_stops_map_sounds() {
+        let s = world(vec![
+            op(25, 5, 2, 70), // file 5, mode 2, volume 70
+            op(25, 9, 7, 0),  // mode clamps to 0 (g past 3), volume 100 (m 0)
+            op(25, 0, 1, 50), // stop (x 0), mode 1
+            op(25, -3, 0, 0), // stop (x below 0), mode 0
+            op(25, 256, 3, 50), // x past 255: nothing
+        ]);
+        let (_, events) = fire_shown(Build::CommunityBeta121, &s, |_| {});
+        assert_eq!(
+            sounds(&events),
+            vec![(Some(5), 2, 70), (Some(9), 0, 100), (None, 1, 50), (None, 0, 100)],
+            "the play, the clamps, the two stops; x 256 pushes nothing"
+        );
+    }
+
+    /// The beta's function 25's winner at a battle's start ([`Game::pick_battle_music`]): the
+    /// entry of the foe's own key (1000 + the army's id, − the building's id) first, then the
+    /// key 5 — used up once picked, with the key 4 behind it for a missing file — then the key
+    /// 4; nothing set: the game's own music. `start_battle` picks it.
+    #[test]
+    fn beta_function_25_picks_the_battle_music_by_priority() {
+        let mut s = world(vec![]);
+        s.armies = vec![army(3, 5, 2, -2, &[troop(4, 0, 1)]), army(2, 8, 9, -2, &[troop(4, 0, 1)])];
+        s.buildings = vec![building(BuildingType::Fort, 9, 2, (1, 1))];
+        let mut g = start(&s);
+        g.battle_music = vec![(4, 1, 100), (5, 2, 90), (1003, 7, 80)];
+        let pick = |g: &mut Game, foe: Foe| {
+            g.foe = Some(foe);
+            g.pick_battle_music()
+        };
+        // The foe's own key wins: army 3 stands at index 0 → key 1003; the key 5 waits on.
+        assert_eq!(pick(&mut g, Foe::Army(0)), vec![(7, 80)]);
+        assert_eq!(g.battle_music.len(), 3, "nothing is used up");
+        // Army 2 (index 1) has no key of its own: the key 5 wins and is used up.
+        assert_eq!(pick(&mut g, Foe::Army(1)), vec![(2, 90), (1, 100)]);
+        assert_eq!(g.battle_music, vec![(4, 1, 100), (1003, 7, 80)]);
+        // No key 5 left: the key 4 remains, as `start_battle` takes it.
+        g.foe = Some(Foe::Army(1));
+        g.start_battle();
+        assert_eq!(g.battle_tracks(), [(1, 100)]);
+        // A garrison: the building's id is its key (−1 for the fort at index 0).
+        g.battle_music = vec![(4, 1, 100), (-1, 6, 50)];
+        assert_eq!(pick(&mut g, Foe::Garrison(0)), vec![(6, 50)]);
+        // Nothing set: the game's own music.
+        g.battle_music = vec![];
+        assert!(pick(&mut g, Foe::Army(0)).is_empty());
+    }
+
+    /// On Community 1.2 neither function runs: no show, no sound, no battle music.
+    #[test]
+    fn community12_never_runs_the_functions_24_and_25() {
+        let mut e = op(24, 0, 0, 0);
+        e.results.cast_spell = 1;
+        let s = world(vec![e, op(25, 5, 0, 50), op(25, 3, 4, 80)]);
+        let (g, events) = fire_shown(Build::Community12, &s, |_| {});
+        assert!(shows(&events).is_empty() && sounds(&events).is_empty());
+        assert!(g.battle_music.is_empty());
     }
 }
 

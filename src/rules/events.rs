@@ -538,6 +538,16 @@ pub trait EventWorld {
     /// building |x|; g == 0 its name, 1 the army leader or the building owner's name, 2 its
     /// description. x == 0, no such target or another g: nothing.
     fn set_object_text(&mut self, _x: i16, _g: i16, _text: &str) {}
+    /// The beta's function 24 (0x47a2aa0, 0x47a2d17): the event's spell shows on the map —
+    /// `spell` the cast byte (0: nothing), x the target (0 the hero, 1..=255 an army on the
+    /// map, below 0 the building |x|), the gold whether the camera stays (g != 0), the mana
+    /// whether the spell acts (m == 0, on a hero or an army only).
+    fn show_spell(&mut self, _spell: u8, _x: i16, _g: i16, _m: i16) {}
+    /// The beta's function 25 (0x48b59c0, 0x48a90b9): the sounds and music — x the file
+    /// (1..=255, −1 the game's own, 0 and below the stop), g the battle-music key (4, 5,
+    /// 1000 + n, −n) or the play mode (0..=3, any other 0), m the volume percent (below 1
+    /// or above 100: 100).
+    fn set_sounds(&mut self, _x: i16, _g: i16, _m: i16) {}
     /// The map's size in cells, for the clamping of opcode 20 (0xc28807); None: unknown.
     fn map_size(&self) -> Option<(i32, i32)> {
         None
@@ -1847,7 +1857,12 @@ impl EventEngine {
             self.battle_queued = true;
         }
         if q.spell != 0 {
-            w.apply_spell(q.spell);
+            // The beta's function 24 (0x47a2aa0) owns the event's spell byte: it shows the
+            // spell on the map and acts on its target at mana 0, so the generic cast on the
+            // hero does not run for it; its animation still holds the chain (0x4af658).
+            if op != Some(24) || !w.build().has_beta_features() {
+                w.apply_spell(q.spell);
+            }
         }
         if q.delay != 0 {
             w.delay_player(q.delay as u64 * 60);
@@ -2130,8 +2145,24 @@ impl EventEngine {
                     }
                 }
             }
+            // The beta's function 24 (0x47a2aa0, 0x47a2d17): the event's spell shows on the
+            // map — the cast byte the spell (0: nothing), x the target, the gold whether the
+            // camera stays, the mana whether it acts.
+            24 => {
+                if beta && r.cast_spell != 0 {
+                    w.show_spell(r.cast_spell, x, g, m);
+                }
+            }
+            // The beta's function 25 (0x48b59c0, 0x48a90b9): the sounds and music — the keys
+            // 4, 5, 1000 + n and −n set the battle music, any other gold plays map file x in
+            // mode gold at volume mana, or stops at x <= 0 (x past 255 does nothing).
+            25 => {
+                if beta {
+                    w.set_sounds(x, g, m);
+                }
+            }
             // The beta's own functions: later.
-            24..=26 | 30 | 32 => {}
+            26 | 30 | 32 => {}
             // 14 is a condition, 18 draws its digit at the finish, 21 is a condition.
             _ => {}
         }
@@ -2523,6 +2554,8 @@ pub(crate) mod mock {
         HeroHold(bool),
         ArmyPatrol(ArmyId, i32, bool),
         ObjectText(i16, i16, String),
+        ShowSpell(u8, i16, i16, i16),
+        Sounds(i16, i16, i16),
     }
 
     #[derive(Clone, Debug, Default)]
@@ -2833,6 +2866,12 @@ pub(crate) mod mock {
         }
         fn set_object_text(&mut self, x: i16, g: i16, text: &str) {
             self.log.push(Fx::ObjectText(x, g, text.to_string()));
+        }
+        fn show_spell(&mut self, spell: u8, x: i16, g: i16, m: i16) {
+            self.log.push(Fx::ShowSpell(spell, x, g, m));
+        }
+        fn set_sounds(&mut self, x: i16, g: i16, m: i16) {
+            self.log.push(Fx::Sounds(x, g, m));
         }
         fn map_size(&self) -> Option<(i32, i32)> {
             self.map_size
@@ -4881,6 +4920,52 @@ mod tests {
         assert!(!held && !window, "{log:?}");
         let (log, held, window) = run(Build::Community12, 5, 0, "text");
         assert!(log.is_empty() && held && window);
+    }
+
+    /// The beta's function 24 (0x47a2aa0, 0x47a2d17): opcode 24 passes the event's cast byte
+    /// (the spell), the target x, the gold and the mana as they are; the cast byte 0 shows
+    /// nothing. Community 1.2 does none of it.
+    #[test]
+    fn beta_opcode_24_passes_the_spell_show() {
+        let run = |build: Build, spell: u8, x: i16, g: i16, m: i16| {
+            let mut e = op(24, x, g, m);
+            e.results.cast_spell = spell;
+            let mut g = engine(vec![e]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        // The spell, the target, the gold and the mana pass as they are.
+        assert_eq!(run(Build::CommunityBeta121, 3, 0, 0, 0), vec![Fx::ShowSpell(3, 0, 0, 0)]);
+        assert_eq!(run(Build::CommunityBeta121, 5, -2, 1, 30), vec![Fx::ShowSpell(5, -2, 1, 30)]);
+        assert_eq!(run(Build::CommunityBeta121, 7, 4, -1, 0), vec![Fx::ShowSpell(7, 4, -1, 0)]);
+        // The cast byte 0 shows nothing.
+        assert!(run(Build::CommunityBeta121, 0, 0, 0, 0).is_empty());
+        // On 1.2 the function does not exist (opcode 24 is no opcode there: it falls to the
+        // byte poke and does nothing), and the spell byte casts on the hero as in any
+        // ordinary event (events.md §15: the rest of §7 runs normally).
+        assert_eq!(run(Build::Community12, 3, 0, 0, 0), vec![Fx::Spell(3)]);
+    }
+
+    /// The beta's function 25 (0x48b59c0, 0x48a90b9): opcode 25 passes the file x, the key
+    /// or the mode g and the volume m as they are — the battle-music keys (4, 5, 1000 + n,
+    /// −n) and the play modes alike, the gold above 1000 included (the selectors do not
+    /// touch opcode 25). Community 1.2 does none of it.
+    #[test]
+    fn beta_opcode_25_passes_the_sounds_and_music() {
+        let run = |build: Build, x: i16, g: i16, m: i16| {
+            let mut g = engine(vec![op(25, x, g, m)]);
+            let mut w = MockWorld { build, ..MockWorld::new() };
+            tick_at(&mut g, &mut w, 0);
+            w.log
+        };
+        assert_eq!(run(Build::CommunityBeta121, 5, 0, 50), vec![Fx::Sounds(5, 0, 50)]);
+        assert_eq!(run(Build::CommunityBeta121, -1, 4, 80), vec![Fx::Sounds(-1, 4, 80)]);
+        assert_eq!(run(Build::CommunityBeta121, 3, 1002, 0), vec![Fx::Sounds(3, 1002, 0)]);
+        assert_eq!(run(Build::CommunityBeta121, 7, -2, 100), vec![Fx::Sounds(7, -2, 100)]);
+        assert_eq!(run(Build::CommunityBeta121, 0, 1, 0), vec![Fx::Sounds(0, 1, 0)]);
+        // On 1.2 none of it happens.
+        assert!(run(Build::Community12, 5, 0, 50).is_empty());
     }
 
     /// The beta's function 22 (0x47a261c): byte 145's condition also holds at 0 HP on the

@@ -454,6 +454,9 @@ pub struct MapView {
     /// The camera's glides to a spell's target and the spells' effects on the armies, in
     /// order (0x4afa98, 0x4af2f8).
     spell_fx: VecDeque<SpellFx>,
+    /// The beta's function 24 (0x47a2aa0): a spell shown at a cell — the camera glides there,
+    /// the effect plays, then back to the hero unless it stays. Time stands still meanwhile.
+    spell_show: Option<SpellShowFx>,
     /// The route a first click on the map shows, as in the original (interface.md §7.3): the
     /// spot clicked, the route, and where the hero stood. A second click on the same spot
     /// sets off; a move of the hero drops it.
@@ -507,7 +510,7 @@ struct MapHoverLook {
 
 impl Default for MapView {
     fn default() -> Self {
-        MapView { zoom: 1.0, zoom_steps: 0, minimap: false, debug: false, look: None, shows: VecDeque::new(), show_clock: 0.0, returning: None, opening: None, spell_fx: VecDeque::new(), preview: None, last_frame_ms: None, back_to: None, centring: None, grab: None, toasts: VecDeque::new(), pointer: Shape::Arrow, pointer_cell: None, was_busy: false, hover: None, outlined: None, clash_marks: VecDeque::new() }
+        MapView { zoom: 1.0, zoom_steps: 0, minimap: false, debug: false, look: None, shows: VecDeque::new(), show_clock: 0.0, returning: None, opening: None, spell_fx: VecDeque::new(), spell_show: None, preview: None, last_frame_ms: None, back_to: None, centring: None, grab: None, toasts: VecDeque::new(), pointer: Shape::Arrow, pointer_cell: None, was_busy: false, hover: None, outlined: None, clash_marks: VecDeque::new() }
     }
 }
 
@@ -562,7 +565,7 @@ fn grab_map(game: &Game, view: &mut MapView, cam: &Camera, off_map: bool) -> boo
     use macroquad::miniquad::CursorIcon;
     let m = Vec2::from(pointer());
     let Some(mut grab) = view.grab else {
-        if right_clicked() && !off_map && cam.over_map(m) && view.shows.is_empty() && !game.moving() {
+        if right_clicked() && !off_map && cam.over_map(m) && view.shows.is_empty() && view.spell_show.is_none() && !game.moving() {
             view.grab = Some(Grab { start: m, from: view.look.unwrap_or(game.display_pos()).into(), moved: false });
         }
         return false;
@@ -875,6 +878,8 @@ impl MapView {
         self.returning = None;
         self.opening = None;
         self.spell_fx.clear();
+        self.spell_show = None;
+        SPELL_SHOWS.with(|q| q.borrow_mut().clear());
         self.preview = None;
         self.back_to = None;
         WAKES.with_borrow_mut(|w| w.clear());
@@ -892,10 +897,11 @@ impl MapView {
         self.opening = Some(s);
     }
 
-    /// The camera is on its way to an event's places (or back): the next window waits until
-    /// it is there (the original queues the glides at the event's OK, before its next step).
+    /// The camera is on its way to an event's places (or back), or function 24's show runs:
+    /// the next window waits until it is there (the original queues the glides at the event's
+    /// OK, before its next step).
     pub fn holds_dialogs(&self, dialogs: &VecDeque<Dialog>) -> bool {
-        self.returning.is_some() || self.shows.front().is_some_and(|s| s.free(dialogs)) || !self.spell_fx.is_empty()
+        self.returning.is_some() || self.shows.front().is_some_and(|s| s.free(dialogs)) || !self.spell_fx.is_empty() || self.spell_show.is_some() || spell_shows_pending()
     }
 
     /// A place an event showed is due now (its window is closed), in `game.shown` or in
@@ -1032,6 +1038,64 @@ local! {
     static SPELL_FX: std::cell::RefCell<Vec<SpellFx>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The beta's function 24 (0x47a2aa0): a spell to show at a cell, waiting for the map's frame
+/// (`handle_events` has no [`MapView`]): the camera glides there, the spell's map animation
+/// plays with its sound, then the camera goes back to the hero unless the show stays.
+struct PendingShow {
+    spell: u32,
+    at: Tile,
+    /// The gold was not 0: the camera stays on the cell afterwards.
+    stays: bool,
+    /// The reveal's fade, once the reveal's `Shown` reached the map (the hero's own cell has
+    /// no reveal, and a held one arrives later than its event).
+    showing: Option<Showing>,
+}
+
+local! {
+    /// Function 24's shows, in order: the map takes the first once its flights are done (a
+    /// following show starts when this one ended).
+    static SPELL_SHOWS: std::cell::RefCell<Vec<PendingShow>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The first show function 24 queued, if any.
+fn take_spell_show() -> Option<PendingShow> {
+    SPELL_SHOWS.with(|q| {
+        let mut q = q.borrow_mut();
+        if q.is_empty() {
+            None
+        } else {
+            Some(q.remove(0))
+        }
+    })
+}
+
+/// Whether function 24 still has a show to run: time stands still for it too (0x47a2aa0).
+fn spell_shows_pending() -> bool {
+    SPELL_SHOWS.with(|q| !q.borrow().is_empty())
+}
+
+/// Function 24's reveal joins the show instead of the queue of flights: the show glides to its
+/// cell itself (0x47a2aa0), and the uncovered cells fade in with it. True when the `shown` was
+/// taken: by the show on its way (its fade joins the running show) or by a waiting one.
+fn spell_show_takes_reveal(view: &mut MapView, game: &Game, shown: &razdor::rules::game::Shown, show_now: f64) -> bool {
+    if view.spell_show.as_ref().is_some_and(|s| s.showing.is_none() && s.at == shown.at) {
+        if let Some(s) = view.spell_show.as_mut() {
+            s.attach_showing(Showing::new(game, shown), show_now);
+        }
+        return true;
+    }
+    SPELL_SHOWS.with(|q| {
+        let mut q = q.borrow_mut();
+        match q.iter().position(|p| p.showing.is_none() && p.at == shown.at) {
+            Some(k) => {
+                q[k].showing = Some(Showing::new(game, shown));
+                true
+            }
+            None => false,
+        }
+    })
+}
+
 local! {
     /// A world spell picked in the book, waiting for its target on the map: the book's click
     /// closes it and sets the cast flag (0x4c2e34, [66c0b9] = 1).
@@ -1165,6 +1229,176 @@ fn play_spell_fx(game: &Game, view: &mut MapView, now: f64) {
     };
     if done {
         view.spell_fx.pop_front();
+    }
+}
+
+/// Where the beta's function 24's show is (0x47a2aa0, 0x47a2d17): gliding to the cell, playing
+/// the spell there, gliding back to the hero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShowPhase {
+    Glide,
+    Play,
+    Back,
+}
+
+/// The spell's art over its cell: its own `Effect1..3` when they all load, else a stand-in by
+/// its school, as [`spell_effect`] picks (0x4af2f8).
+enum ShowArt {
+    Layers(Vec<FxLayer>),
+    Fallback(&'static str),
+}
+
+/// The stand-in's art (0x4af2f8's own): the hero's own show swirls, an army's takes the
+/// school's colour; a spell that cannot be read shows fire.
+fn show_fallback_art(game: &Game, spell: u32, at: Tile) -> &'static str {
+    if at == game.tile() {
+        return "Spells/S-Swirl.ugs";
+    }
+    match game.spell(spell).map(|s| s.school) {
+        Some(Some(razdor::rules::content::MagicSchool::Life)) => "Spells/S-Light-Front.ugs",
+        Some(Some(razdor::rules::content::MagicSchool::Death)) => "Spells/S-Fog.ugs",
+        _ => "Spells/S-Fire.ugs",
+    }
+}
+
+/// The beta's function 24's show on its way: the camera glides to the cell (the original's
+/// 900 ms cosine, 0x4af96c, skipped within 300 of its pixels, 0x4afa98), the spell's animation
+/// plays there with its sound, then the camera glides back to the hero — unless the show
+/// stays (0x47a2dbd). All its timing is the presentation clock ([`MapView::show_clock`]), the
+/// one the reveals run on, so time stands still with it (the map's tick waits).
+struct SpellShowFx {
+    spell: u32,
+    at: Tile,
+    stays: bool,
+    /// The reveal's fade, once its `Shown` reached the map.
+    showing: Option<Showing>,
+    phase: ShowPhase,
+    /// When the show set off (the presentation clock).
+    started: f64,
+    /// When the effect started playing (the presentation clock).
+    played: f64,
+    /// Where the camera was when the show set off (and when it set off back).
+    from: (f32, f32),
+    art: ShowArt,
+}
+
+impl SpellShowFx {
+    fn new(game: &Game, view: &MapView, pending: PendingShow, show_now: f64) -> SpellShowFx {
+        let center = game.world.map.center(pending.at);
+        let art = match game.spell(pending.spell) {
+            Some(s) => {
+                let layers: Vec<FxLayer> = (1u8..)
+                    .zip(&s.effects)
+                    .filter_map(|(n, e)| Some((n, e.as_ref()?)))
+                    .filter(|(_, e)| !e.file.trim().is_empty())
+                    .map(|(n, e)| FxLayer::of(n, e))
+                    .collect();
+                // A spell with no effects of its own shows no picture (the authors' guide, function 24).
+                if layers.iter().all(|l| super::chrome::animation(&l.art).is_some()) {
+                    ShowArt::Layers(layers)
+                } else {
+                    ShowArt::Fallback(show_fallback_art(game, pending.spell, pending.at))
+                }
+            }
+            None => ShowArt::Fallback(show_fallback_art(game, pending.spell, pending.at)),
+        };
+        let mut show = SpellShowFx {
+            spell: pending.spell,
+            at: pending.at,
+            stays: pending.stays,
+            showing: pending.showing,
+            phase: ShowPhase::Glide,
+            started: show_now,
+            played: show_now,
+            from: view.look.unwrap_or(game.display_pos()),
+            art,
+        };
+        // Within 300 of the original's pixels there is no glide (0x4afa98): the effect plays
+        // at once.
+        if glide_distance(game, show.from, center) <= 300.0 {
+            show.phase = ShowPhase::Play;
+            show.begin_play(game, show_now);
+        }
+        show
+    }
+
+    /// The reveal's fade joins the show: it opens from now (the show's own glide is its pan).
+    fn attach_showing(&mut self, mut showing: Showing, show_now: f64) {
+        if showing.started.is_none() {
+            showing.started = Some((show_now - SHOW_PAN, self.from));
+        }
+        self.showing = Some(showing);
+    }
+
+    /// The effect starts: its sound plays (the spell's own target, 0x4af392 / 0x4af3a2) and the
+    /// reveal's fade opens from here.
+    fn begin_play(&mut self, game: &Game, show_now: f64) {
+        self.played = show_now;
+        let evil = game.spell(self.spell).is_some_and(razdor::rules::magic::targets_enemy);
+        super::audio::cue(if evil { super::audio::Cue::SpellEvil } else { super::audio::Cue::SpellGood });
+        if let Some(s) = self.showing.as_mut() {
+            if s.started.is_none() {
+                s.started = Some((show_now - SHOW_PAN, self.from));
+            }
+        }
+    }
+}
+
+/// Moves function 24's show on (0x47a2aa0): the glide out, the effect over the cell, the glide
+/// back. `show_now` is the presentation clock, the one the reveals and [`Showing::progress`]
+/// run on.
+fn step_spell_show(game: &Game, view: &mut MapView, show_now: f64) {
+    let Some(mut show) = view.spell_show.take() else { return };
+    let center = game.world.map.center(show.at);
+    let mut end = false;
+    match show.phase {
+        ShowPhase::Glide => {
+            let ms = ((show_now - show.started) * 1000.0).max(0.0) as i64;
+            if ms >= GLIDE_MS {
+                show.phase = ShowPhase::Play;
+                show.begin_play(game, show_now);
+                view.look = Some(center);
+            } else {
+                let e = glide_ease(ms);
+                view.look = Some((show.from.0 + (center.0 - show.from.0) * e, show.from.1 + (center.1 - show.from.1) * e));
+            }
+        }
+        ShowPhase::Play => {
+            view.look = Some(center);
+            let secs = match &show.art {
+                ShowArt::Layers(layers) => layers_ms(layers) / 1000.0,
+                ShowArt::Fallback(_) => SPELL_FX_SECS,
+            };
+            // The fade waits for the animation when it is the shorter of the two, so the
+            // uncovered cells are open before the camera leaves.
+            let secs = if show.showing.as_ref().is_some_and(|s| s.mask.is_some()) { secs.max(SHOW_FADE) } else { secs };
+            if show_now - show.played >= secs {
+                if show.stays {
+                    // The camera stays on the cell (0x47a2dbd): the show ends with the look
+                    // there, and the next show starts from it.
+                    view.look = Some(center);
+                    end = true;
+                } else {
+                    show.phase = ShowPhase::Back;
+                    show.started = show_now;
+                    show.from = center;
+                }
+            }
+        }
+        ShowPhase::Back => {
+            let to = game.display_pos();
+            let ms = ((show_now - show.started) * 1000.0).max(0.0) as i64;
+            if ms >= GLIDE_MS {
+                view.look = None;
+                end = true;
+            } else {
+                let e = glide_ease(ms);
+                view.look = Some((show.from.0 + (to.0 - show.from.0) * e, show.from.1 + (to.1 - show.from.1) * e));
+            }
+        }
+    }
+    if !end {
+        view.spell_show = Some(show);
     }
 }
 
@@ -6869,7 +7103,7 @@ fn map_hover(game: &Game, t: Tile, on_minimap: bool) -> MapHover {
 fn update_pointer(game: &Game, view: &mut MapView, cam: &Camera, on_minimap: bool) {
     let waits = game.waiting() || game.endless_waiting() || game.reading().is_some();
     let showing = view.shows.front().is_some_and(|s| s.started.is_some());
-    if waits || showing || view.centring.is_some() || view.returning.is_some() || view.opening.is_some() || !view.spell_fx.is_empty() {
+    if waits || showing || view.centring.is_some() || view.returning.is_some() || view.opening.is_some() || !view.spell_fx.is_empty() || view.spell_show.is_some() {
         view.pointer = Shape::Clock;
         view.was_busy = true;
         if waits {
@@ -6955,8 +7189,9 @@ fn play_event(game: &Game, event: &Event) {
 
 pub(super) fn describe(event: &Event, game: &Game) -> Option<String> {
     match event {
-        // An event's spell writes nothing: the original shows only its effect.
-        Event::NewDay(_) | Event::Captured(_) | Event::Script(_) | Event::EventSpell { .. } | Event::Package(_) => None,
+        // An event's spell writes nothing: the original shows only its effect. The beta's
+        // function 24's show and function 25's sound write nothing either (0x47a2aa0, 0x48b59c0).
+        Event::NewDay(_) | Event::Captured(_) | Event::Script(_) | Event::EventSpell { .. } | Event::EventShowSpell { .. } | Event::EventSound { .. } | Event::Package(_) => None,
         Event::SpellCast { spell, target, outcome } => game.spell(*spell).map(|s| super::spellbook::landed(s, *target, *outcome)),
         Event::Tribute { paid, mana, .. } => Some(match paid {
             razdor::rules::game::Tribute::Gold(g) => trf!("The village pays its tribute: {g} gold and {mana} mana.", g, mana),
@@ -7039,6 +7274,15 @@ pub(super) fn handle_events(game: &mut Game, events: Vec<Event>, message: &mut O
                     spell_effect(&s, CastTarget::Own);
                 }
             }
+            // The beta's function 24 (0x47a2aa0): the event's spell shows at its cell — the
+            // camera glides there, the effect plays with its sound, then back (unless it
+            // stays). Queued for the map's frame; its reveal rides with the show.
+            Event::EventShowSpell { spell, at, stays, .. } => {
+                SPELL_SHOWS.with(|q| q.borrow_mut().push(PendingShow { spell, at, stays, showing: None }));
+            }
+            // The beta's function 25 (0x48b59c0, 0x48a90b9): a sound of the map itself; the
+            // audio drains the request on its next frame.
+            Event::EventSound { file, mode, volume } => super::audio::map_sound(file, mode, volume),
             Event::Captured(_) | Event::Met(_) | Event::Battle(_) => {}
             // A level gained is silent: `Unit-Upgrade` is the promotion screen's (0x4b1af8).
             Event::LevelUp(..) => {}
@@ -7510,6 +7754,7 @@ fn note_idle_frame(game: &Game, view: &MapView, dialogs: &VecDeque<Dialog>) {
         && view.centring.is_none()
         && view.toasts.is_empty()
         && view.spell_fx.is_empty()
+        && view.spell_show.is_none()
         && !auto_turn_on();
     super::frame_cap::note_idle(idle);
 }
@@ -7535,7 +7780,7 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
     // original's 0x4abf44 runs when the scan is idle, after the dialogs): an army met keeps its
     // ally colour while the meeting's dialog or a showing is on screen.
     // An unfinished step (`Game::tick_within`) has not happened yet for the marks either.
-    if dialogs.is_empty() && !view.flying() && view.spell_fx.is_empty() && !game.event_display_busy() && !game.ai_pending() {
+    if dialogs.is_empty() && !view.flying() && view.spell_fx.is_empty() && view.spell_show.is_none() && !spell_shows_pending() && !game.event_display_busy() && !game.ai_pending() {
         game.refresh_meeting_marks();
     }
 
@@ -7650,8 +7895,9 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
         view.look = None;
     }
     // Tab: the centre button's glide (Razdor's key), when the view is off the hero; while
-    // he walks (Razdor's key works then too) the view is on him already.
-    if view.centring.is_none() && view.look.is_some() && key(keymap::key(Action::CentreHero)) {
+    // he walks (Razdor's key works then too) the view is on him already. Function 24's show
+    // keeps the camera of its own (0x47a2aa0): Tab does nothing meanwhile.
+    if view.centring.is_none() && view.look.is_some() && view.spell_show.is_none() && key(keymap::key(Action::CentreHero)) {
         if idle {
             view.centring = Some((crate::ui::clock::now(), view.look.unwrap_or(game.display_pos())));
         } else {
@@ -7668,7 +7914,7 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
             view.look = None;
         }
     }
-    if idle && dialogs.is_empty() && view.grab.is_none() && !view.flying() && view.spell_fx.is_empty() {
+    if idle && dialogs.is_empty() && view.grab.is_none() && !view.flying() && view.spell_fx.is_empty() && view.spell_show.is_none() {
         scroll(game, view, dt_ms, pad_scroll);
         pan(game, view, crate::ui::input::map_pan());
     }
@@ -7781,10 +8027,11 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
         view.preview = None;
     }
 
-    // Time stands still while a window is open.
+    // Time stands still while a window is open. Function 24's show stands it still too
+    // (0x47a2aa0), including the shows still in line.
     let mut events = game.drain_events();
     let tile0 = game.tile();
-    let ticked = !input_blocked() && events.is_empty() && photo::may_tick();
+    let ticked = !input_blocked() && events.is_empty() && photo::may_tick() && view.spell_show.is_none() && !spell_shows_pending();
     if ticked {
         // The AI's moves of a step may take more than the frame has: they stop at the budget and
         // go on in the next frames, which keep drawing (`Game::tick_within`).
@@ -7827,11 +8074,18 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
     let now = crate::ui::clock::now();
     let show_now = view.show_clock;
     for shown in std::mem::take(&mut game.shown) {
+        // Function 24's reveal rides with its show instead of the queue of flights
+        // (0x47a2aa0): the show glides to its cell itself.
+        if spell_show_takes_reveal(view, game, &shown, show_now) {
+            continue;
+        }
         view.shows.push_back(Showing::new(game, &shown));
     }
     // An event's places are shown once its own window is closed, before the next window
     // opens (`App` holds it meanwhile). Continue directly to the next ready place;
     // return to the hero once the queue ends or the next place waits for its dialog.
+    // Function 24's show runs on its own (0x47a2aa0): a place in line waits for it, the show
+    // does not wait for a place (an event can reach the map before its reveal does).
     if let Some((t0, from)) = view.returning {
         let p = ((show_now - t0) / SHOW_PAN).clamp(0.0, 1.0) as f32;
         let ease = p * p * (3.0 - 2.0 * p);
@@ -7841,20 +8095,31 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
             view.returning = None;
             view.look = None;
         }
-    } else if let Some(front) = view.shows.front_mut().filter(|s| s.free(dialogs)) {
-        let here = Camera::looking_at(game, view.zoom, view.look.unwrap_or(game.display_pos())).centre();
-        let (t0, from) = *front.started.get_or_insert((show_now, here));
-        let p = ((show_now - t0) / SHOW_PAN).clamp(0.0, 1.0) as f32;
-        let ease = p * p * (3.0 - 2.0 * p);
-        view.look = Some((from.0 + (front.at.0 - from.0) * ease, from.1 + (front.at.1 - from.1) * ease));
-        if show_now - t0 > SHOW_PAN + SHOW_FADE {
-            view.shows.pop_front();
-            if view.shows.front().is_none_or(|s| !s.free(dialogs)) {
-                let here = Camera::looking_at(game, view.zoom, view.look.unwrap_or(game.display_pos())).centre();
-                view.returning = Some((show_now, here));
+    } else if view.spell_show.is_none() {
+        if let Some(front) = view.shows.front_mut().filter(|s| s.free(dialogs)) {
+            let here = Camera::looking_at(game, view.zoom, view.look.unwrap_or(game.display_pos())).centre();
+            let (t0, from) = *front.started.get_or_insert((show_now, here));
+            let p = ((show_now - t0) / SHOW_PAN).clamp(0.0, 1.0) as f32;
+            let ease = p * p * (3.0 - 2.0 * p);
+            view.look = Some((from.0 + (front.at.0 - from.0) * ease, from.1 + (front.at.1 - from.1) * ease));
+            if show_now - t0 > SHOW_PAN + SHOW_FADE {
+                view.shows.pop_front();
+                if view.shows.front().is_none_or(|s| !s.free(dialogs)) {
+                    let here = Camera::looking_at(game, view.zoom, view.look.unwrap_or(game.display_pos())).centre();
+                    view.returning = Some((show_now, here));
+                }
             }
         }
-    } else {
+    }
+    if view.returning.is_none() && (view.spell_show.is_some() || view.shows.front().is_none_or(|s| !s.free(dialogs))) {
+        // Function 24's show starts once the flights are done; a following one waits for it.
+        if view.spell_show.is_none() {
+            if let Some(p) = take_spell_show() {
+                let fx = SpellShowFx::new(game, view, p, show_now);
+                view.spell_show = Some(fx);
+            }
+        }
+        step_spell_show(game, view, show_now);
         play_spell_fx(game, view, now);
     }
     if view.opening.as_ref().is_some_and(|s| s.progress(show_now) >= 1.0) {
@@ -7864,6 +8129,7 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
     let cam = Camera::looking_at(game, view.zoom, view.look.unwrap_or(game.display_pos()));
     LAST_CAM.with(|c| c.set(Some((view.zoom, view.look))));
     // A spell's own effects, each layer while it runs (0x4af2f8), drawn among the figures.
+    // Function 24's show draws its layers over its cell the same way (0x47a2aa0).
     let show = match view.spell_fx.front() {
         Some(SpellFx::Layers { army, layers, started: Some(t0) }) => {
             let target = match army {
@@ -7874,6 +8140,14 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
         }
         _ => None,
     };
+    let show = show.or_else(|| {
+        let s = view.spell_show.as_ref().filter(|s| s.phase == ShowPhase::Play)?;
+        let layers = match &s.art {
+            ShowArt::Layers(layers) => layers,
+            ShowArt::Fallback(_) => return None,
+        };
+        Some(SpellShow { layers, at: game.world.map.center(s.at), cell: s.at, ms: (show_now - s.played) * 1000.0 })
+    });
     // The hovered building is outlined only while the pointer is on it and the map takes
     // input; the cell's ring stays as the original leaves it.
     let pointed = !input_blocked() && view.pointer != Shape::Clock && view.hover.is_some_and(|h| pointed_tile(game, &cam, on_minimap) == Some(h.cell));
@@ -7906,8 +8180,14 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
         });
     }
     // The fog layers: the 2.5D view draws them on the ground inside the world, under the standing
-    // sprites; the flat view draws them after the world, as before.
-    let shows: Vec<&Showing> = view.opening.iter().chain(&view.shows).collect();
+    // sprites; the flat view draws them after the world, as before. Function 24's show's reveal
+    // fades with them (0x47a2aa0).
+    let shows: Vec<&Showing> = view
+        .opening
+        .iter()
+        .chain(&view.shows)
+        .chain(view.spell_show.as_ref().and_then(|s| s.showing.as_ref()))
+        .collect();
     let flat = cam.tilt.is_none();
     let hover = hover.filter(|_| !trailer_clean());
     // The map's animation level and time for this frame (`map_anim`), before anything animated is drawn.
@@ -7953,7 +8233,7 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
         draw_clash_marks(view, &cam, crate::ui::clock::now());
     }
     if flat {
-        cam.draw_showing(game, view.opening.iter().chain(&view.shows), show_now);
+        cam.draw_showing(game, view.opening.iter().chain(&view.shows).chain(view.spell_show.as_ref().and_then(|s| s.showing.as_ref())), show_now);
     }
     if let Some(s) = view.shows.front().filter(|_| !trailer_clean()) {
         cam.draw_known_place(s, show_now);
@@ -7963,6 +8243,16 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
         if let Some(at) = army_pos(game, *army) {
             let c = cam.screen_at(at);
             let t = ((now - t0) / SPELL_FX_SECS) as f32;
+            super::chrome::effect(art, c, cam.cell_size().x * 3.0, t, WHITE);
+        }
+    }
+    // Function 24's show: its stand-in effect over its cell, while the spell plays there
+    // (0x47a2aa0); the loader's own effect clamps the frame, so the last one holds while the
+    // fade goes on.
+    if let Some(s) = view.spell_show.as_ref().filter(|s| s.phase == ShowPhase::Play) {
+        if let ShowArt::Fallback(art) = &s.art {
+            let c = cam.screen_at(game.world.map.center(s.at));
+            let t = ((show_now - s.played) / SPELL_FX_SECS) as f32;
             super::chrome::effect(art, c, cam.cell_size().x * 3.0, t, WHITE);
         }
     }
@@ -7980,7 +8270,7 @@ fn world_frame(game: &mut Game, assets: &Assets, view: &mut MapView, message: &m
     // time, a 30-minute tick every 150 ms (`Game::tick`).
     let can_wait = idle && game.foe.is_none();
     // The three buttons show on the idle map only: no walk, wait, flight or glide.
-    let time_buttons = can_wait && view.shows.is_empty() && view.returning.is_none() && view.spell_fx.is_empty();
+    let time_buttons = can_wait && view.shows.is_empty() && view.returning.is_none() && view.spell_fx.is_empty() && view.spell_show.is_none();
     // The original's wait buttons play the button sound (interface.md §14).
     if can_wait && key(keymap::key(Action::Wait1)) {
         cue(Cue::Button);

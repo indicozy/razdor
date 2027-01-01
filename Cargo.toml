@@ -67,6 +67,9 @@ lz4_flex = "0.14.0"
 # and the account key's random bytes come from the OS. Both are already in the lock file.
 zstd = "0.13"
 getrandom = "0.3"
+# The beta's function 25 (0x48b59c0, 0x48a90b9) map sounds: the `.mp3` files beside the map are
+# decoded with it (the `audio` feature only; `.wav` and `.raw` need no decoder).
+symphonia = { version = "0.5", default-features = false, features = ["mp3"], optional = true }
 
 [dev-dependencies]
 axum = "0.8"
@@ -102,7 +105,7 @@ default = ["audio", "gamepad", "depth-model", "studio"]
 depth-model = ["dep:earcutr", "dep:half", "dep:image", "dep:imageproc", "dep:tract-onnx"]
 # Sound and music (macroquad's quad-snd; on Linux it links ALSA's libasound).
 # Build with `--no-default-features` for a silent game without it.
-audio = ["macroquad/audio", "dep:quad-snd"]
+audio = ["macroquad/audio", "dep:quad-snd", "dep:symphonia"]
 # Razdor Studio: the editor for `.rzpack` packages (`razdor --studio`), egui over the game's window.
 # On every build, Android and iOS included (the gated code is `cfg(feature = "studio")`).
 studio = ["dep:egui-macroquad", "dep:egui_dock", "dep:egui-phosphor", "dep:notify"]

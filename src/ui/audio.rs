@@ -870,6 +870,8 @@ struct Backend {
     holiday_warned: bool,
     /// The jukebox's track being read on the music-load thread, not yet played.
     pending: Option<Pending>,
+    /// The beta's function 25's sounds of the map being played.
+    map: MapSounds,
 }
 
 pub struct Audio {
@@ -1161,6 +1163,38 @@ impl Audio {
         }
     }
 
+    /// The beta's function 25 (0x48b59c0, 0x48a90b9): the map's sound folder follows the map
+    /// being played; a different map stops the old one's sounds.
+    pub fn set_map_stem(&mut self, stem: Option<&str>) {
+        if let Some(b) = self.backend.as_mut() {
+            b.map.set_stem(stem.map(str::to_string));
+        }
+    }
+
+    /// A battle starts with the music the beta's function 25 set for it
+    /// (`Game::battle_tracks`): the first track whose file is there loops until
+    /// [`Audio::battle_over`]; −1 is the game's own battle theme. No file: as if nothing was set.
+    pub fn battle_started(&mut self, tracks: &[(i16, i16)]) {
+        if let Some(b) = self.backend.as_mut() {
+            b.map.battle_started(&b.dir, tracks);
+        }
+    }
+
+    /// The battle ended: the function 25's battle music stops and the map's looped sound goes on.
+    pub fn battle_over(&mut self) {
+        if let Some(b) = self.backend.as_mut() {
+            b.map.battle_over();
+        }
+    }
+
+    /// A game loaded or the map left: the function 25's sounds stop; the looped map sound does
+    /// not go on by itself after a load.
+    pub fn forget_map_sounds(&mut self) {
+        if let Some(b) = self.backend.as_mut() {
+            b.map.stop_every();
+        }
+    }
+
     /// Plays this frame's cues and keeps the music of `mood` going.
     pub fn frame(&mut self, mood: Mood) {
         self.follow_output();
@@ -1169,6 +1203,7 @@ impl Audio {
             cue(c);
         }
         let cues = take_cues();
+        let requests = take_sound_requests();
         // A trailer render logs the sounds it would play, frame by frame, and plays none (`ui::trailer`).
         if super::trailer::records_sound() {
             super::trailer::record_sound(mood, &cues);
@@ -1195,9 +1230,19 @@ impl Audio {
                 b.play_effect(c, &self.settings, self.log);
             }
         }
+        // The beta's function 25 (0x48b59c0, 0x48a90b9): the map's own sounds and music.
+        let gain = self.settings.sfx_gain();
+        for r in requests {
+            b.map.request(&b.dir, r);
+        }
+        b.map.poll(gain, self.log);
+        b.map.step(gain);
         // A package's track plays in place of the rotation's: the jukebox is silent meanwhile.
         let on_package = playing(mood, self.package.is_some()) == Playing::Package;
-        let jukebox_mood = if on_package { Mood::Silent } else { mood };
+        // Function 25 takes the map music over: its mode 1 or 2 sound or its battle music
+        // replaces the map's music and the battle theme while they run.
+        let fn25_takes = matches!(mood, Mood::Map | Mood::Battle { .. }) && b.map.music_taken();
+        let jukebox_mood = if on_package || fn25_takes { Mood::Silent } else { mood };
         let mut change = b.jukebox.update(jukebox_mood, crate::ui::clock::now());
         // The holiday look switched on or off while the menu's music plays, or its holiday file landed
         // after the music started (the launch's download): it starts again from the other file.
@@ -1243,6 +1288,7 @@ impl Backend {
     /// output can be replaced.
     fn retire(mut self) {
         self.stop_music();
+        self.map.stop_every();
         for s in self.sfx.values() {
             stop_sound(s);
         }
@@ -1268,7 +1314,7 @@ impl Backend {
             }
         }
         let jukebox = Jukebox::new(|t| table.background(t).is_some());
-        Ok(Backend { dir: dir.to_path_buf(), table, raw_rate, sfx, music: None, fading: Vec::new(), next_fade: jukebox::SCREEN_FADE, played: false, jukebox, bell: None, bell_failed: false, holiday_warned: false, pending: None })
+        Ok(Backend { dir: dir.to_path_buf(), table, raw_rate, sfx, music: None, fading: Vec::new(), next_fade: jukebox::SCREEN_FADE, played: false, jukebox, bell: None, bell_failed: false, holiday_warned: false, pending: None, map: MapSounds::default() })
     }
 
     fn play_effect(&mut self, c: Cue, settings: &Settings, log: bool) {
@@ -1569,6 +1615,375 @@ fn holiday_hover_file() -> Option<PathBuf> {
 fn read_ogg_pcm(path: &Path) -> Result<Pcm, DtError> {
     let bytes = std::fs::read(path).map_err(|source| DtError::Io { path: path.to_path_buf(), source })?;
     sound::parse_ogg(&bytes)
+}
+
+// The beta's function 25 (0x48b59c0, 0x48a90b9): the sounds and music a map plays beside its own.
+
+/// A map sound the rules asked for: the file's number beside the map (`None`: stop), the play
+/// mode 0..=3 and the volume in percent. Queued per frame like [`cue`]; [`Audio::frame`] drains
+/// them, so the rules know nothing of sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundRequest {
+    pub file: Option<u32>,
+    pub mode: u8,
+    pub volume: u8,
+}
+
+local! {
+    static SOUND_REQUESTS: RefCell<Vec<SoundRequest>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The beta's function 25 asks for a map sound: `file` is the number beside the map's folder
+/// (`None` stops this function's sounds), `mode` 0..=3 (any other: 0), `volume` percent (0 or
+/// above 100: 100).
+pub fn map_sound(file: Option<u32>, mode: u8, volume: u8) {
+    SOUND_REQUESTS.with(|r| r.borrow_mut().push(SoundRequest { file, mode, volume }));
+}
+
+fn take_sound_requests() -> Vec<SoundRequest> {
+    SOUND_REQUESTS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
+
+/// Which of the two output slots a request plays in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoundSlot {
+    /// Stop the slot.
+    Stop,
+    /// The single sound: once, then nothing.
+    Single,
+    /// The looped sound: until the function stops it or the map ends.
+    Looped,
+}
+
+/// What a [`SoundRequest`] does, as a pure function of the mode and the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SoundAction {
+    slot: SoundSlot,
+    /// The mode is 1: the map music and the looped sound pause while this single plays.
+    pauses: bool,
+    /// The mode is 2: the looped sound plays instead of the map music.
+    takes_music: bool,
+    /// The volume in percent, 0 or above 100 as 100.
+    volume: u8,
+}
+
+/// What a request does: mode 0 (and any other) plays the file once with the map music on,
+/// mode 1 once while the map music and the looped sound pause, mode 2 looped instead of the map
+/// music, mode 3 looped with the map music on. No file stops both slots.
+fn sound_action(req: SoundRequest) -> SoundAction {
+    let volume = if req.volume == 0 || req.volume > 100 { 100 } else { req.volume };
+    if req.file.is_none() {
+        return SoundAction { slot: SoundSlot::Stop, pauses: false, takes_music: false, volume: 100 };
+    }
+    match req.mode {
+        1 => SoundAction { slot: SoundSlot::Single, pauses: true, takes_music: false, volume },
+        2 => SoundAction { slot: SoundSlot::Looped, pauses: false, takes_music: true, volume },
+        3 => SoundAction { slot: SoundSlot::Looped, pauses: false, takes_music: false, volume },
+        _ => SoundAction { slot: SoundSlot::Single, pauses: false, takes_music: false, volume },
+    }
+}
+
+/// The file of map sound `n` beside the map: `Maps_Rus/<map's name>/N.mp3`, else `N.wav`, else
+/// `N.raw` (the folder's name is compared ignoring case, like the install's own lookups). `None`
+/// when the folder or the file is missing: the function's sound is silence.
+fn map_sound_file(dir: &Path, stem: &str, n: u32) -> Option<PathBuf> {
+    let folder = razdor::dt::install::find_path(dir, &format!("{}/{stem}", razdor::dt::install::MAPS_DIR)).ok()?;
+    for ext in ["mp3", "wav", "raw"] {
+        let path = folder.join(format!("{n}.{ext}"));
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// The rate of the headerless `.raw` map sounds.
+const MAP_RAW_RATE: u32 = 22050;
+
+/// The mp3's samples as interleaved 16-bit PCM at its own rate. Runs on the music-load thread;
+/// a file that cannot be read or decoded is an error, and the caller logs it and plays silence.
+#[cfg(feature = "audio")]
+fn mp3_pcm(bytes: &[u8]) -> Result<Pcm, String> {
+    use symphonia::core::audio::{SampleBuffer, SignalSpec};
+    use symphonia::core::codecs::DecoderOptions;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+    // The stream owns its bytes: the reader's `&[u8]` cannot live as a `'static` media source.
+    let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes.to_vec())), MediaSourceStreamOptions::default());
+    let mut probed = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).map_err(|e| format!("not a readable mp3: {e}"))?;
+    let track = probed.format.default_track().ok_or_else(|| "no track".to_string())?;
+    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| format!("cannot decode the mp3: {e}"))?;
+    let mut data: Vec<u8> = Vec::new();
+    let mut spec: Option<SignalSpec> = None;
+    loop {
+        // A map sound is read from its beginning to its end: any error of the reader ends it, and
+        // an undecodable packet is dropped; the next one may still decode.
+        let Ok(packet) = probed.format.next_packet() else { break };
+        let Ok(decoded) = decoder.decode(&packet) else { continue };
+        // The buffer's shape and length are read before the copy moves it.
+        let spec_here = *decoded.spec();
+        let frames = decoded.frames();
+        if frames == 0 {
+            continue;
+        }
+        let mut buf = SampleBuffer::<i16>::new(frames as u64, spec_here);
+        buf.copy_interleaved_ref(decoded);
+        for sample in buf.samples() {
+            data.extend_from_slice(&sample.to_le_bytes());
+        }
+        spec = Some(spec_here);
+    }
+    let Some(spec) = spec else { return Err("no audio".to_string()) };
+    Ok(Pcm { rate: spec.rate, channels: spec.channels.count() as u16, bits: 16, data })
+}
+
+/// Without the audio feature there is no decoder and no card: an mp3 is an error, and the
+/// caller logs it and plays silence, as for a file it cannot read.
+#[cfg(not(feature = "audio"))]
+fn mp3_pcm(_bytes: &[u8]) -> Result<Pcm, String> {
+    Err("no audio".to_string())
+}
+
+/// Reads a map sound file on the music-load thread (owned inputs only): `.mp3` decodes with
+/// symphonia, `.wav` parses, anything else is headerless 16-bit mono at [`MAP_RAW_RATE`]. The
+/// samples go to the output's rate as a WAV, ready to decode for the output.
+fn decode_map_sound(path: &Path) -> Result<(output::Decoded, f64), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}", e))?;
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let pcm = match ext.as_deref() {
+        Some("mp3") => mp3_pcm(&bytes)?,
+        Some("wav") => sound::parse_wav(&bytes).map_err(|e| e.to_string())?,
+        _ => Pcm::from_raw(&bytes, MAP_RAW_RATE),
+    };
+    let len = pcm.duration();
+    let at_rate = pcm.resampled(OUTPUT_RATE);
+    drop(pcm);
+    let wav = at_rate.to_wav();
+    drop(at_rate);
+    output::decode(&wav).map(|d| (d, len)).ok_or_else(|| "cannot be played".to_string())
+}
+
+/// A map sound made for the output: the sound, when a single one ends, the volume it was asked
+/// for (percent) and the one last applied.
+struct MapSound {
+    sound: Sound,
+    ends: f64,
+    volume: u8,
+    applied: f32,
+}
+
+/// Which slot a pending map sound load is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadSlot {
+    /// A single sound of mode 0 or 1.
+    Single(u8),
+    /// The looped sound; the `bool`: whether it plays instead of the map music (mode 2).
+    Looped(bool),
+    /// The battle music.
+    Battle,
+}
+
+/// A map sound being read on the music-load thread, not yet played.
+struct MapLoad {
+    path: PathBuf,
+    slot: LoadSlot,
+    volume: u8,
+    rx: mpsc::Receiver<Result<(output::Decoded, f64), String>>,
+}
+
+/// The beta's function 25's sounds of the map being played: one looped and one single at a time,
+/// the battle music, and what they do to the map music. A new sound replaces its own kind. The
+/// output cannot pause a sound, so a looped sound that has to wait runs on unheard.
+#[derive(Default)]
+struct MapSounds {
+    /// The map file's name without extension (`None`: no map, no folder, no sounds).
+    stem: Option<String>,
+    /// The single sound, with its mode.
+    single: Option<(MapSound, u8)>,
+    /// The looped sound, with whether it takes the map music (mode 2).
+    looped: Option<(MapSound, bool)>,
+    /// The battle music (loops until [`MapSounds::battle_over`]).
+    battle: Option<MapSound>,
+    /// The battle under way plays the game's own theme (file −1), over a looped sound too.
+    battle_theme: bool,
+    /// The sounds being read, not yet played: one of a kind at most.
+    loading: Vec<MapLoad>,
+}
+
+impl MapSounds {
+    /// The map changed: a different map stops the old one's sounds.
+    fn set_stem(&mut self, stem: Option<String>) {
+        if self.stem == stem {
+            return;
+        }
+        self.stem = stem;
+        self.stop_every();
+    }
+
+    /// A request from the rules: the file beside the map, or silence when the folder or the file
+    /// is missing.
+    fn request(&mut self, dir: &Path, req: SoundRequest) {
+        let action = sound_action(req);
+        let slot = match action.slot {
+            SoundSlot::Stop => return self.stop_all(),
+            SoundSlot::Single => LoadSlot::Single(u8::from(action.pauses)),
+            SoundSlot::Looped => LoadSlot::Looped(action.takes_music),
+        };
+        let Some(stem) = self.stem.as_deref() else { return };
+        let Some(path) = map_sound_file(dir, stem, req.file.unwrap_or(0)) else { return };
+        self.start_load(path, slot, action.volume);
+    }
+
+    /// The battle's music: the first of `tracks` that is the game's own theme (−1) or whose file
+    /// is there.
+    fn battle_started(&mut self, dir: &Path, tracks: &[(i16, i16)]) {
+        self.battle_over();
+        for &(file, volume) in tracks {
+            if file == -1 {
+                self.battle_theme = true;
+                return;
+            }
+            let path = self.stem.as_deref().zip(u32::try_from(file).ok()).and_then(|(stem, n)| map_sound_file(dir, stem, n));
+            if let Some(path) = path {
+                self.start_load(path, LoadSlot::Battle, volume.clamp(1, 100) as u8);
+                return;
+            }
+        }
+    }
+
+    /// The battle ended: its music stops, one still being read is dropped.
+    fn battle_over(&mut self) {
+        if let Some(b) = self.battle.take() {
+            stop_sound(&b.sound);
+        }
+        self.battle_theme = false;
+        self.loading.retain(|l| l.slot != LoadSlot::Battle);
+    }
+
+    /// Stops the looped and the single sound and their loads (the rules' stop); the battle music
+    /// is left to [`MapSounds::battle_over`].
+    fn stop_all(&mut self) {
+        if let Some((s, _)) = self.single.take() {
+            stop_sound(&s.sound);
+        }
+        if let Some((s, _)) = self.looped.take() {
+            stop_sound(&s.sound);
+        }
+        self.loading.retain(|l| l.slot == LoadSlot::Battle);
+    }
+
+    /// Stops everything this function started, with its loads: the map is left or a game loaded.
+    fn stop_every(&mut self) {
+        self.stop_all();
+        self.battle_over();
+    }
+
+    /// Starts reading `path` for `slot` on the music-load thread. A load of the same kind on the
+    /// way is dropped: the new sound replaces it.
+    fn start_load(&mut self, path: PathBuf, slot: LoadSlot, volume: u8) {
+        self.loading.retain(|l| std::mem::discriminant(&l.slot) != std::mem::discriminant(&slot));
+        let (tx, rx) = mpsc::channel();
+        let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "map sound".into());
+        let job_path = path.clone();
+        let job = move || {
+            // The guard names the file (no secret) for the job log.
+            let _job = razdor::jobs::begin(razdor::jobs::Job::Music, &name);
+            // The receiver is gone when the load was dropped: nothing to do then.
+            let _ = tx.send(decode_map_sound(&job_path));
+        };
+        if let Err(e) = std::thread::Builder::new().name("music-load".into()).spawn(job) {
+            // The job was dropped with the sender: the poll reads that as "cannot be read".
+            razdor::diag!("music-load thread: {e}");
+        }
+        self.loading.push(MapLoad { path, slot, volume, rx });
+    }
+
+    /// Plays the loads that have landed. A file that is there but broken is silence and a line in
+    /// the log; a missing folder or file never gets here ([`MapSounds::request`]).
+    fn poll(&mut self, gain: f32, log: bool) {
+        for l in std::mem::take(&mut self.loading) {
+            match l.rx.try_recv() {
+                Ok(loaded) => self.land(l, loaded, gain, log),
+                Err(mpsc::TryRecvError::Empty) => self.loading.push(l),
+                Err(mpsc::TryRecvError::Disconnected) => razdor::diag!("{}: cannot be read", l.path.display()),
+            }
+        }
+    }
+
+    fn land(&mut self, l: MapLoad, loaded: Result<(output::Decoded, f64), String>, gain: f32, log: bool) {
+        let made = loaded.and_then(|(d, secs)| load_decoded(d).map(|sound| (sound, secs)).ok_or_else(|| "cannot be played".to_string()));
+        let (sound, secs) = match made {
+            Ok(v) => v,
+            Err(e) => {
+                razdor::diag!("{}: {e}", l.path.display());
+                return;
+            }
+        };
+        let volume = match l.slot {
+            LoadSlot::Looped(_) if self.loop_waits() => 0.0,
+            _ => map_volume(gain, l.volume),
+        };
+        if log {
+            razdor::diag!("audio: map sound {} at {volume:.2}", l.path.display());
+        }
+        play_sound(&sound, PlaySoundParams { looped: !matches!(l.slot, LoadSlot::Single(_)), volume });
+        let new = MapSound { sound, ends: crate::ui::clock::now() + secs, volume: l.volume, applied: volume };
+        let old = match l.slot {
+            LoadSlot::Single(mode) => self.single.replace((new, mode)).map(|s| s.0),
+            LoadSlot::Looped(takes_music) => self.looped.replace((new, takes_music)).map(|s| s.0),
+            LoadSlot::Battle => self.battle.replace(new),
+        };
+        if let Some(s) = old {
+            stop_sound(&s.sound);
+        }
+    }
+
+    /// Moves the function's sounds on: a single that has run its length is over, and every
+    /// sound's volume follows the slider, the looped one's what it waits for too.
+    fn step(&mut self, gain: f32) {
+        let now = crate::ui::clock::now();
+        if self.single.as_ref().is_some_and(|(s, _)| s.ends <= now) {
+            self.single = None;
+        }
+        let looped = if self.loop_waits() { 0.0 } else { gain };
+        let sounds = self.single.iter_mut().map(|(s, _)| (s, gain)).chain(self.looped.iter_mut().map(|(s, _)| (s, looped))).chain(self.battle.iter_mut().map(|s| (s, gain)));
+        for (s, gain) in sounds {
+            let volume = map_volume(gain, s.volume);
+            if volume != s.applied {
+                set_sound_volume(&s.sound, volume);
+                s.applied = volume;
+            }
+        }
+    }
+
+    /// The battle has its own music, playing or still being read.
+    fn battle_has_music(&self) -> bool {
+        self.battle.is_some() || self.loading.iter().any(|l| l.slot == LoadSlot::Battle)
+    }
+
+    /// The looped sound is not heard: a mode 1 single plays, or the battle has music of its own
+    /// (a file, or the game's theme asked for).
+    fn loop_waits(&self) -> bool {
+        self.single.as_ref().is_some_and(|(_, mode)| *mode == 1) || self.battle_theme || self.battle_has_music()
+    }
+
+    /// Whether the game's own map music or battle theme yields to this function's sounds: to a
+    /// mode 1 single, to the battle's music, and to a mode 2 looped sound that is heard.
+    fn music_taken(&self) -> bool {
+        self.single.as_ref().is_some_and(|(_, mode)| *mode == 1)
+            || self.battle_has_music()
+            || (!self.battle_theme && self.looped.as_ref().is_some_and(|(_, takes)| *takes))
+    }
+}
+
+/// The volume of a map sound: the sound-effects slider's gain times the percent it was asked for.
+fn map_volume(gain: f32, percent: u8) -> f32 {
+    gain * percent as f32 / 100.0
 }
 
 #[cfg(test)]
@@ -2491,5 +2906,80 @@ mod real_install_bytes {
         let (wav, _) = wav_of(sound::read_sound(dir, file, raw_rate)).ok()?;
         let d = output::decode(&wav)?;
         Some((d.frames() * 8, d.bytes()))
+    }
+
+    /// The beta's function 25 (0x48b59c0, 0x48a90b9): what each mode does, as a pure function
+    /// of the request, without a sound card.
+    #[test]
+    fn the_function_25_modes_pick_their_slot_and_their_music() {
+        let req = |file, mode, volume| SoundRequest { file, mode, volume };
+        // Mode 0: once, with the map music on; any other mode plays as mode 0.
+        assert_eq!(sound_action(req(Some(3), 0, 50)), SoundAction { slot: SoundSlot::Single, pauses: false, takes_music: false, volume: 50 });
+        assert_eq!(sound_action(req(Some(3), 7, 50)), SoundAction { slot: SoundSlot::Single, pauses: false, takes_music: false, volume: 50 });
+        // Mode 1: once, pausing the map music and the looped sound meanwhile.
+        assert_eq!(sound_action(req(Some(3), 1, 50)), SoundAction { slot: SoundSlot::Single, pauses: true, takes_music: false, volume: 50 });
+        // Mode 2: looped, instead of the map music.
+        assert_eq!(sound_action(req(Some(3), 2, 50)), SoundAction { slot: SoundSlot::Looped, pauses: false, takes_music: true, volume: 50 });
+        // Mode 3: looped, with the map music on.
+        assert_eq!(sound_action(req(Some(3), 3, 50)), SoundAction { slot: SoundSlot::Looped, pauses: false, takes_music: false, volume: 50 });
+        // No file stops both slots.
+        assert_eq!(sound_action(req(None, 2, 50)), SoundAction { slot: SoundSlot::Stop, pauses: false, takes_music: false, volume: 100 });
+        // A volume below 1 or above 100 is 100.
+        assert_eq!(sound_action(req(Some(3), 0, 0)).volume, 100);
+        assert_eq!(sound_action(req(Some(3), 0, 101)).volume, 100);
+        assert_eq!(sound_action(req(Some(3), 0, 100)).volume, 100);
+        assert_eq!(sound_action(req(Some(3), 0, 1)).volume, 1);
+    }
+
+    /// A broken mp3 is an error and no panic (a good one, with a cover picture inside too, was
+    /// checked by hand: no sound files go in the repo).
+    #[cfg(feature = "audio")]
+    #[test]
+    fn a_broken_map_mp3_is_an_error() {
+        assert!(mp3_pcm(b"not an mp3").is_err());
+        assert!(mp3_pcm(&[]).is_err());
+    }
+
+    /// Who is heard without a sound made: the battle's own theme (-1) silences a looped sound and
+    /// gives the music back to the game; the stop leaves the battle's choice; its end drops it.
+    #[test]
+    fn the_battles_theme_of_the_game_beats_the_looped_sound() {
+        let mut m = MapSounds::default();
+        assert!(!m.loop_waits() && !m.music_taken());
+        m.battle_started(Path::new("/nowhere"), &[(7, 100), (-1, 100)]);
+        assert!(m.loop_waits() && !m.music_taken(), "file 7 is not there, the game's theme follows");
+        m.stop_all();
+        assert!(m.loop_waits());
+        m.battle_over();
+        assert!(!m.loop_waits());
+        m.battle_started(Path::new("/nowhere"), &[(7, 100)]);
+        assert!(!m.loop_waits() && !m.music_taken(), "a missing file: as if nothing was set");
+    }
+
+    /// The function 25's file beside the map: the folder with the map's name (compared ignoring
+    /// case), `N.mp3` before `N.wav` before `N.raw`; a missing folder or file is silence.
+    #[test]
+    fn the_map_sound_folder_sits_beside_the_map_and_mp3_wins_over_wav_over_raw() {
+        let root = std::env::temp_dir().join(format!("razdor-map-sound-test-{}", std::process::id()));
+        let maps = root.join(razdor::dt::install::MAPS_DIR);
+        std::fs::create_dir_all(maps.join("MyMap")).unwrap();
+        let stem = "mymap";
+        // Nothing there yet: silence, not an error.
+        assert_eq!(map_sound_file(&root, stem, 1), None);
+        // The wav before the raw...
+        std::fs::write(maps.join("MyMap").join("2.wav"), []).unwrap();
+        std::fs::write(maps.join("MyMap").join("2.raw"), []).unwrap();
+        assert_eq!(map_sound_file(&root, stem, 2), Some(maps.join("MyMap").join("2.wav")));
+        // ...and the mp3 before both.
+        std::fs::write(maps.join("MyMap").join("3.mp3"), []).unwrap();
+        std::fs::write(maps.join("MyMap").join("3.wav"), []).unwrap();
+        std::fs::write(maps.join("MyMap").join("3.raw"), []).unwrap();
+        assert_eq!(map_sound_file(&root, stem, 3), Some(maps.join("MyMap").join("3.mp3")));
+        // The raw alone is the last of the three.
+        std::fs::write(maps.join("MyMap").join("4.raw"), []).unwrap();
+        assert_eq!(map_sound_file(&root, stem, 4), Some(maps.join("MyMap").join("4.raw")));
+        // No folder at all: silence.
+        assert_eq!(map_sound_file(&root, "gone", 1), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

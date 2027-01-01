@@ -657,6 +657,13 @@ impl Game {
     }
 
 
+    /// The beta's function 24 (0x47a2aa0, 0x47a2d17): the event's spell lands on army `i`
+    /// of the map exactly as a world spell would ([`Game::apply_spell_to_enemy`]), with no
+    /// mana, no reach and no friend/foe check; an army it empties leaves the map beaten.
+    pub(super) fn apply_event_spell(&mut self, spell: &SpellDef, i: usize) -> CastOutcome {
+        self.apply_spell_to_enemy(spell, i)
+    }
+
     /// The spell takes effect on army `i` of the map ([`spell_on_units`]); an army with
     /// nobody left alive is destroyed as beaten by the player, with no loot and no XP.
     fn apply_spell_to_enemy(&mut self, spell: &SpellDef, i: usize) -> CastOutcome {

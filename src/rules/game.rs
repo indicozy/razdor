@@ -222,6 +222,17 @@ pub enum Event {
     /// A scenario event cast `spell` on the hero's army (0x4ab1ec): its effect plays over him
     /// and his walk ends on this cell; no window opens.
     EventSpell { spell: u32 },
+    /// Beta function 24 (0x47a2aa0, 0x47a2d17): the event's spell shows on the map — the
+    /// camera flies to `at`, the spell's map animation plays there with its sound, and the
+    /// camera goes back to the hero unless `stays` (the gold was not 0). `acts`: the spell
+    /// took effect (a hero or an army target at mana 0). The cells around a shown army or
+    /// building opened as `EventWorld::show_army` opens them.
+    EventShowSpell { spell: u32, at: Tile, stays: bool, acts: bool },
+    /// Beta function 25 (0x48b59c0, 0x48a90b9): a map sound request — play the map's file
+    /// `file` (its number, 1..=255) in `mode` (0..=3) at `volume` percent (the sound-effects
+    /// slider scales it), or stop the function's sounds when `file` is none. The battle
+    /// music keys raise no event; the volume is clamped to 1..=100.
+    EventSound { file: Option<u32>, mode: u8, volume: u8 },
     /// A package's trigger opened a dialog (Razdor package feature, not DT behaviour).
     Package(super::triggers::PendingDialog),
 }
@@ -432,6 +443,15 @@ pub struct Game {
     /// on every new map.
     #[serde(default)]
     pub(crate) hero_held: bool,
+    /// Beta function 25 (0x48b59c0, 0x48a90b9): the battle music it set, as entries
+    /// (key, file, volume): key 4 every battle, 5 the next battle only, 1000 + n the battles
+    /// with army n, −n the storm of building n; file −1 the game's own battle theme, volume
+    /// the percent (1..=100). Empty on every new map.
+    #[serde(default)]
+    pub(crate) battle_music: Vec<(i16, i16, i16)>,
+    /// What `start_battle` picked from it for the battle under way ([`Game::battle_tracks`]).
+    #[serde(skip)]
+    pub(crate) battle_tracks: Vec<(i16, i16)>,
     /// The minutes of the hero's next orthogonal step as the original works them out when he
     /// comes onto his cell (0x497c68: the cell's cost × his speed, ×1.5 at the step if it is
     /// diagonal), on the map his at-sea flag chose *before* that arrival updated it: coming
@@ -903,6 +923,8 @@ impl Game {
             free_pay: false,
             reward_rules: Vec::new(),
             hero_held: false,
+            battle_music: Vec::new(),
+            battle_tracks: Vec::new(),
             step_base: None,
             step_from: None,
             step_flag: false,
@@ -2968,6 +2990,13 @@ impl Game {
         None
     }
 
+    /// The battle music beta function 25 set for the battle under way, as (file, volume percent)
+    /// in the order to try (the next one when a file is missing); file −1 is the game's own
+    /// battle theme. Empty: nothing set.
+    pub fn battle_tracks(&self) -> &[(i16, i16)] {
+        &self.battle_tracks
+    }
+
     /// Battle against the pending foe. Unpaid units refuse to fight. Walking into a garrison
     /// makes the player the attacker (the building's extra defence helps the garrison); an
     /// army that catches the player attacks.
@@ -2982,6 +3011,7 @@ impl Game {
             _ => None,
         };
         self.battle_undo = Some(BattleUndo { squad: self.squad.clone(), armies: self.world.armies.clone(), garrison });
+        self.battle_tracks = self.pick_battle_music();
         // Razdor package feature: no `battle_round` moment is raised yet in this battle.
         self.story_round_raised = 0;
         // The cells the army stands in now, before `Battle::begin`'s start fix moves its back
