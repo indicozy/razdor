@@ -852,6 +852,11 @@ pub(crate) mod testkit {
             min_magic_power: None,
             mana_drain: None,
             always_first: false,
+            force_row: 0,
+            eternal_maneuvers: false,
+            tent_no_buff: false,
+            magic_moves: 0,
+            ghost_limit: 0,
             extra: BTreeMap::new(),
         }
     }

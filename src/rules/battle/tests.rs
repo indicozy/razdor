@@ -3508,7 +3508,7 @@ fn older_splash_takes_70_and_30_percent_with_the_multiply_high_constants() {
 #[test]
 fn older_elemental_speed_steps_are_1_for_20_to_44_2_for_45_to_99_3_for_100_to_255() {
     // 483680. Everything else is 0, unlike 1.2 where 256 and up is 3.
-    let steps = |b| [-5, 0, 19, 20, 44, 45, 99, 100, 255, 256].map(|p| actions_for(b, p));
+    let steps = |b| [-5, 0, 19, 20, 44, 45, 99, 100, 255, 256].map(|p| actions_for(b, p, 0));
     assert_eq!(steps(OLDER), [0, 0, 0, 1, 1, 2, 2, 3, 3, 0]);
     assert_eq!(steps(TWELVE), [0, 0, 0, 1, 1, 2, 2, 3, 3, 3]);
 }
@@ -3926,6 +3926,108 @@ fn beta_always_first_units_act_before_the_rest() {
         &[(74, f(5))],
     );
     assert_eq!(bt.active(), Some(1));
+}
+
+// --- the Community Update beta 1.2.1's battle rules (part 2) -----------------------------------
+
+#[test]
+fn beta_eternal_gift_floors_a_cursed_base_attack_defence_and_initiative_at_zero() {
+    // beta: 0x4791e9b. A Death curse of power 30: attack −(1 + 30/5) = −7 on the AB 5, defence
+    // −30/10 = −3 on the DB and DS 2. An Elemental curse of power 30: initiative −(1 + 30/7)
+    // = −5 on the 3. The EternalGift caster floors the five base values at 0; 1.2 lets them go.
+    let gift = |id: u32, school: MagicSchool| bonus(id, Bonus::EternalGift, mage(id, 30, school, MagicDirection::ToEnemy));
+    let cursed = |build: Build, school: MagicSchool, initiative: i32| {
+        let target = UnitDef { initiative, attack_shot: 1, ..warrior(88, 5, 2) };
+        let mut bt = on_build(build, vec![gift(87, school), target], &[(87, f(0))], &[(88, f(2))]);
+        bt.magic_case(0, 1);
+        let t = &bt.fighters[1].base;
+        (t[Stat::AttackBlow], t[Stat::AttackShot], t[Stat::DefenceBlow], t[Stat::DefenceShot], t[Stat::Initiative])
+    };
+    assert_eq!(cursed(BETA, MagicSchool::Death, 10), (0, 1, 0, 0, 10), "−7 on 5 and −3 on 2 floor at 0");
+    assert_eq!(cursed(TWELVE, MagicSchool::Death, 10), (-2, 1, -1, -1, 10));
+    assert_eq!(cursed(BETA, MagicSchool::Elemental, 3), (5, 1, 2, 2, 0), "−5 on the initiative 3 floors");
+    assert_eq!(cursed(TWELVE, MagicSchool::Elemental, 3), (5, 1, 2, 2, -2));
+}
+
+#[test]
+fn beta_eternal_maneuvers_moves_the_base_manevres_for_good() {
+    // beta: 0x4791826 (the bless adds), 0x4791845 (the curse takes, never below 1), on the
+    // EternalGift + EternalManeuvers Elemental caster only. Its power 250 is 4 actions, capped
+    // by MagicMoves (the key 0 counts 3): 4 with the key 5, 3 with the key 0.
+    let caster = |mm: i32| {
+        bonus(87, Bonus::EternalGift, UnitDef { eternal_maneuvers: true, magic_moves: mm, ..mage(87, 250, MagicSchool::Elemental, MagicDirection::ToAll) })
+    };
+    let moved = |build: Build, mm: i32, mane: i32, bless: bool| {
+        let target = UnitDef { manevres: mane, ..warrior(88, 10, 0) };
+        let mut bt = on_build(build, vec![caster(mm), target], &[(87, f(0))], &[(88, f(2))]);
+        if bless {
+            bt.friendly_case(0, 1);
+        } else {
+            bt.magic_case(0, 1);
+        }
+        bt.fighters[1].base[Stat::Manevres]
+    };
+    assert_eq!(moved(BETA, 5, 6, true), 10, "6 + 4");
+    assert_eq!(moved(BETA, 5, 6, false), 2, "6 − 4");
+    assert_eq!(moved(BETA, 0, 6, true), 9, "6 + 3, the key 0 counts 3");
+    assert_eq!(moved(BETA, 0, 6, false), 3, "6 − 3");
+    assert_eq!(moved(BETA, 5, 2, false), 1, "2 − 4 never below 1");
+    assert_eq!(moved(TWELVE, 5, 6, true), 6, "1.2: the base stays");
+    assert_eq!(moved(TWELVE, 5, 6, false), 6);
+}
+
+#[test]
+fn beta_magic_moves_caps_the_elemental_actions() {
+    // beta: 0x48b716b. The steps carry 1.2's 3 on to 4 (225–499), 5 (500–999) and 6 (1000+),
+    // never above the caster type's MagicMoves; the key 0 counts 3. 1.2 stops at 3.
+    let steps = |mm: i32| [-5, 19, 20, 44, 45, 99, 100, 224, 225, 499, 500, 999, 1000, 5000].map(|p| actions_for(BETA, p, mm));
+    assert_eq!(steps(0), [0, 0, 1, 1, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3], "the key 0 caps at 3");
+    assert_eq!(steps(6), [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6], "the whole ladder at no cap");
+    assert_eq!(steps(5), [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 5], "1000 is 6, capped to 5");
+    assert_eq!(steps(2), [0, 0, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2], "100 is 3, capped to 2");
+    // The battle reads the cap the same way: the power 250 caster with the key 2 gives 2
+    // actions where 1.2 gives 3.
+    let buff = |build: Build, mm: i32, bless: bool| {
+        let caster = UnitDef { magic_moves: mm, ..mage(87, 250, MagicSchool::Elemental, MagicDirection::ToAll) };
+        let bt = on_build(build, vec![caster, warrior(88, 10, 0)], &[(87, f(0))], &[(88, f(2))]);
+        if bless {
+            bt.bless_of(0, 1, 250).actions
+        } else {
+            bt.curse_of(0, 250).actions
+        }
+    };
+    assert_eq!(buff(BETA, 2, true), 2);
+    assert_eq!(buff(TWELVE, 2, true), 3, "1.2: 250 is 3, no cap");
+    assert_eq!(buff(BETA, 2, false), -2);
+    assert_eq!(buff(TWELVE, 2, false), -3);
+    assert_eq!(buff(BETA, 0, true), 3, "the key 0 counts 3");
+    assert_eq!(buff(BETA, 9, true), 4, "above 4 changes nothing at 250");
+}
+
+#[test]
+fn beta_ghost_limit_caps_the_killing_curse() {
+    // beta: 0x48b71e9. The ghost of 2 actions: 30 × 2 = 60, capped by GhostLimit 30 while the
+    // key is above 0. The killer dies below the threshold; 1.2 and the beta's own 0 key read
+    // the full 60. (The protections clamp at 99, so the tests stay below it.)
+    let ghost = |limit: i32| bonus(32, Bonus::Ghost, UnitDef { hits: 1, manevres: 2, ghost_limit: limit, initiative: 1, ..warrior(32, 1, 0) });
+    let threshold = |build: Build, limit: i32| {
+        let bt = on_build(build, vec![ghost(limit)], &[(10, f(0))], &[(32, f(2))]);
+        bt.ghost_curse_threshold(1)
+    };
+    assert_eq!(threshold(BETA, 30), 30, "min(30 × 2, 30)");
+    assert_eq!(threshold(BETA, 0), 60, "the beta's own 0 key is no cap");
+    assert_eq!(threshold(TWELVE, 30), 60, "1.2 reads no GhostLimit");
+    let takes = |build: Build, limit: i32, prot: i32| {
+        let killer = UnitDef { protect_death: prot, ..warrior(31, 30, 5) };
+        let bt = on_build(build, vec![ghost(limit), killer], &[(31, f(3))], &[(32, f(2))]);
+        bt.curse_takes(1, 0)
+    };
+    assert!(takes(BETA, 30, 29), "29 < 30");
+    assert!(!takes(BETA, 30, 30), "30 reaches the cap");
+    assert!(!takes(BETA, 30, 40), "40 is above the cap");
+    assert!(takes(BETA, 0, 50), "50 < 60");
+    assert!(!takes(BETA, 0, 60), "60 reaches 30 × 2");
+    assert!(takes(TWELVE, 30, 40), "1.2: 40 < 60, the key is no cap");
 }
 
 /// A warrior of id `id` with bonus `b` (the battle tests' helper, by value).

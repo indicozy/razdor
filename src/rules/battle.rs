@@ -786,25 +786,26 @@ const PIERCE_MELEE: [Bonus; 4] = [Bonus::ArmorIgnore, Bonus::VampirsGist, Bonus:
 const PIERCE_SHOT: [Bonus; 3] = [Bonus::ArmorIgnore, Bonus::Artillery, Bonus::PoisonArmorIgnore];
 
 /// A blessing of power `p` in `school` on a unit that has an attack (before the target's
-/// nature and attack are taken into account).
-pub fn bless_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32) -> Buff {
+/// nature and attack are taken into account). `magic_moves` is the caster type's `MagicMoves`
+/// key, the cap on the Elemental actions (a key of 0 counts as 3).
+pub fn bless_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32, magic_moves: i32) -> Buff {
     let (bm, bn, w) = (o.bless_main_spell.max(1), o.bless_next_spell.max(1), o.wizard_main_spell.max(1));
     match school {
         MagicSchool::Life => Buff { defence: 3 * p / (2 * bm) + 1, attack: 3 * p / (2 * bn), ..Buff::default() },
-        MagicSchool::Elemental => Buff { actions: actions_for(o.build, p), initiative: p / w + 1, ..Buff::default() },
+        MagicSchool::Elemental => Buff { actions: actions_for(o.build, p, magic_moves), initiative: p / w + 1, ..Buff::default() },
         MagicSchool::Death => Buff { attack: p / bm + 1, defence: p / bn, ..Buff::default() },
     }
 }
 
 /// A curse of hostile power `p` (already reduced by the target's protection) in `school`,
-/// on a unit that has an attack.
-pub fn curse_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32) -> Buff {
+/// on a unit that has an attack. `magic_moves` caps the Elemental actions (a key of 0 counts 3).
+pub fn curse_effect(o: &super::content::GlobalOptions, school: MagicSchool, p: i32, magic_moves: i32) -> Buff {
     let (cm, cn, w) = (o.curse_main_spell.max(1), o.curse_next_spell.max(1), o.wizard_main_spell.max(1));
     // Life divides by the integer ⅔ of CurseMainSpell (4ed3a8) and a fixed 10 (4ed3b0).
     let life = (2 * cm / 3).max(1);
     match school {
         MagicSchool::Life => Buff { defence: -(p / life + 1), attack: -(p / 10), ..Buff::default() },
-        MagicSchool::Elemental => Buff { actions: -actions_for(o.build, p), initiative: -(1 + p / w), ..Buff::default() },
+        MagicSchool::Elemental => Buff { actions: -actions_for(o.build, p, magic_moves), initiative: -(1 + p / w), ..Buff::default() },
         MagicSchool::Death => Buff { attack: -(1 + p / cm), defence: -(p / cn), ..Buff::default() },
     }
 }
@@ -819,9 +820,27 @@ fn actions_of_power(p: i32) -> i32 {
     }
 }
 
+/// The beta 1.2.1's steps (0x48b716b): Community 1.2's 3 carried on to 4, 5 and 6.
+fn beta_actions_of_power(p: i32) -> i32 {
+    match p {
+        ..=19 => 0,
+        20..=44 => 1,
+        45..=99 => 2,
+        100..=224 => 3,
+        225..=499 => 4,
+        500..=999 => 5,
+        _ => 6,
+    }
+}
+
 /// [`actions_of_power`] for `build`. The older build's steps (483680): 20–44 → 1, 45–99 → 2,
-/// 100–255 → 3, anything else → 0.
-fn actions_for(build: Build, p: i32) -> i32 {
+/// 100–255 → 3, anything else → 0. The beta 1.2.1 runs its own steps (0x48b716b), never above
+/// the caster type's `MagicMoves` (a key of 0 counts as 3).
+fn actions_for(build: Build, p: i32, magic_moves: i32) -> i32 {
+    if build.has_beta_features() {
+        let cap = if magic_moves == 0 { 3 } else { magic_moves };
+        return beta_actions_of_power(p).min(cap);
+    }
     if build.has_12_features() {
         return actions_of_power(p);
     }
@@ -2459,14 +2478,20 @@ impl Battle {
         let target = &self.fighters[t];
         match self.school(a) {
             Some(MagicSchool::Life) if matches!(target.stats.nature, Nature::Undead | Nature::Elemental) => Buff::default(),
-            Some(school) => bless_effect(self.opt(), school, p),
+            Some(school) => bless_effect(self.opt(), school, p, self.magic_moves_of(a)),
             None => Buff::default(),
         }
     }
 
     /// Curse of hostile power `p` by school.
     fn curse_of(&self, a: usize, p: i32) -> Buff {
-        self.school(a).map_or(Buff::default(), |school| curse_effect(self.opt(), school, p))
+        self.school(a).map_or(Buff::default(), |school| curse_effect(self.opt(), school, p, self.magic_moves_of(a)))
+    }
+
+    /// The caster `a`'s type `MagicMoves` key: the cap on the actions Elemental magic gives or
+    /// takes (beta: 0x48b716b). The other builds read it as 0, which the cap ignores.
+    fn magic_moves_of(&self, a: usize) -> i32 {
+        self.content.unit(self.fighters[a].unit).magic_moves
     }
 
     /// The blessing `a` would give `t` now, as the hover shows it: no attack gain for a
@@ -2910,6 +2935,26 @@ impl Battle {
             out.buff = self.curse_of(id, p);
             self.apply_buff(id, target, out.buff);
             self.fighters[target].cursed = true;
+            // The beta's EternalGift floor: a cursed unit's base attack and defence and
+            // initiative never fall below 0 (beta: 0x4791e9b).
+            if self.opt().build.has_beta_features() && self.fighters[id].has(Bonus::EternalGift) {
+                let t = &mut self.fighters[target];
+                for s in [Stat::AttackBlow, Stat::AttackShot, Stat::DefenceBlow, Stat::DefenceShot, Stat::Initiative] {
+                    t.base[s] = t.base[s].max(0);
+                }
+            }
+            // The beta's EternalManeuvers with EternalGift: an Elemental curse takes away the
+            // actions the blessing added to the target's base Manevres, never below 1
+            // (beta: 0x4791826, 0x4791845).
+            if self.opt().build.has_beta_features()
+                && self.fighters[id].has(Bonus::EternalGift)
+                && self.content.unit(self.fighters[id].unit).eternal_maneuvers
+                && school == Some(MagicSchool::Elemental)
+            {
+                let gain = actions_for(self.opt().build, p, self.magic_moves_of(id));
+                let t = &mut self.fighters[target];
+                t.base[Stat::Manevres] = (t.base[Stat::Manevres] - gain).max(1);
+            }
             if self.log_on {
                 self.log.push(crate::trf!("{name} curses {tname}: {what}", name, tname, what = out.buff.describe()));
             }
@@ -2995,6 +3040,16 @@ impl Battle {
             let applied = if again { Buff { actions: 0, ..out.buff } } else { out.buff };
             self.apply_buff(id, target, applied);
             self.fighters[target].blessed = true;
+            // The beta's EternalManeuvers with EternalGift: an Elemental blessing adds its
+            // actions to the target's base Manevres for good (beta: 0x4791826, 0x4791845).
+            if self.opt().build.has_beta_features()
+                && self.fighters[id].has(Bonus::EternalGift)
+                && self.content.unit(self.fighters[id].unit).eternal_maneuvers
+                && self.school(id) == Some(MagicSchool::Elemental)
+            {
+                let gain = actions_for(self.opt().build, p, self.magic_moves_of(id));
+                self.fighters[target].base[Stat::Manevres] += gain;
+            }
             if self.log_on {
                 self.log.push(crate::trf!("{name} blesses {tname}: {what}", name, tname, what = out.buff.describe()));
             }
@@ -3194,12 +3249,25 @@ impl Battle {
     }
 
     /// Whether the death of `dead` takes `killer` with it (48a3f0): a `DeathCurse` unit always,
-    /// a `Ghost` when its killer's Death protection is below 30 × the ghost's actions. The
-    /// killer must be able to die (`spare`: the player's side in god mode cannot).
+    /// a `Ghost` when its killer's Death protection is below [`Battle::ghost_curse_threshold`].
+    /// The killer must be able to die (`spare`: the player's side in god mode cannot).
     fn curse_takes(&self, dead: usize, killer: usize) -> bool {
         let d = &self.fighters[dead];
-        let curse = d.has(Bonus::DeathCurse) || (d.has(Bonus::Ghost) && self.fighters[killer].stats[Stat::ProtectDeath] < 30 * d.base[Stat::Manevres]);
+        let curse = d.has(Bonus::DeathCurse) || (d.has(Bonus::Ghost) && self.fighters[killer].stats[Stat::ProtectDeath] < self.ghost_curse_threshold(dead));
         curse && self.spare(killer, 1) > 0
+    }
+
+    /// The Death protection a `Ghost`'s killer must reach to live (48b71e9): 30 × the ghost's
+    /// actions. On beta the ghost type's `GhostLimit` key caps the product when it is above 0.
+    pub(crate) fn ghost_curse_threshold(&self, ghost: usize) -> i32 {
+        let product = 30 * self.fighters[ghost].base[Stat::Manevres];
+        if self.content.options.build.has_beta_features() {
+            let limit = self.content.unit(self.fighters[ghost].unit).ghost_limit;
+            if limit > 0 {
+                return product.min(limit);
+            }
+        }
+        product
     }
 
     /// The killer of a curse dies first: its remaining HP counts in its side's damage taken, and
@@ -3663,7 +3731,7 @@ impl Battle {
         let f = &self.fighters[id];
         let team = f.team;
         let mp = f.power as i64;
-        let tier = actions_for(self.content.options.build, f.power) as i64;
+        let tier = actions_for(self.content.options.build, f.power, self.magic_moves_of(id)) as i64;
         let by_cell = |v: &[usize]| {
             let mut v = v.to_vec();
             v.sort_by_key(|&t| (self.fighters[t].slot.row, self.fighters[t].slot.col));
@@ -3721,7 +3789,7 @@ impl Battle {
         }
         for &t in &by_cell(hostile) {
             let tf = &self.fighters[t];
-            let s = actions_for(self.content.options.build, self.hostile_power_of(id, t, f.power)) as i64 * tf.ai_power as i64;
+            let s = actions_for(self.content.options.build, self.hostile_power_of(id, t, f.power), self.magic_moves_of(id)) as i64 * tf.ai_power as i64;
             let ten = if all_ghost && tf.cursed { 10 } else { 1 };
             if s < 1 || tf.mods.initiative < 0 || tf.actions < 1 {
                 better(&mut alt[1], self.strike_power(id, t) * ten, t);
